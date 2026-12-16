@@ -31,7 +31,10 @@ use crate::{
     warnings::RuntimeWarning,
 };
 
-use super::{Scheduler, fabric::LibfabricAlloc};
+use super::{
+    Scheduler,
+    fabric::{LibfabricAlloc, Ticket},
+};
 
 use pin_project::{pin_project, pinned_drop};
 use std::{
@@ -94,14 +97,21 @@ pub(crate) struct LibfabricCollectiveAllReduceFuture<T: Remote> {
 }
 
 impl<T: Remote> LibfabricCollectiveAllReduceFuture<T> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
         //     self.op,
         //     result_ptr
         // );
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
-        LibfabricAlloc::allreduce_uninit(&self.alloc, &self.op, src, self.result.slots(), false);
+        LibfabricAlloc::allreduce_uninit(
+            &self.alloc,
+            &self.op,
+            src,
+            self.result.slots(),
+            false,
+            ticket,
+        );
 
         // println!(
         //     "collective reduce op: {:?} initiated",
@@ -110,12 +120,15 @@ impl<T: Remote> LibfabricCollectiveAllReduceFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Vec<T> {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.quiesce();
-            // SAFETY: `quiesce` returned, so every collective issued so far, this one included, has completed, and an
-            // all-reduce writes all `len` result elements.
+            self.alloc.ofi.wait_blocking_collective(ticket.as_deref());
+            // SAFETY: `wait_blocking_collective` returned, so this collective has completed: with no ticket it waited for
+            // every collective issued so far, this one included; with one, this collective's ticket was completed from
+            // its own successful CQ entry. An all-reduce writes all `len` result elements.
             unsafe { self.result.take() }
         })
     }
@@ -124,7 +137,7 @@ impl<T: Remote> LibfabricCollectiveAllReduceFuture<T> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -151,7 +164,7 @@ impl<T: Remote> Future for LibfabricCollectiveAllReduceFuture<T> {
     type Output = Vec<T>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -179,7 +192,7 @@ pub(crate) struct LibfabricCollectiveAllReduceIntoBufferFuture<T: Remote, B: AsL
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllReduceIntoBufferFuture<T, B> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
         //     self.op,
@@ -192,6 +205,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllReduceIntoBufferFu
             src,
             self.result.as_mut_slice(),
             false,
+            ticket,
         );
 
         // println!(
@@ -201,16 +215,18 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllReduceIntoBufferFu
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
+        scheduler.block_in_place(move || self.alloc.ofi.wait_blocking_collective(ticket.as_deref()))
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -245,7 +261,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -270,7 +286,7 @@ pub(crate) struct LibfabricCollectiveAllReduceInPlaceFuture<T: Remote, B: AsLame
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllReduceInPlaceFuture<T, B> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         // println!(
         //     "performing collective reduce op: {:?} in place ",
         //     self.op,
@@ -281,6 +297,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllReduceInPlaceFutur
             &self.op,
             self.result.as_mut_slice(),
             false,
+            ticket,
         );
 
         // println!(
@@ -290,16 +307,18 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllReduceInPlaceFutur
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
+        scheduler.block_in_place(move || self.alloc.ofi.wait_blocking_collective(ticket.as_deref()))
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -332,7 +351,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricCollectiveAllReduceI
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -358,7 +377,7 @@ pub(crate) struct LibfabricCollectiveReduceFuture<T: Remote> {
 }
 
 impl<T: Remote> LibfabricCollectiveReduceFuture<T> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
         LibfabricAlloc::reduce_inner(
@@ -367,6 +386,7 @@ impl<T: Remote> LibfabricCollectiveReduceFuture<T> {
             src,
             self.target.as_mut_slice(),
             false,
+            ticket,
         );
 
         // println!(
@@ -376,10 +396,12 @@ impl<T: Remote> LibfabricCollectiveReduceFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Option<Vec<T>> {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.quiesce();
+            self.alloc.ofi.wait_blocking_collective(ticket.as_deref());
             match &mut self.target {
                 RootOrBuffer::Root(res) => {
                     let mut res_vec = Vec::new();
@@ -395,7 +417,7 @@ impl<T: Remote> LibfabricCollectiveReduceFuture<T> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -422,7 +444,7 @@ impl<T: Remote> Future for LibfabricCollectiveReduceFuture<T> {
     type Output = Option<Vec<T>>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -455,7 +477,7 @@ pub(crate) struct LibfabricCollectiveReduceIntoBufferFuture<T: Remote, B: AsLame
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveReduceIntoBufferFuture<T, B> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
         LibfabricAlloc::reduce_inner(
@@ -464,6 +486,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveReduceIntoBufferFutur
             src,
             self.target.as_mut_slice(),
             false,
+            ticket,
         );
 
         // println!(
@@ -473,16 +496,18 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveReduceIntoBufferFutur
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
+        scheduler.block_in_place(move || self.alloc.ofi.wait_blocking_collective(ticket.as_deref()))
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -515,7 +540,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricCollectiveReduceInto
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -756,13 +781,13 @@ pub(crate) struct LibfabricCollectiveAllGatherFuture<T: Remote> {
 }
 
 impl<T: Remote> LibfabricCollectiveAllGatherFuture<T> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         //println!(
         //     "performing collective gather result ptr: {:?} ",
         //     result_ptr
         // );
-        LibfabricAlloc::allgather_uninit(&self.alloc, src, self.result.slots(), false);
+        LibfabricAlloc::allgather_uninit(&self.alloc, src, self.result.slots(), false, ticket);
 
         // println!(
         //     "collective all gather initiated",
@@ -770,12 +795,15 @@ impl<T: Remote> LibfabricCollectiveAllGatherFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Vec<T> {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.quiesce();
-            // SAFETY: `quiesce` returned, so every collective issued so far, this one included, has completed, and an
-            // all-gather writes all `len * num_pes` result elements.
+            self.alloc.ofi.wait_blocking_collective(ticket.as_deref());
+            // SAFETY: `wait_blocking_collective` returned, so this collective has completed: with no ticket it waited for
+            // every collective issued so far, this one included; with one, this collective's ticket was completed from
+            // its own successful CQ entry. An all-gather writes all `len * num_pes` result elements.
             unsafe { self.result.take() }
         })
     }
@@ -784,7 +812,7 @@ impl<T: Remote> LibfabricCollectiveAllGatherFuture<T> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -811,7 +839,7 @@ impl<T: Remote> Future for LibfabricCollectiveAllGatherFuture<T> {
     type Output = Vec<T>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -838,14 +866,20 @@ pub(crate) struct LibfabricCollectiveAllGatherIntoBufferFuture<T: Remote, B: AsL
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllGatherIntoBufferFuture<T, B> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
         //     self.op,
         //     result_ptr
         // );
-        LibfabricAlloc::allgather_inner(&self.alloc, src, self.result.as_mut_slice(), false);
+        LibfabricAlloc::allgather_inner(
+            &self.alloc,
+            src,
+            self.result.as_mut_slice(),
+            false,
+            ticket,
+        );
 
         // println!(
         //     "collective gather initiated",
@@ -853,16 +887,18 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllGatherIntoBufferFu
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
+        scheduler.block_in_place(move || self.alloc.ofi.wait_blocking_collective(ticket.as_deref()))
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -897,7 +933,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -922,10 +958,10 @@ pub(crate) struct LibfabricCollectiveGatherFuture<T: Remote> {
 }
 
 impl<T: Remote> LibfabricCollectiveGatherFuture<T> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
-        LibfabricAlloc::gather_inner(&self.alloc, src, self.target.as_mut_slice(), false);
+        LibfabricAlloc::gather_inner(&self.alloc, src, self.target.as_mut_slice(), false, ticket);
 
         // println!(
         //     "collective reduce op: {:?} initiated",
@@ -934,10 +970,12 @@ impl<T: Remote> LibfabricCollectiveGatherFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Option<Vec<T>> {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.quiesce();
+            self.alloc.ofi.wait_blocking_collective(ticket.as_deref());
             match &mut self.target {
                 RootOrBuffer::Root(res) => {
                     let mut res_vec = Vec::new();
@@ -953,7 +991,7 @@ impl<T: Remote> LibfabricCollectiveGatherFuture<T> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -980,7 +1018,7 @@ impl<T: Remote> Future for LibfabricCollectiveGatherFuture<T> {
     type Output = Option<Vec<T>>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -1012,10 +1050,10 @@ pub(crate) struct LibfabricCollectiveGatherIntoBufferFuture<T: Remote, B: AsLame
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveGatherIntoBufferFuture<T, B> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
-        LibfabricAlloc::gather_inner(&self.alloc, src, self.target.as_mut_slice(), false);
+        LibfabricAlloc::gather_inner(&self.alloc, src, self.target.as_mut_slice(), false, ticket);
 
         // println!(
         //     "collective reduce op: {:?} initiated",
@@ -1024,16 +1062,18 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveGatherIntoBufferFutur
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
+        scheduler.block_in_place(move || self.alloc.ofi.wait_blocking_collective(ticket.as_deref()))
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -1066,7 +1106,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricCollectiveGatherInto
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -1091,14 +1131,14 @@ pub(crate) struct LibfabricCollectiveAllToAllFuture<T: Remote> {
 }
 
 impl<T: Remote> LibfabricCollectiveAllToAllFuture<T> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         // let result_ptr = self.result.as_mut_ptr();
         // println!(
         //     "performing collective gather result ptr: {:?} ",
         //     result_ptr
         // );
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
-        LibfabricAlloc::alltoall_inner(&self.alloc, src, &mut self.result, false);
+        LibfabricAlloc::alltoall_inner(&self.alloc, src, &mut self.result, false, ticket);
 
         // println!(
         //     "collective all gather initiated",
@@ -1106,10 +1146,12 @@ impl<T: Remote> LibfabricCollectiveAllToAllFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Vec<T> {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.quiesce();
+            self.alloc.ofi.wait_blocking_collective(ticket.as_deref());
             let mut res = Vec::new();
             std::mem::swap(&mut self.result, &mut res);
             res
@@ -1120,7 +1162,7 @@ impl<T: Remote> LibfabricCollectiveAllToAllFuture<T> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -1147,7 +1189,7 @@ impl<T: Remote> Future for LibfabricCollectiveAllToAllFuture<T> {
     type Output = Vec<T>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -1174,30 +1216,32 @@ pub(crate) struct LibfabricCollectiveAllToAllIntoBufferFuture<T: Remote, B: AsLa
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllToAllIntoBufferFuture<T, B> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
         //     self.op,
         //     result_ptr
         // );
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
-        LibfabricAlloc::alltoall_inner(&self.alloc, src, self.result.as_mut_slice(), false);
+        LibfabricAlloc::alltoall_inner(&self.alloc, src, self.result.as_mut_slice(), false, ticket);
         // println!(
         //     "collective gather initiated",
         // );
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
+        scheduler.block_in_place(move || self.alloc.ofi.wait_blocking_collective(ticket.as_deref()))
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -1232,7 +1276,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -1256,7 +1300,7 @@ pub(crate) struct LibfabricCollectiveBroadcastFuture<T: Remote> {
 }
 
 impl<T: Remote> LibfabricCollectiveBroadcastFuture<T> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let alloc_slice = unsafe { self.alloc.as_mut_slice() };
         // let result_ptr = self.result.as_mut_ptr();
         // println!(
@@ -1267,6 +1311,7 @@ impl<T: Remote> LibfabricCollectiveBroadcastFuture<T> {
             &self.alloc,
             self.target.as_mut_slice(alloc_slice, self.len),
             false,
+            ticket,
         );
 
         // println!(
@@ -1275,10 +1320,12 @@ impl<T: Remote> LibfabricCollectiveBroadcastFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Option<Vec<T>> {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.quiesce();
+            self.alloc.ofi.wait_blocking_collective(ticket.as_deref());
             match &mut self.target {
                 RootSrcOrBuffer::Root(_) => None,
                 RootSrcOrBuffer::NotRoot(items, _) => {
@@ -1294,7 +1341,7 @@ impl<T: Remote> LibfabricCollectiveBroadcastFuture<T> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -1321,7 +1368,7 @@ impl<T: Remote> Future for LibfabricCollectiveBroadcastFuture<T> {
     type Output = Option<Vec<T>>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -1352,7 +1399,7 @@ pub(crate) struct LibfabricCollectiveBroadcastIntoBufferFuture<T: Remote, B: AsL
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveBroadcastIntoBufferFuture<T, B> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let alloc_slice = unsafe { self.alloc.as_mut_slice() };
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
@@ -1363,6 +1410,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveBroadcastIntoBufferFu
             &self.alloc,
             self.target.as_mut_slice(alloc_slice, self.len),
             false,
+            ticket,
         );
         // println!(
         //     "collective gather initiated",
@@ -1370,16 +1418,18 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveBroadcastIntoBufferFu
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
+        scheduler.block_in_place(move || self.alloc.ofi.wait_blocking_collective(ticket.as_deref()))
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -1414,7 +1464,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -1439,7 +1489,7 @@ pub(crate) struct LibfabricCollectiveScatterFuture<T: Remote> {
 }
 
 impl<T: Remote> LibfabricCollectiveScatterFuture<T> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let alloc_slice = unsafe { self.alloc.as_slice() };
         // let result_ptr = self.result.as_mut_ptr();
         // println!(
@@ -1451,6 +1501,7 @@ impl<T: Remote> LibfabricCollectiveScatterFuture<T> {
             &mut self.result,
             self.src_or_root_pe.as_slice(alloc_slice, self.len),
             false,
+            ticket,
         );
 
         // println!(
@@ -1459,10 +1510,12 @@ impl<T: Remote> LibfabricCollectiveScatterFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Vec<T> {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.quiesce();
+            self.alloc.ofi.wait_blocking_collective(ticket.as_deref());
             let mut res = Vec::new();
             std::mem::swap(&mut self.result, &mut res);
             res
@@ -1473,7 +1526,7 @@ impl<T: Remote> LibfabricCollectiveScatterFuture<T> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -1500,7 +1553,7 @@ impl<T: Remote> Future for LibfabricCollectiveScatterFuture<T> {
     type Output = Vec<T>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -1527,7 +1580,7 @@ pub(crate) struct LibfabricCollectiveScatterIntoBufferFuture<T: Remote, B: AsLam
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveScatterIntoBufferFuture<T, B> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let alloc_slice = unsafe { self.alloc.as_slice() };
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
@@ -1539,6 +1592,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveScatterIntoBufferFutu
             self.result.as_mut_slice(),
             self.src_or_root_pe.as_slice(alloc_slice, self.len),
             false,
+            ticket,
         );
 
         // println!(
@@ -1547,16 +1601,18 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveScatterIntoBufferFutu
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
+        scheduler.block_in_place(move || self.alloc.ofi.wait_blocking_collective(ticket.as_deref()))
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -1591,7 +1647,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -1617,7 +1673,7 @@ pub(crate) struct LibfabricCollectiveReduceScatterFuture<T: Remote> {
 }
 
 impl<T: Remote> LibfabricCollectiveReduceScatterFuture<T> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let alloc_slice = unsafe { self.alloc.as_slice() };
         let src = &alloc_slice[self.index..self.index + self.len];
         // let result_ptr = self.result.as_mut_ptr();
@@ -1626,7 +1682,14 @@ impl<T: Remote> LibfabricCollectiveReduceScatterFuture<T> {
         //     self.op,
         //     result_ptr
         // );
-        LibfabricAlloc::reduce_scatter_inner(&self.alloc, &self.op, src, &mut self.result, false);
+        LibfabricAlloc::reduce_scatter_inner(
+            &self.alloc,
+            &self.op,
+            src,
+            &mut self.result,
+            false,
+            ticket,
+        );
 
         // println!(
         //     "collective reduce op: {:?} initiated",
@@ -1635,10 +1698,12 @@ impl<T: Remote> LibfabricCollectiveReduceScatterFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Vec<T> {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.alloc.ofi.quiesce();
+            self.alloc.ofi.wait_blocking_collective(ticket.as_deref());
             let mut res = Vec::new();
             std::mem::swap(&mut self.result, &mut res);
             res
@@ -1649,7 +1714,7 @@ impl<T: Remote> LibfabricCollectiveReduceScatterFuture<T> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -1678,7 +1743,7 @@ impl<T: Remote> Future for LibfabricCollectiveReduceScatterFuture<T> {
     type Output = Vec<T>;
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {
@@ -1709,7 +1774,7 @@ pub(crate) struct LibfabricCollectiveReduceScatterIntoBufferFuture<
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveReduceScatterIntoBufferFuture<T, B> {
-    fn exec_op(&mut self) {
+    fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
         let alloc_slice = unsafe { self.alloc.as_slice() };
         let src = &alloc_slice[self.index..self.index + self.len];
         // println!(
@@ -1727,6 +1792,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveReduceScatterIntoBuff
                 self.alloc.num_pes(),
             ),
             false,
+            ticket,
         );
 
         // println!(
@@ -1736,16 +1802,18 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveReduceScatterIntoBuff
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        self.exec_op();
+        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
+        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
-        scheduler.block_in_place(move || self.alloc.ofi.quiesce())
+        scheduler.block_in_place(move || self.alloc.ofi.wait_blocking_collective(ticket.as_deref()))
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
         // Issue the collective now, from the calling thread: collectives match across PEs by the order they are issued,
         // so leaving this to the task's first poll lets concurrently spawned collectives reach the fabric in a
         // different order on each PE (which hangs or mismatches them).
-        self.exec_op();
+        self.exec_op(None);
         let counters = self.counters.clone();
         self.scheduler.clone().spawn_task(self, counters)
     }
@@ -1781,7 +1849,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future
     type Output = ();
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
-            self.exec_op();
+            self.exec_op(None);
         }
         match self.alloc.ofi.poll_wait_for_collectives() {
             Poll::Pending => {

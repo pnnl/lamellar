@@ -220,6 +220,9 @@ struct TicketCtx {
     // would otherwise overrun this small heap box into `ticket` / the next chunk.
     fi_ctx: libfabric_sys::fi_context2,
     ticket: *const Ticket,
+    // C1: the op is a collective (`post_collective_ctx`), so its completion also counts in `coll_cnt_completed`, which
+    // `wait_for_collectives`/`poll_wait_for_collectives`/`collective_in_flight` compare with `coll_cnt_issued`
+    coll: bool,
 }
 
 impl TicketCtx {
@@ -227,24 +230,34 @@ impl TicketCtx {
     /// argument. Must be paired with exactly one [`Self::reclaim`] call (done by the CQ drain
     /// path) or the `Ticket` (and the small `TicketCtx` box) leaks forever.
     fn leak(ticket: Arc<Ticket>) -> *mut std::ffi::c_void {
+        Self::leak_kind(ticket, false)
+    }
+
+    /// [`Self::leak`] for a collective's context (C1, see the `coll` field).
+    fn leak_coll(ticket: Arc<Ticket>) -> *mut std::ffi::c_void {
+        Self::leak_kind(ticket, true)
+    }
+
+    fn leak_kind(ticket: Arc<Ticket>, coll: bool) -> *mut std::ffi::c_void {
         let boxed = Box::new(TicketCtx {
             fi_ctx: libfabric_sys::fi_context2 {
                 internal: [std::ptr::null_mut(); 8],
             },
             ticket: Arc::into_raw(ticket),
+            coll,
         });
         crate::lamellae::comm::TRACKED_INFLIGHT.fetch_add(1, Ordering::Relaxed);
         Box::into_raw(boxed).cast::<std::ffi::c_void>()
     }
 
-    /// Reverses [`Self::leak`]: reclaims the `Box<TicketCtx>` and the `Arc<Ticket>` it carried.
-    /// `ctx` must be a pointer produced by `leak` and not already reclaimed.
-    unsafe fn reclaim(ctx: *mut std::ffi::c_void) -> Arc<Ticket> {
+    /// Reverses [`Self::leak`]/[`Self::leak_coll`]: reclaims the `Box<TicketCtx>` and the `Arc<Ticket>` it carried, and
+    /// whether it was a collective's. `ctx` must be a pointer produced by `leak`/`leak_coll` and not already reclaimed.
+    unsafe fn reclaim(ctx: *mut std::ffi::c_void) -> (Arc<Ticket>, bool) {
         // SAFETY: `ctx` was produced by `leak` via `Box::into_raw` of a `TicketCtx` and has not been reclaimed yet (contract of `reclaim`).
         let boxed = unsafe { Box::from_raw(ctx.cast::<TicketCtx>()) };
         crate::lamellae::comm::TRACKED_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
         // SAFETY: `boxed.ticket` came from `Arc::into_raw` in `leak` and this is the single reclamation of that strong count.
-        unsafe { Arc::from_raw(boxed.ticket) }
+        (unsafe { Arc::from_raw(boxed.ticket) }, boxed.coll)
     }
 }
 
@@ -361,7 +374,12 @@ impl CommGroup {
             if entry.op_context.is_null() {
                 self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
             } else {
-                let ticket = unsafe { TicketCtx::reclaim(entry.op_context) };
+                let (ticket, coll) = unsafe { TicketCtx::reclaim(entry.op_context) };
+                if coll {
+                    // a ticketed collective (C1) still counts like every other collective, before its own waiter is
+                    // released
+                    self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
+                }
                 ticket.complete();
             }
         } else if ret != -(libfabric_sys::FI_EAGAIN as isize) {
@@ -558,6 +576,22 @@ impl CommGroup {
     where
         F: FnMut() -> isize,
     {
+        self.post_collective_ctx(blocking, None, |_| fun())
+    }
+
+    /// [`Self::post_collective`], where `fun` posts with the context it is given. Without a ticket that is null, as
+    /// `post_collective` has always posted. With one (C1), it is a [`TicketCtx`] for `ticket`, which `progress()`
+    /// completes from this collective's own successful CQ entry (an error entry panics there instead), and still counts
+    /// in `coll_cnt_completed` like every collective.
+    fn post_collective_ctx<F>(&self, blocking: bool, ticket: Option<Arc<Ticket>>, mut fun: F)
+    where
+        F: FnMut(*mut std::ffi::c_void) -> isize,
+    {
+        // The context is created once: a post that returns FI_EAGAIN was not accepted, so the retry reuses it.
+        let ctx = match ticket {
+            Some(ticket) => TicketCtx::leak_coll(ticket),
+            None => std::ptr::null_mut(),
+        };
         // Non-blocking issues take it too (released right after issue) so no new
         // collective can slip in while a blocking waiter holds it; `issued == cnt` for the
         // whole wait, making `completed >= cnt` exact.
@@ -566,7 +600,7 @@ impl CommGroup {
         loop {
             let ret = {
                 let _lock = self.lock.lock();
-                let ret = fun();
+                let ret = fun(ctx);
                 if ret == -(libfabric_sys::FI_EAGAIN as isize) {
                     self.progress();
                 }
@@ -2670,6 +2704,37 @@ impl OptOfi {
         self.release_parked();
     }
 
+    /// C1: the completion ticket for a blocking collective, when `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own`; `None` (the
+    /// default, `fence`) keeps the collective on the null context it has always been posted with.
+    pub(crate) fn blocking_collective_ticket(&self) -> Option<Arc<Ticket>> {
+        crate::env_var::libfabric_collective_wait_own().then(Ticket::new)
+    }
+
+    /// C1: the wait of a blocking collective, given the ticket it was posted with (from
+    /// [`Self::blocking_collective_ticket`]).
+    /// - `None` (default, `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=fence`): [`Self::quiesce`], which waits for every
+    ///   collective issued so far, this one included, and also for every put and get the PE has issued: a blocking
+    ///   collective has always also been a fence for earlier one-sided operations on this backend.
+    /// - `Some` (`own`): only this collective. Its ticket is completed by `progress()` from the collective's own
+    ///   successful CQ entry, so its result buffer is written once this returns. Earlier puts and gets may still be in
+    ///   flight; `wait_all` is the documented fence. Progress is made under `try_lock` (another waiter may hold the
+    ///   lock), and between tries the thread serves incoming messages or yields, as rofi_c's collective wait does.
+    pub(crate) fn wait_blocking_collective(&self, ticket: Option<&Ticket>) {
+        let Some(ticket) = ticket else {
+            self.quiesce();
+            return;
+        };
+        while !ticket.is_done() {
+            if let Some(_lock) = self.comm_group.lock.try_lock() {
+                self.comm_group.progress();
+            }
+            if ticket.is_done() {
+                break;
+            }
+            crate::lamellae::comm::serve_or_yield();
+        }
+    }
+
     pub(crate) fn poll_wait_for_collectives(&self) -> Poll<()> {
         self.comm_group.poll_wait_for_collectives()
     }
@@ -4657,11 +4722,12 @@ impl LibfabricAlloc {
         op: &AllReduceOp,
         src_and_result: &mut [T],
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let dst = unsafe {
             std::slice::from_raw_parts_mut(src_and_result.as_mut_ptr(), src_and_result.len())
         };
-        self.allreduce_inner(op, src_and_result, dst, blocking)
+        self.allreduce_inner(op, src_and_result, dst, blocking, ticket)
     }
 
     pub(crate) fn allreduce_inner<T: 'static>(
@@ -4670,9 +4736,10 @@ impl LibfabricAlloc {
         src: &[T],
         result: &mut [T],
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         debug_assert!(result.len() >= src.len());
-        self.allreduce_raw(op, src, result.as_mut_ptr(), blocking)
+        self.allreduce_raw(op, src, result.as_mut_ptr(), blocking, ticket)
     }
 
     /// [`Self::allreduce_inner`] into uninitialised storage (C2: the result of a blocking all-reduce is the spare
@@ -4684,9 +4751,10 @@ impl LibfabricAlloc {
         src: &[T],
         result: &mut [MaybeUninit<T>],
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         assert!(result.len() >= src.len());
-        self.allreduce_raw(op, src, result.as_mut_ptr().cast::<T>(), blocking)
+        self.allreduce_raw(op, src, result.as_mut_ptr().cast::<T>(), blocking, ticket)
     }
 
     /// `result` must be valid for `src.len()` writes of `T` until the collective completes; it is only handed to the
@@ -4697,6 +4765,7 @@ impl LibfabricAlloc {
         src: &[T],
         result: *mut T,
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         // let res = unsafe {&mut *(result as *mut [T] as *mut [OFI])};
         // let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
@@ -4705,7 +4774,7 @@ impl LibfabricAlloc {
             .mcast_group
             .as_ref()
             .expect("No multicast group for allreduce");
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_allreduce(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4717,7 +4786,7 @@ impl LibfabricAlloc {
                 rust_type_to_fi_type::<T>().expect("Unsupported type for allreduce operation"),
                 op.into(),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
@@ -4738,9 +4807,15 @@ impl LibfabricAlloc {
     //     self.reduce_inner(op, slice_or_pe, blocking)
     // }
 
-    pub(crate) fn allgather_inner<T: 'static>(&self, src: &[T], result: &mut [T], blocking: bool) {
+    pub(crate) fn allgather_inner<T: 'static>(
+        &self,
+        src: &[T],
+        result: &mut [T],
+        blocking: bool,
+        ticket: Option<Arc<Ticket>>,
+    ) {
         debug_assert!(result.len() >= src.len() * self.num_pes());
-        self.allgather_raw(src, result.as_mut_ptr(), blocking)
+        self.allgather_raw(src, result.as_mut_ptr(), blocking, ticket)
     }
 
     /// [`Self::allgather_inner`] into uninitialised storage (C2, see [`Self::allreduce_uninit`]): the provider stores
@@ -4750,14 +4825,21 @@ impl LibfabricAlloc {
         src: &[T],
         result: &mut [MaybeUninit<T>],
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         assert!(result.len() >= src.len() * self.num_pes());
-        self.allgather_raw(src, result.as_mut_ptr().cast::<T>(), blocking)
+        self.allgather_raw(src, result.as_mut_ptr().cast::<T>(), blocking, ticket)
     }
 
     /// `result` must be valid for `src.len() * num_pes` writes of `T` until the collective completes; it is only handed
     /// to the provider, never read here.
-    fn allgather_raw<T: 'static>(&self, src: &[T], result: *mut T, blocking: bool) {
+    fn allgather_raw<T: 'static>(
+        &self,
+        src: &[T],
+        result: *mut T,
+        blocking: bool,
+        ticket: Option<Arc<Ticket>>,
+    ) {
         // let res = unsafe {&mut *(result as *mut [T] as *mut [OFI])};
         // let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
         let cg = &self.ofi.comm_group;
@@ -4765,7 +4847,7 @@ impl LibfabricAlloc {
             .mcast_group
             .as_ref()
             .expect("No multicast group for allgather");
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_allgather(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4776,12 +4858,18 @@ impl LibfabricAlloc {
                 mcast_group.coll_addr,
                 rust_type_to_fi_type::<T>().expect("Unsupported type for allgather operation"),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
 
-    pub(crate) fn alltoall_inner<T: 'static>(&self, src: &[T], result: &mut [T], blocking: bool) {
+    pub(crate) fn alltoall_inner<T: 'static>(
+        &self,
+        src: &[T],
+        result: &mut [T],
+        blocking: bool,
+        ticket: Option<Arc<Ticket>>,
+    ) {
         // let res = unsafe {&mut *(result as *mut [T] as *mut [OFI])};
         // let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
         let cg = &self.ofi.comm_group;
@@ -4789,7 +4877,7 @@ impl LibfabricAlloc {
             .mcast_group
             .as_ref()
             .expect("No multicast group for alltoall");
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_alltoall(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4800,7 +4888,7 @@ impl LibfabricAlloc {
                 mcast_group.coll_addr,
                 rust_type_to_fi_type::<T>().expect("Unsupported type for alltoall operation"),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
@@ -4811,6 +4899,7 @@ impl LibfabricAlloc {
         src: &[T],
         slice_or_pe: RootOrSliceMut<T>,
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let cg = &self.ofi.comm_group;
         let mcast_group = self
@@ -4831,7 +4920,7 @@ impl LibfabricAlloc {
                 res_buf
             }
         };
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_reduce(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4844,7 +4933,7 @@ impl LibfabricAlloc {
                 rust_type_to_fi_type::<T>().expect("Unsupported type for reduce operation"),
                 op.into(),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
@@ -4854,6 +4943,7 @@ impl LibfabricAlloc {
         src: &[T],
         slice_or_pe: RootOrSliceMut<T>,
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let cg = &self.ofi.comm_group;
         let mcast_group = self
@@ -4872,7 +4962,7 @@ impl LibfabricAlloc {
                 res_buf
             }
         };
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_gather(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4884,7 +4974,7 @@ impl LibfabricAlloc {
                 cg.mapped_addresses[root_pe],
                 rust_type_to_fi_type::<T>().expect("Unsupported type for gather operation"),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
@@ -4893,6 +4983,7 @@ impl LibfabricAlloc {
         &self,
         root_src: RootSrcOrSliceMut<T>,
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let cg = &self.ofi.comm_group;
         let mcast_group = self
@@ -4911,7 +5002,7 @@ impl LibfabricAlloc {
             is_root,
             blocking,
             |buf, blocking| {
-                cg.post_collective(blocking, || unsafe {
+                cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
                     libfabric_sys::inlined_fi_broadcast(
                         cg.ep,
                         buf.as_mut_ptr().cast(),
@@ -4922,7 +5013,7 @@ impl LibfabricAlloc {
                         rust_type_to_fi_type::<T>()
                             .expect("Unsupported type for broadcast operation"),
                         0,
-                        std::ptr::null_mut(),
+                        ctx,
                     )
                 })
             },
@@ -4934,6 +5025,7 @@ impl LibfabricAlloc {
         res: &mut [T],
         src_or_root_pe: RootSrcSliceOrNone<'_, T>,
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let cg = &self.ofi.comm_group;
         let mcast_group = self
@@ -4949,7 +5041,7 @@ impl LibfabricAlloc {
             ),
         };
 
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_scatter(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4961,7 +5053,7 @@ impl LibfabricAlloc {
                 cg.mapped_addresses[root_pe],
                 rust_type_to_fi_type::<T>().expect("Unsupported type for scatter operation"),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
@@ -4972,13 +5064,14 @@ impl LibfabricAlloc {
         src: &[T],
         result: &mut [T],
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let cg = &self.ofi.comm_group;
         let mcast_group = self
             .mcast_group
             .as_ref()
             .expect("No multicast group for allreduce");
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_reduce_scatter(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4990,7 +5083,7 @@ impl LibfabricAlloc {
                 rust_type_to_fi_type::<T>().expect("Unsupported type for reduce_scatter operation"),
                 op.into(),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }

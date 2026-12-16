@@ -110,6 +110,13 @@
 //!   file whose publishing process no longer exists on the node, or a posix segment that no process of the user has open or
 //!   mapped). The backends themselves remove each name as soon as every PE has mapped it, so only jobs that die during set-up
 //!   leave any. Set to `0` to turn the sweep off. Default: on
+//! - `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT` - (libfabric backend) what a blocking native collective (`block()` on a
+//!   reduction, gather, broadcast, scatter or all-to-all handle) waits for before it returns:
+//!     - `fence` (default) -- every collective, put and get this PE has issued, so the collective also fences earlier
+//!       one-sided operations (the behaviour of every earlier release)
+//!     - `own` -- only this collective. Faster for small collectives; earlier puts and gets may still be in flight when it
+//!       returns, so a program that needs them complete calls `wait_all` (the documented fence), as on the other backends.
+//!       The default may change to `own` in 0.10
 //! - `LAMELLAR_ROFI_PARK_MB` - (rofi_c backend) heap MB of parked buffers (unmanaged puts) after which a put waits for the puts in flight,
 //!   so memory stays bounded, default: 0 (off; parked buffers are freed by the next barrier or `wait_all`)
 //! - `LAMELLAR_UCX_WORKERS` - (ucx backends) UCX workers per PE; data-path operations use worker `thread id % n`, barriers and key exchange
@@ -424,6 +431,30 @@ pub(crate) fn shmem_external() -> bool {
         .unwrap_or_else(|| env_flag("LAMELLAR_SHMEM_EXTERNAL"))
 }
 
+/// Parses `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT`: unset, empty or `fence` is the fencing wait (`false`), `own` the wait for
+/// the collective alone (`true`); case-insensitive, surrounding whitespace ignored.
+fn parse_collective_wait(value: Option<&str>) -> Result<bool, String> {
+    match value.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+        None | Some("") | Some("fence") => Ok(false),
+        Some("own") => Ok(true),
+        Some(_) => Err(format!(
+            "LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT must be `fence` or `own`, got {value:?}"
+        )),
+    }
+}
+
+/// `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own` (libfabric backend, C1): a blocking native collective waits only for its own
+/// completion. The default (`fence`) waits for everything this PE has issued, as every earlier release did. Read once;
+/// panics on any other value, so a typo is not silently taken for the default.
+#[allow(dead_code)] // read only by the libfabric backend, feature-gated out of other builds
+pub(crate) fn libfabric_collective_wait_own() -> bool {
+    static OWN: OnceLock<bool> = OnceLock::new();
+    *OWN.get_or_init(|| {
+        parse_collective_wait(config().libfabric_collective_wait.as_deref())
+            .unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
 /// The one rule for boolean environment variables: `1`, `true`, `on`, `yes` are on; `0`, `false`, `off`, `no` and the
 /// empty string are off (case-insensitive, surrounding whitespace ignored); anything else is not a boolean.
 pub fn parse_flag(value: &str) -> Option<bool> {
@@ -559,6 +590,11 @@ pub struct Config {
     #[serde(default = "default_am_inline")]
     pub am_inline: usize,
 
+    /// libfabric backend (C1): what a blocking native collective waits for, `fence` (default: every collective, put and
+    /// get this PE has issued) or `own` (only this collective). Read through [`libfabric_collective_wait_own`].
+    #[serde(default)]
+    pub libfabric_collective_wait: Option<String>,
+
     /// rofi_c backend: heap MB of parked buffers (unmanaged puts) after which a put waits for the puts in flight, so
     /// memory stays bounded. Default: 0 (off: parked buffers are freed by the next barrier or `wait_all`)
     #[serde(default)]
@@ -617,7 +653,21 @@ pub fn config() -> &'static Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_flag, parse_size};
+    use super::{parse_collective_wait, parse_flag, parse_size};
+
+    #[test]
+    fn collective_wait_defaults_to_the_fence() {
+        for fence in [None, Some(""), Some("fence"), Some(" FENCE ")] {
+            assert_eq!(parse_collective_wait(fence), Ok(false), "{fence:?}");
+        }
+        for own in [Some("own"), Some("Own"), Some(" own ")] {
+            assert_eq!(parse_collective_wait(own), Ok(true), "{own:?}");
+        }
+        // anything else is an error, not silently the default
+        for bad in [Some("1"), Some("true"), Some("owned"), Some("none")] {
+            assert!(parse_collective_wait(bad).is_err(), "{bad:?}");
+        }
+    }
 
     #[test]
     fn flags_follow_one_rule() {
