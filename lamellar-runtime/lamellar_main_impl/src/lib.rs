@@ -62,6 +62,9 @@ fn config(explicit_backend: Option<&str>) -> LaunchConfig {
     cfg.help_extra = quote! {
         println!("  --lamellae <name>      lamellae backend for the launched job [env: LAMELLAR_BACKEND]");
         println!("      available: {} (default: {})", ::lamellar::available_backends().join(", "), ::lamellar::compiled_default_backend());
+        if ::lamellar::available_backends().iter().any(|b| *b == "libfabric-basic" || *b == "libfabric-safe-basic") {
+            println!("      libfabric-basic and libfabric-safe-basic are deprecated (removed in 0.10): use libfabric");
+        }
         println!("  --cmd-queue <variant>  command queue protocol for the launched job [env: LAMELLAR_CMD_QUEUE]");
         println!("      available: batched, get (default), geteager, getslots, put, putslots, puteager");
         println!("  --batcher <variant>    active-message batcher for the launched job [env: LAMELLAR_BATCHER]");

@@ -61,7 +61,7 @@
 //! - `rofi-c` - used for multi-PE (multi system, multi-process) distributed development, based on the Rust OpenFabrics Interface Transport Layer (ROFI) (<https://github.com/pnnl/lamellar/tree/master/communication_frameworks/rofi>).
 //!     - Requires the Rofi C-library and libfabrics; enable with `features = ["enable-rofi-c"]` in your `Cargo.toml`
 //! - `libfabric` - multi-PE distributed backend using libfabric directly (verbs); enable with `features = ["enable-libfabric"]`
-//! - `libfabric-basic`, `libfabric-safe-basic` - simpler reference libfabric backends (raw bindings without the staging pool, and the safe `lamellar-libfabric` wrapper); enable with `enable-libfabric-basic` / `enable-libfabric-safe-basic`
+//! - `libfabric-basic`, `libfabric-safe-basic` - **deprecated since 0.9.2, removed in 0.10** (slower than `libfabric`; use `libfabric` instead): simpler reference libfabric backends (raw bindings without the staging pool, and the safe `lamellar-libfabric` wrapper); enable with `enable-libfabric-basic` / `enable-libfabric-safe-basic`
 //! - `ucx` - multi-PE distributed backend using UCX; enable with `features = ["enable-ucx"]`
 //! - `ucx-basic` - the simpler single-worker UCX backend; enable with `enable-ucx-basic`
 //!

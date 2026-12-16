@@ -59,6 +59,11 @@ Pick a backend with a Cargo feature at build time and choose among the compiled-
 (or `--lamellae <name>` with `#[lamellar::main]`, or `Backend::*` in the world builder). If you do not choose, the first available of
 `libfabric`, `rofi_c`, `libfabric-basic`, `libfabric-safe-basic`, `ucx`, `ucx-basic` is used, otherwise `local`.
 
+**Deprecated (since 0.9.2, removed in 0.10):** `libfabric-basic` and `libfabric-safe-basic` (features `enable-libfabric-basic`,
+`enable-libfabric-safe-basic`; the 0.8 `libfabric-sys` and `libfabric` backends). They are slower than `libfabric` on every
+measured workload; use `libfabric` instead. They still build and work as before in 0.9.x, and print a one-time
+`[LAMELLAR WARNING]` when selected.
+
 Each transport comes in an optimized form, which is the default and what most users want, and a `-basic` form kept as a simpler
 reference implementation for debugging and for measuring what the optimizations buy.
 
@@ -70,8 +75,8 @@ reference implementation for debugging and for measuring what the optimizations 
 | `ucx` | `enable-ucx` | many nodes | distributed runs over UCX |
 | `ucx-basic` | `enable-ucx-basic` | many nodes | reference UCX path |
 | `libfabric` | `enable-libfabric` | many nodes | distributed runs directly over libfabric (verbs) |
-| `libfabric-basic` | `enable-libfabric-basic` | many nodes | reference libfabric path on the raw bindings |
-| `libfabric-safe-basic` | `enable-libfabric-safe-basic` | many nodes | reference libfabric path on the safe `lamellar-libfabric` wrapper |
+| `libfabric-basic` | `enable-libfabric-basic` (deprecated) | many nodes | **deprecated, removed in 0.10; use `libfabric`.** Reference libfabric path on the raw bindings |
+| `libfabric-safe-basic` | `enable-libfabric-safe-basic` (deprecated) | many nodes | **deprecated, removed in 0.10; use `libfabric`.** Reference libfabric path on the safe `lamellar-libfabric` wrapper |
 | `rofi_c` | `enable-rofi-c` | many nodes | the original ROFI transport |
 
 - `local` -  used for single-PE (single system, single process) development (this is the default when no other backend is enabled).
@@ -83,13 +88,13 @@ reference implementation for debugging and for measuring what the optimizations 
     - Enabled by adding ```features = ["enable-rofi-c"]``` to the lamellar entry in your `Cargo.toml` file. This builds against ROFI's default PMI-1 backend; add the `rofi-pmix` feature to use ROFI's PMIx backend instead (ROFI has no PMI-2 client, so PMI-1/PMIx are the only choices), `rofi-shared` to link ROFI and libfabric as shared libraries, and `rofi-cxi` to build for the CXI (Slingshot) provider. The modifiers each switch ROFI on by themselves and combine freely.
 - `libfabric`, `libfabric-basic`, `libfabric-safe-basic` - used for multi-PE distributed development directly against [libfabric](https://ofiwg.github.io/libfabric/).
     - Enabled by adding ```features = ["enable-libfabric"]``` (or `enable-libfabric-basic`, `enable-libfabric-safe-basic`) to the lamellar entry in your `Cargo.toml` file
-    - `libfabric` uses the raw `lamellar-libfabric-sys` bindings with a recycled staging-block pool and targets the verbs provider; `libfabric-basic` uses the same bindings without the staging pool; `libfabric-safe-basic` goes through the safe `lamellar-libfabric` wrapper. A tuned `libfabric-safe` variant is planned.
+    - `libfabric` uses the raw `lamellar-libfabric-sys` bindings with a recycled staging-block pool and targets the verbs provider; `libfabric-basic` uses the same bindings without the staging pool; `libfabric-safe-basic` goes through the safe `lamellar-libfabric` wrapper. `libfabric-basic` and `libfabric-safe-basic` are deprecated since 0.9.2 and will be removed in 0.10: use `libfabric`.
 - `ucx`, `ucx-basic` - used for multi-PE distributed development based on [UCX](https://github.com/openucx/ucx) (with UCC for collectives).
     - Enabled by adding ```features = ["enable-ucx"]``` (or `enable-ucx-basic`) to the lamellar entry in your `Cargo.toml` file
     - `ucx` runs one UCX worker per executor thread (at most four by default) and stages small gets into unregistered buffers through registered memory; `ucx-basic` is the original single-worker path.
     - All of the above distributed backends rely on system libraries (e.g. libfabric, ROFI, UCX) which may not be installed on your system.
 
-Choosing: one node, for speed: `shmem`. One node, to emulate a distributed run while developing or debugging: `shmem-dist-emu`. Several nodes: `ucx` or `libfabric`, whichever matches your network. Chasing a bug or comparing against a baseline: the `-basic` form of the same transport (`shmem-dist-emu` for shmem).
+Choosing: one node, for speed: `shmem`. One node, to emulate a distributed run while developing or debugging: `shmem-dist-emu`. Several nodes: `ucx` or `libfabric`, whichever matches your network. Chasing a bug or comparing against a baseline: the `-basic` form of the same transport (`ucx-basic` for ucx, `shmem-dist-emu` for shmem; the libfabric `-basic` forms are deprecated).
 
 The long term goal for lamellar is that you can develop using the `local` backend and then when you are ready to run distributed switch to a distributed backend (e.g. `rofi_c`, `libfabric`, `ucx`) with no changes to your code.
 Currently the inverse is true, if it compiles and runs using a distributed backend it will compile and run when using `local` and `shmem` with no changes.
@@ -598,7 +603,7 @@ Commonly used variables include:
          - `shmem` -- single node; zero-copy mailbox over a universal-address shared heap
          - `shmem-dist-emu` -- single node; the command-queue active message path of the network backends
          - `rofi_c`  -- only available with the `enable-rofi-c` (or related `enable-rofi-*`) feature
-         - `libfabric`, `libfabric-basic`, `libfabric-safe-basic` -- only available with the corresponding `enable-libfabric*` feature
+         - `libfabric`, `libfabric-basic`, `libfabric-safe-basic` -- only available with the corresponding `enable-libfabric*` feature; `libfabric-basic` and `libfabric-safe-basic` are deprecated (removed in 0.10, use `libfabric`)
          - `ucx`, `ucx-basic` -- only available with the corresponding `enable-ucx*` feature
  - `LAMELLAR_EXECUTOR` - the executor used during execution. Note that if a executor is explicitly set in the world builder, this variable is ignored.
      - possible values
@@ -682,6 +687,8 @@ Note: we do an explicit build instead of `cargo run --examples` as they are inte
 
 HISTORY
 -------
+- version 0.9.2 (unreleased)
+  - deprecated, to be removed in 0.10: the `libfabric-basic` and `libfabric-safe-basic` lamellae (`Backend::LibfabricBasic`, `Backend::LibfabricSafeBasic`, features `enable-libfabric-basic` / `enable-libfabric-safe-basic`; the 0.8 `libfabric-sys` and `libfabric` backends), which are slower than `libfabric` on every measured workload. Use `libfabric` instead. They still work as before; selecting one prints a one-time `[LAMELLAR WARNING]`
 - version 0.9.1
   - external memory registrations (`try_register_external_shared_mem_region`, used by `lamellar-openshmem` with `SHMEM_SYMMETRIC_VA`) now take part in the runtime collectives on the `ucx`, `ucx-basic`, `libfabric`, `libfabric-basic` and `libfabric-safe-basic` lamellae; before, a reduction, broadcast or all-gather on such a region panicked with "UCC team not initialized" / "No multicast group"
 - version 0.9.0

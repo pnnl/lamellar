@@ -76,7 +76,15 @@ pub enum Backend {
     RofiC,
     #[cfg(feature = "enable-libfabric-basic")]
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-libfabric-basic")))]
-    /// The basic (no staging pool) libfabric backend on the raw bindings
+    /// The basic (no staging pool) libfabric backend on the raw bindings (the 0.8 `libfabric-sys` backend).
+    ///
+    /// **Deprecated since 0.9.2, removed in 0.10:** it is slower than `Backend::Libfabric` on every measured
+    /// workload. Use `Backend::Libfabric` (`LAMELLAR_BACKEND=libfabric`, feature `enable-libfabric`) instead. It still
+    /// works as before in 0.9.x; selecting it prints a one-time `[LAMELLAR WARNING]`.
+    #[deprecated(
+        since = "0.9.2",
+        note = "slower than `Libfabric` (`LAMELLAR_BACKEND=libfabric`, feature `enable-libfabric`) on every measured workload; use `Libfabric` instead. Will be removed in 0.10"
+    )]
     LibfabricBasic,
     #[cfg(feature = "enable-libfabric")]
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-libfabric")))]
@@ -84,7 +92,15 @@ pub enum Backend {
     Libfabric,
     #[cfg(feature = "enable-libfabric-safe-basic")]
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-libfabric-safe-basic")))]
-    /// The basic libfabric backend on the safe `lamellar-libfabric` wrapper
+    /// The basic libfabric backend on the safe `lamellar-libfabric` wrapper (the 0.8 `libfabric` backend).
+    ///
+    /// **Deprecated since 0.9.2, removed in 0.10:** it is slower than `Backend::Libfabric` on every measured
+    /// workload. Use `Backend::Libfabric` (`LAMELLAR_BACKEND=libfabric`, feature `enable-libfabric`) instead. It still
+    /// works as before in 0.9.x; selecting it prints a one-time `[LAMELLAR WARNING]`.
+    #[deprecated(
+        since = "0.9.2",
+        note = "slower than `Libfabric` (`LAMELLAR_BACKEND=libfabric`, feature `enable-libfabric`) on every measured workload; use `Libfabric` instead. Will be removed in 0.10"
+    )]
     LibfabricSafeBasic,
     #[cfg(feature = "enable-ucx-basic")]
     #[cfg_attr(docsrs, doc(cfg(feature = "enable-ucx-basic")))]
@@ -110,6 +126,8 @@ pub(crate) enum AllocationType {
 }
 
 impl Default for Backend {
+    // the deprecated libfabric-basic / libfabric-safe-basic stay selectable by name until 0.10
+    #[allow(deprecated)]
     fn default() -> Self {
         // println!("default backend: {}", config().backend);
         match config().backend.as_str() {
@@ -571,7 +589,20 @@ pub(crate) fn next_msg_hash() -> usize {
     }
 }
 
+/// One-time `[LAMELLAR WARNING]` when a deprecated backend (`libfabric-basic`, `libfabric-safe-basic`; removed in 0.10)
+/// is started, however it was chosen (`LAMELLAR_BACKEND`, the compiled-in default, or `with_lamellae`).
+#[cfg(any(
+    feature = "enable-libfabric-basic",
+    feature = "enable-libfabric-safe-basic"
+))]
+fn warn_deprecated_backend(name: &str) {
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| crate::warnings::RuntimeWarning::DeprecatedBackend(name).print());
+}
+
 //#[tracing::instrument(skip_all, level = "debug")]
+// the deprecated libfabric-basic / libfabric-safe-basic still start as before until 0.10
+#[allow(deprecated)]
 pub(crate) fn create_lamellae(backend: Backend, _num_threads: usize) -> LamellaeBuilder {
     // before this process creates any name in /dev/shm: remove the provably dead ones of earlier jobs (LAMELLAR_SHM_SWEEP)
     if !matches!(backend, Backend::Local) {
@@ -587,6 +618,7 @@ pub(crate) fn create_lamellae(backend: Backend, _num_threads: usize) -> Lamellae
         }
         #[cfg(feature = "enable-libfabric-basic")]
         Backend::LibfabricBasic => {
+            warn_deprecated_backend("libfabric-basic");
             fi_provider::warn_if_off_coll_filtered();
             let provider = config().rofi_provider.clone();
             let domain = config().rofi_domain.clone();
@@ -601,6 +633,7 @@ pub(crate) fn create_lamellae(backend: Backend, _num_threads: usize) -> Lamellae
         }
         #[cfg(feature = "enable-libfabric-safe-basic")]
         Backend::LibfabricSafeBasic => {
+            warn_deprecated_backend("libfabric-safe-basic");
             fi_provider::warn_if_off_coll_filtered();
             let provider = config().rofi_provider.clone();
             let domain = config().rofi_domain.clone();

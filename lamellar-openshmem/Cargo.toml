@@ -54,7 +54,8 @@ ucx = ["lamellar/enable-ucx-basic", "lamellar/enable-ucx", "lamellar/with-pmix",
 # (for example to run Open MPI's OSHMEM on the very same UCX build) and copied next to libshmem.so.
 ucx-shared = ["ucx", "dep:ucx-sys-shared"]
 # libfabric: all three libfabric backends (LAMELLAR_BACKEND=libfabric-safe-basic, libfabric-basic and libfabric, the optimized one with
-# raw libfabric-sys calls).
+# raw libfabric-sys calls). libfabric is the recommended one; libfabric-safe-basic and libfabric-basic are deprecated since
+# lamellar 0.9.2 (removed in 0.10).
 libfabric = [
     "lamellar/enable-libfabric-safe-basic",
     "lamellar/enable-libfabric-basic",

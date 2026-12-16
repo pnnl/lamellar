@@ -225,7 +225,7 @@ pub fn describe_feature(name: &str) -> Option<&'static str> {
             "ucx with UCX built as shared libraries, which the installer copies next to libshmem.so"
         }
         "libfabric" => {
-            "all three libfabric backends (LAMELLAR_BACKEND=libfabric-safe-basic, libfabric-basic or libfabric, the optimized one); \
+            "all three libfabric backends (LAMELLAR_BACKEND=libfabric, the optimized and recommended one, or the deprecated libfabric-safe-basic and libfabric-basic); \
                         static libfabric, so only libshmem.a links (use libfabric-shared for libshmem.so)"
         }
         "libfabric-shared" => {

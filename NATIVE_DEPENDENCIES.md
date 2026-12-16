@@ -31,6 +31,7 @@ To use a distributed transport, enable one feature in your application's
 lamellar = { version = "…", features = ["enable-libfabric"] }
 # Or: "enable-ucx", "enable-rofi-c", or "rofi-pmix"; the simpler variants are
 # "enable-ucx-basic", "enable-libfabric-basic" and "enable-libfabric-safe-basic"
+# (the two libfabric ones are deprecated since 0.9.2 and removed in 0.10: use "enable-libfabric")
 ```
 
 ## Build prerequisites

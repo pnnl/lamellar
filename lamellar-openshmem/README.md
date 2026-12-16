@@ -81,12 +81,16 @@ library the install would build:
 | none (default) | `shmem-dist-emu`, `shmem` | single node; no PMIx and no network libraries, started by `oshrun` without a launcher service |
 | `ucx` | `ucx-basic`, `ucx` | both UCX backends |
 | `ucx-shared` | `ucx-basic`, `ucx` | the same, with UCX as shared libraries copied next to `libshmem.so` |
-| `libfabric` | `libfabric-safe-basic`, `libfabric-basic`, `libfabric` | all three libfabric backends, libfabric linked statically (builds `libshmem.a`) |
+| `libfabric` | `libfabric-safe-basic`, `libfabric-basic`, `libfabric` | all three libfabric backends, libfabric linked statically (builds `libshmem.a`); `libfabric` is the recommended one, `libfabric-safe-basic` and `libfabric-basic` are deprecated (see below) |
 | `libfabric-shared` | the same three | libfabric as `libfabric.so`, which `libshmem.so` needs; copied next to it |
 | `rofi` | `rofi_c` | the ROFI C library over libfabric/verbs |
 
 A transport feature always builds every backend of that transport; there is no way to pick one of them. Features combine
 (`--features ucx,libfabric-shared`).
+
+`libfabric-safe-basic` and `libfabric-basic` are deprecated since lamellar 0.9.2 and will be removed in lamellar 0.10: they are
+slower than `libfabric` on every measured workload. Use `LAMELLAR_BACKEND=libfabric` (the default when the `libfabric` feature
+is on). Until then they still work, and print a one-time `[LAMELLAR WARNING]` when selected.
 
 Notes:
 
@@ -192,7 +196,7 @@ PE's own address.
 | `libfabric` | multi-node | yes | Raw libfabric calls. Collectives come from libfabric's collective provider and are slow (see limitations). |
 | `ucx` | multi-node | yes | UCX with ticketed completion and UCC collectives. Best collective performance of the network backends. |
 | `shmem` | single node | yes | POSIX shared memory. Remaps the program's `.data/.bss` onto a shared file; see caveats below. |
-| `libfabric-safe-basic` | multi-node | yes | Original libfabric lamellae. |
+| `libfabric-safe-basic` | multi-node | yes | Original libfabric lamellae. **Deprecated** (lamellar 0.9.2, removed in 0.10); use `libfabric`. |
 | `ucx-basic` | multi-node | yes | Original UCX lamellae. |
 | `shmem-dist-emu` | single node | **no** | Original shared-memory lamellae. |
 | `rofi` | multi-node | not tested | The feature exists; it is not exercised by the tests. |
@@ -438,7 +442,7 @@ The shim depends on the following changes in `lamellar-runtime` (branch `openshm
 * Land the runtime collectives layer above and re-measure against OSHMEM: target within 2x at 64 PEs for 8 B barrier,
   broadcast, fcollect and `sum_to_all`.
 * Fix the AMO gaps and strided RMA, then re-measure the four optimized lamellae.
-* Check the original `libfabric-safe-basic`/`ucx-basic` backends with the runtime reduce and barrier defaults, or retire them.
+* Check the original `ucx-basic` backend with the runtime reduce and barrier defaults, or retire it (`libfabric-safe-basic` and `libfabric-basic` are deprecated, removal in lamellar 0.10).
 * A single-node PIE/ASLR test for `shmem`, and a measurement of the huge-page cost of the `.data/.bss` remap on
   large static arrays.
 
