@@ -5,7 +5,7 @@ use std::{
     ops::{Range, RangeFrom, RangeFull, RangeTo},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Poll, Waker},
 };
@@ -71,7 +71,65 @@ enum BarrierImpl {
     Pmi(Arc<dyn Pmi>),
 }
 
+/// C4: a provider capability query, a column of [`OptOfi::cap_cache`] (the element type is the row).
 #[derive(Clone, Copy)]
+enum CapQuery {
+    /// `atomic_avail`: the sum, read and compare-swap atomics together
+    Atomic,
+    /// `atomic_op_avail` of one operation
+    AtomicOp(AtomicOpKind),
+    /// `collective_avail`: the collective (index of its `CollectiveOpKind` variant, below [`CAP_COLL_OPS`]) and, for
+    /// the reductions, `1 +` the index of its `ReduceOp` (0 for the others; below [`CAP_REDUCE_OPS`])
+    Collective { op: usize, reduce: usize },
+}
+
+/// C4: `CollectiveOpKind` variants and `ReduceOp` variants + 1 (for "none") the cache has columns for.
+const CAP_COLL_OPS: usize = 9;
+const CAP_REDUCE_OPS: usize = 8;
+/// C4: columns of the capability cache: `Atomic`, one per `AtomicOpKind`, one per (collective, reduce op).
+const CAP_QUERIES: usize = 1 + AtomicOpKind::COUNT + CAP_COLL_OPS * CAP_REDUCE_OPS;
+/// C4: rows of the capability cache: the element types [`cap_type_index`] numbers, which are those
+/// `rust_type_to_fi_type` maps (any other type has no libfabric datatype, so every query is false without asking).
+const CAP_TYPES: usize = 14;
+
+impl CapQuery {
+    fn column(self) -> usize {
+        match self {
+            CapQuery::Atomic => 0,
+            CapQuery::AtomicOp(kind) => 1 + kind as usize,
+            CapQuery::Collective { op, reduce } => {
+                debug_assert!(op < CAP_COLL_OPS && reduce < CAP_REDUCE_OPS);
+                1 + AtomicOpKind::COUNT + op * CAP_REDUCE_OPS + reduce
+            }
+        }
+    }
+}
+
+/// C4: the row of `T` in the capability cache, `None` for a type `rust_type_to_fi_type` does not map. A chain of
+/// `TypeId` comparisons, which the compiler folds to a constant for each `T`.
+fn cap_type_index<T: 'static>() -> Option<usize> {
+    use std::any::TypeId;
+    let tid = TypeId::of::<T>();
+    let rows: [TypeId; CAP_TYPES] = [
+        TypeId::of::<u8>(),
+        TypeId::of::<u16>(),
+        TypeId::of::<u32>(),
+        TypeId::of::<u64>(),
+        TypeId::of::<usize>(),
+        TypeId::of::<u128>(),
+        TypeId::of::<i8>(),
+        TypeId::of::<i16>(),
+        TypeId::of::<i32>(),
+        TypeId::of::<i64>(),
+        TypeId::of::<isize>(),
+        TypeId::of::<i128>(),
+        TypeId::of::<f32>(),
+        TypeId::of::<f64>(),
+    ];
+    rows.iter().position(|t| *t == tid)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum AtomicOpKind {
     Min,
     Max,
@@ -83,6 +141,11 @@ enum AtomicOpKind {
     Read,
     Write,
     Cas,
+}
+
+impl AtomicOpKind {
+    /// number of variants (C4: columns of the capability cache)
+    const COUNT: usize = 10;
 }
 
 /// Per-op completion signal for the ticket-based (Stage 2) completion model. One `Ticket` is
@@ -780,6 +843,13 @@ pub(crate) struct OptOfi {
     /// and Drop::drop below calls it too as a fallback for any other path that
     /// drops the last Arc<OptOfi> without going through comm.rs first.
     teardown_done: AtomicBool,
+    /// C4: answers of the provider capability queries (`atomic_avail`, `atomic_op_avail`, `collective_avail`) by element
+    /// type and query. They depend only on the domain and endpoint opened at start-up, so each is asked of the provider
+    /// once instead of before every atomic or collective (rofi_c caches its answers the same way).
+    /// One byte per (element type, query), `CAP_TYPES * CAP_QUERIES` of them: 0 = not asked yet, 1 = no, 2 = yes. Read
+    /// lock-free: `UnsafeArray` asks a dozen of these each time an array handle is rebuilt from its byte form, which
+    /// happens for every array active message, so a lookup must cost no more than the provider call it replaces.
+    cap_cache: Box<[AtomicU8]>,
     /// Vestigial: was a contention signal for an earlier `Ticket::block()` design (now
     /// self-driven unconditionally, see `Ticket::block()`). Declared/initialized but no
     /// longer read anywhere.
@@ -1278,10 +1348,30 @@ impl OptOfi {
             staging: OnceLock::new(),
             staging_parked: Mutex::new(Vec::new()),
             teardown_done: AtomicBool::new(false),
+            cap_cache: (0..CAP_TYPES * CAP_QUERIES)
+                .map(|_| AtomicU8::new(0))
+                .collect(),
             blocked_count: AtomicUsize::new(0),
         });
 
         Ok(ofi)
+    }
+
+    /// C4: the cached answer of `query` for element type `T`, asking the provider (`ask`) only the first time. Two threads
+    /// asking at once may both call `ask`; they get the same answer.
+    fn cached_cap<T: 'static>(&self, query: CapQuery, ask: impl FnOnce() -> bool) -> bool {
+        let Some(row) = cap_type_index::<T>() else {
+            return ask();
+        };
+        let slot = &self.cap_cache[row * CAP_QUERIES + query.column()];
+        match slot.load(Ordering::Relaxed) {
+            0 => {
+                let avail = ask();
+                slot.store(if avail { 2 } else { 1 }, Ordering::Relaxed);
+                avail
+            }
+            v => v == 2,
+        }
     }
 
     fn atomic_avail_inner<T: 'static>(&self) -> bool {
@@ -1368,6 +1458,10 @@ impl OptOfi {
     }
 
     pub(crate) fn atomic_avail<T: 'static>(&self) -> bool {
+        self.cached_cap::<T>(CapQuery::Atomic, || self.atomic_avail_uncached::<T>())
+    }
+
+    fn atomic_avail_uncached<T: 'static>(&self) -> bool {
         let id = std::any::TypeId::of::<T>();
         if id == std::any::TypeId::of::<u8>() {
             self.atomic_avail_inner::<u8>()
@@ -1407,7 +1501,12 @@ impl OptOfi {
             AtomicOpType::Write => AtomicOpKind::Write,
             AtomicOpType::Cas => AtomicOpKind::Cas,
         };
+        self.cached_cap::<T>(CapQuery::AtomicOp(op_kind), || {
+            self.atomic_op_avail_uncached::<T>(op_kind)
+        })
+    }
 
+    fn atomic_op_avail_uncached<T: 'static>(&self, op_kind: AtomicOpKind) -> bool {
         let id = std::any::TypeId::of::<T>();
         if id == std::any::TypeId::of::<u8>() {
             self.atomic_op_avail_inner::<u8>(op_kind)
@@ -1435,6 +1534,17 @@ impl OptOfi {
     }
 
     pub(crate) fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool {
+        let op_index = match op {
+            CollectiveOpKind::Barrier => 0,
+            CollectiveOpKind::Broadcast => 1,
+            CollectiveOpKind::AllToAll => 2,
+            CollectiveOpKind::AllReduce(_) => 3,
+            CollectiveOpKind::AllGather => 4,
+            CollectiveOpKind::ReduceScatter(_) => 5,
+            CollectiveOpKind::Reduce(_) => 6,
+            CollectiveOpKind::Scatter => 7,
+            CollectiveOpKind::Gather => 8,
+        };
         let (fi_op, reduce_op) = match op {
             CollectiveOpKind::Barrier => (libfabric_sys::fi_collective_op_FI_BARRIER, None),
             CollectiveOpKind::Broadcast => (libfabric_sys::fi_collective_op_FI_BROADCAST, None),
@@ -1466,6 +1576,16 @@ impl OptOfi {
             mode: 0,
         };
 
+        let reduce_index = match &reduce_op {
+            None => 0,
+            Some(ReduceOp::Min) => 1,
+            Some(ReduceOp::Max) => 2,
+            Some(ReduceOp::Sum) => 3,
+            Some(ReduceOp::Prod) => 4,
+            Some(ReduceOp::BitAnd) => 5,
+            Some(ReduceOp::BitOr) => 6,
+            Some(ReduceOp::BitXor) => 7,
+        };
         if let Some(reduce_op) = reduce_op {
             let reduce_fi_op = match reduce_op {
                 ReduceOp::Min => libfabric_sys::fi_op_FI_MIN,
@@ -1478,9 +1598,17 @@ impl OptOfi {
             };
             attr.op = reduce_fi_op;
         }
-        return unsafe {
-            libfabric_sys::inlined_fi_query_collective(self.domain, fi_op, &raw mut attr, 0)
-        } == 0;
+        let query = CapQuery::Collective {
+            op: op_index,
+            reduce: reduce_index,
+        };
+        self.cached_cap::<T>(query, || {
+            // SAFETY: `self.domain` is the domain opened at start-up, live until teardown, and `attr` is an initialised
+            // local the provider may write during the call.
+            (unsafe {
+                libfabric_sys::inlined_fi_query_collective(self.domain, fi_op, &raw mut attr, 0)
+            }) == 0
+        })
     }
 
     /// Returns the cached multicast group for `pes`, joining it on first use. Allocations must
