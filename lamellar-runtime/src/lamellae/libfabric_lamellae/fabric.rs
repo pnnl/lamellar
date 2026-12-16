@@ -826,6 +826,41 @@ struct ParkedStaging {
     copy_out: Option<Box<dyn FnOnce(&Staging) + Send>>,
 }
 
+/// The libfabric provider family the backend asked `fi_getinfo` for, which only picks the hints (see `OptOfi::new`).
+/// What the backend does with the selected provider is decided from its fi_info at run time, never from the family
+/// name, so a provider that reports the same modes behaves the same:
+/// - `mr_mode & FI_MR_ENDPOINT`: every memory region is bound to the endpoint and enabled after registration
+///   (`bind_and_enable_mr_if_required`; CXI needs it, verbs does not).
+/// - `mr_mode & (FI_MR_VIRT_ADDR | FI_MR_BASIC)`: RMA and atomics name the remote virtual address (verbs); without it
+///   they name the byte offset into the remote memory region (CXI; `RemoteMemAddressInfo::rma_base`).
+/// - `caps & FI_COLLECTIVE`: the libfabric collectives (multicast groups, `fi_allgather` memory-region exchange, native
+///   barrier and collectives) are used; without it the PMI exchange, the RMA barrier and the put/get collectives are.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ProviderFamily {
+    Verbs,
+    /// HPE Slingshot (`cxi`). UNTESTED on CXI hardware; collaborators to validate.
+    Cxi,
+}
+
+impl ProviderFamily {
+    /// `Cxi` when the requested provider list names `cxi`, otherwise `Verbs` (the backend's only family before).
+    fn requested(provider: Option<&str>) -> Self {
+        if provider.is_some_and(|p| p.split(';').any(|n| n.trim().eq_ignore_ascii_case("cxi"))) {
+            ProviderFamily::Cxi
+        } else {
+            ProviderFamily::Verbs
+        }
+    }
+
+    /// The provider name `fi_getinfo` entries are matched against.
+    fn name(self) -> &'static str {
+        match self {
+            ProviderFamily::Verbs => "verbs",
+            ProviderFamily::Cxi => "cxi",
+        }
+    }
+}
+
 pub(crate) struct OptOfi {
     pub(crate) num_pes: usize,
     pub(crate) my_pe: usize,
@@ -884,6 +919,12 @@ pub(crate) struct OptOfi {
     /// lock-free: `UnsafeArray` asks a dozen of these each time an array handle is rebuilt from its byte form, which
     /// happens for every array active message, so a lookup must cost no more than the provider call it replaces.
     cap_cache: Box<[AtomicU8]>,
+    /// The selected provider's `mr_mode` has FI_MR_VIRT_ADDR (or FI_MR_BASIC): RMA and atomics name the remote virtual
+    /// address (verbs). Otherwise they name the offset into the remote region (CXI). See `ProviderFamily`.
+    virt_addr: bool,
+    /// The selected provider has FI_COLLECTIVE: multicast groups, the `fi_allgather` memory-region exchange and the
+    /// native barrier and collectives are used. Otherwise none of them is (CXI). See `ProviderFamily`.
+    collectives: bool,
     /// Vestigial: was a contention signal for an earlier `Ticket::block()` design (now
     /// self-driven unconditionally, see `Ticket::block()`). Declared/initialized but no
     /// longer read anywhere.
@@ -932,29 +973,74 @@ impl OptOfi {
         #[cfg(feature = "enable-on-node-shmem")]
         let job_id = my_pmi.job_id();
 
+        // The provider family is chosen at run time (C ROFI compiles it in with `__OFI_PROV_CXI__`): a requested
+        // provider (`LAMELLAR_ROFI_PROVIDER`) naming `cxi` gets the CXI hints, anything else the verbs hints, unchanged.
+        // Everything the backend does differently afterwards (endpoint-bound MRs, offset or virtual-address RMA targets,
+        // whether the libfabric collectives are used) is decided from the selected fi_info, see `ProviderFamily`.
+        let family = ProviderFamily::requested(provider);
         let info = unsafe {
             let hints = libfabric_sys::inlined_fi_allocinfo();
-            (*hints).caps = (libfabric_sys::FI_RMA
-                | libfabric_sys::FI_ATOMIC
-                | libfabric_sys::FI_COLLECTIVE) as u64;
-            (*hints).mode = libfabric_sys::FI_CONTEXT;
-            (*(*hints).ep_attr).type_ = libfabric_sys::fi_ep_type_FI_EP_RDM;
-            (*(*hints).domain_attr).threading = libfabric_sys::fi_threading_FI_THREAD_SAFE;
-            // (*(*hints).domain_attr).control_progress = libfabric_sys::fi_progress_FI_PROGRESS_AUTO as u8;
-            libfabric_sys::compat::set_domain_data_progress(
-                (*hints).domain_attr,
-                libfabric_sys::fi_progress_FI_PROGRESS_MANUAL,
-            );
-            // verbs doesn't need FI_MR_ENDPOINT (that's for rxd/shm-style providers);
-            // bind_and_enable_mr_if_required() below stays as a no-op guard regardless.
-            (*(*hints).domain_attr).mr_mode = (libfabric_sys::FI_MR_PROV_KEY
-                | libfabric_sys::FI_MR_VIRT_ADDR
-                | libfabric_sys::FI_MR_ALLOCATED)
-                as i32;
-            (*(*hints).domain_attr).resource_mgmt = libfabric_sys::fi_resource_mgmt_FI_RM_ENABLED;
-            (*(*hints).tx_attr).tclass = libfabric_sys::FI_TC_LOW_LATENCY;
-            (*(*hints).tx_attr).op_flags = (libfabric_sys::FI_DELIVERY_COMPLETE) as u64;
-            (*hints).addr_format = libfabric_sys::FI_FORMAT_UNSPEC;
+            match family {
+                ProviderFamily::Verbs => {
+                    (*hints).caps = (libfabric_sys::FI_RMA
+                        | libfabric_sys::FI_ATOMIC
+                        | libfabric_sys::FI_COLLECTIVE) as u64;
+                    (*hints).mode = libfabric_sys::FI_CONTEXT;
+                    (*(*hints).ep_attr).type_ = libfabric_sys::fi_ep_type_FI_EP_RDM;
+                    (*(*hints).domain_attr).threading = libfabric_sys::fi_threading_FI_THREAD_SAFE;
+                    // (*(*hints).domain_attr).control_progress = libfabric_sys::fi_progress_FI_PROGRESS_AUTO as u8;
+                    libfabric_sys::compat::set_domain_data_progress(
+                        (*hints).domain_attr,
+                        libfabric_sys::fi_progress_FI_PROGRESS_MANUAL,
+                    );
+                    // verbs doesn't need FI_MR_ENDPOINT (CXI does, see below);
+                    // bind_and_enable_mr_if_required() stays a no-op guard for verbs.
+                    (*(*hints).domain_attr).mr_mode = (libfabric_sys::FI_MR_PROV_KEY
+                        | libfabric_sys::FI_MR_VIRT_ADDR
+                        | libfabric_sys::FI_MR_ALLOCATED)
+                        as i32;
+                    (*(*hints).domain_attr).resource_mgmt =
+                        libfabric_sys::fi_resource_mgmt_FI_RM_ENABLED;
+                    (*(*hints).tx_attr).tclass = libfabric_sys::FI_TC_LOW_LATENCY;
+                    (*(*hints).tx_attr).op_flags = (libfabric_sys::FI_DELIVERY_COMPLETE) as u64;
+                    (*hints).addr_format = libfabric_sys::FI_FORMAT_UNSPEC;
+                }
+                ProviderFamily::Cxi => {
+                    // UNTESTED on CXI hardware. The hints of C ROFI's `__OFI_PROV_CXI__` build (core.c), except:
+                    // - caps: RMA and atomics, which is all this backend needs (C ROFI leaves caps unset and gets every
+                    //   capability). FI_COLLECTIVE is not requested: CXI's hardware collectives need fabric-manager
+                    //   set-up, and without it the backend runs the put/get collectives, the PMI memory-region
+                    //   exchange and the RMA barrier (it checks `caps & FI_COLLECTIVE` of the selected info).
+                    // - FI_THREAD_SAFE and an RDM endpoint, as for verbs: the backend issues from many threads without
+                    //   a global lock (C ROFI keeps the provider default, FI_THREAD_DOMAIN behind its own lock).
+                    // - op_flags FI_DELIVERY_COMPLETE, as for verbs. C ROFI keeps CXI's default (FI_TRANSMIT_COMPLETE,
+                    //   lower latency; its notes ask whether that breaks Lamellar). This backend's blocking puts and
+                    //   atomics promise that the target has applied the operation when they return (see
+                    //   `post_put_inject`), which is delivery completion.
+                    // The rest as C ROFI: prov_name "cxi" (freed by fi_freeinfo, so malloc'd), endpoint-bound,
+                    // provider-keyed, allocated MRs with no FI_MR_VIRT_ADDR (so RMA targets are offsets into the
+                    // remote region, see `RemoteMemAddressInfo::rma_base`), manual data and control progress, and a
+                    // 4096-entry transmit queue (a hard cap on CXI). Mode 0, as C ROFI's CXI hints (no FI_CONTEXT).
+                    (*(*hints).fabric_attr).prov_name = libc::strdup(c"cxi".as_ptr());
+                    (*hints).caps = (libfabric_sys::FI_RMA | libfabric_sys::FI_ATOMIC) as u64;
+                    (*hints).mode = 0;
+                    (*(*hints).ep_attr).type_ = libfabric_sys::fi_ep_type_FI_EP_RDM;
+                    (*(*hints).domain_attr).threading = libfabric_sys::fi_threading_FI_THREAD_SAFE;
+                    (*(*hints).domain_attr).control_progress =
+                        libfabric_sys::fi_progress_FI_PROGRESS_MANUAL;
+                    libfabric_sys::compat::set_domain_data_progress(
+                        (*hints).domain_attr,
+                        libfabric_sys::fi_progress_FI_PROGRESS_MANUAL,
+                    );
+                    (*(*hints).domain_attr).mr_mode = (libfabric_sys::FI_MR_ENDPOINT
+                        | libfabric_sys::FI_MR_ALLOCATED
+                        | libfabric_sys::FI_MR_PROV_KEY)
+                        .cast_signed();
+                    (*(*hints).tx_attr).size = 4096;
+                    (*(*hints).tx_attr).op_flags = (libfabric_sys::FI_DELIVERY_COMPLETE) as u64;
+                    (*hints).addr_format = libfabric_sys::FI_FORMAT_UNSPEC;
+                }
+            }
             let version = (2 << 16) | 7; // FI_VERSION(2, 7): the release vendored by libfabric-src
             let mut c_info = MaybeUninit::<*mut libfabric_sys::fi_info>::uninit();
             let ret = libfabric_sys::fi_getinfo(
@@ -971,15 +1057,15 @@ impl OptOfi {
                 Err(FabricError::InitError(-ret as u32))?;
             }
             let info = c_info.assume_init();
-            // verbs-only backend: no provider-fallback ceremony, always require "verbs".
-            let _ = provider;
+            // No provider-fallback ceremony: the first entry of the requested family ("verbs" unless `cxi` was asked
+            // for), in the requested domain if one was given.
             let mut curr_info = info;
             while !curr_info.is_null() {
                 if !std::ffi::CStr::from_ptr((*curr_info).fabric_attr.as_ref().unwrap().prov_name)
                     .to_str()
                     .unwrap()
                     .split(';')
-                    .any(|p| p == "verbs")
+                    .any(|p| p == family.name())
                 {
                     curr_info = (*curr_info).next;
                     continue;
@@ -999,7 +1085,10 @@ impl OptOfi {
             if curr_info.is_null() {
                 libfabric_sys::fi_freeinfo(hints);
                 libfabric_sys::fi_freeinfo(info);
-                eprintln!("No libfabric \"verbs\" provider available (domain={domain:?})");
+                eprintln!(
+                    "No libfabric \"{}\" provider available (domain={domain:?})",
+                    family.name()
+                );
                 Err(FabricError::InitError(libfabric_sys::FI_ENODATA))?;
             }
             // `curr_info` is a non-null entry of the list returned by `fi_getinfo`, whose provider name is a valid C string.
@@ -1015,21 +1104,38 @@ impl OptOfi {
                 Err(FabricError::InitError(libfabric_sys::FI_ENOMEM))?;
             }
 
-            let base_caps = (libfabric_sys::FI_RMA
-                | libfabric_sys::FI_WRITE
-                | libfabric_sys::FI_READ
-                | libfabric_sys::FI_REMOTE_WRITE
-                | libfabric_sys::FI_REMOTE_READ
-                | libfabric_sys::FI_ATOMIC
-                | libfabric_sys::FI_COLLECTIVE) as u64;
-            (*ret).caps = base_caps;
-            (*ret).mode = 0;
-            (*(*ret).tx_attr).mode = 0;
-            (*(*ret).tx_attr).size = 1024;
-            (*(*ret).tx_attr).caps = base_caps;
-            (*(*ret).rx_attr).mode = 0;
-            (*(*ret).rx_attr).size = 1024;
-            (*(*ret).rx_attr).caps = (libfabric_sys::FI_RECV | libfabric_sys::FI_COLLECTIVE) as u64;
+            match family {
+                ProviderFamily::Verbs => {
+                    let base_caps = (libfabric_sys::FI_RMA
+                        | libfabric_sys::FI_WRITE
+                        | libfabric_sys::FI_READ
+                        | libfabric_sys::FI_REMOTE_WRITE
+                        | libfabric_sys::FI_REMOTE_READ
+                        | libfabric_sys::FI_ATOMIC
+                        | libfabric_sys::FI_COLLECTIVE) as u64;
+                    (*ret).caps = base_caps;
+                    (*ret).mode = 0;
+                    (*(*ret).tx_attr).mode = 0;
+                    (*(*ret).tx_attr).size = 1024;
+                    (*(*ret).tx_attr).caps = base_caps;
+                    (*(*ret).rx_attr).mode = 0;
+                    (*(*ret).rx_attr).size = 1024;
+                    (*(*ret).rx_attr).caps =
+                        (libfabric_sys::FI_RECV | libfabric_sys::FI_COLLECTIVE) as u64;
+                }
+                ProviderFamily::Cxi => {
+                    // UNTESTED on CXI hardware. C ROFI uses the CXI entry as returned, with only the endpoint's
+                    // context counts taken from the domain (transport.c, as libfabric's own CXI tests do); so here.
+                    (*(*ret).ep_attr).tx_ctx_cnt = (*(*ret).domain_attr).tx_ctx_cnt;
+                    (*(*ret).ep_attr).rx_ctx_cnt = (*(*ret).domain_attr).rx_ctx_cnt;
+                    // Not requested (see the hints); dropped too if the provider adds it, so the endpoint is never
+                    // opened for hardware collectives that the job did not set up.
+                    let coll = libfabric_sys::FI_COLLECTIVE as u64;
+                    (*ret).caps &= !coll;
+                    (*(*ret).tx_attr).caps &= !coll;
+                    (*(*ret).rx_attr).caps &= !coll;
+                }
+            }
 
             ret
         };
@@ -1314,6 +1420,31 @@ impl OptOfi {
             mapped_addresses
         };
 
+        // See `ProviderFamily`: what the selected provider needs, read from its fi_info.
+        // SAFETY: `info` is the fi_info selected above (non-null, with valid attr sub-structs), owned by the comm group.
+        let (virt_addr, collectives) = unsafe {
+            let mr_mode = (*(*info).domain_attr).mr_mode.cast_unsigned();
+            (
+                mr_mode & (libfabric_sys::FI_MR_VIRT_ADDR | libfabric_sys::compat::FI_MR_BASIC)
+                    != 0,
+                (*info).caps & libfabric_sys::FI_COLLECTIVE as u64 != 0,
+            )
+        };
+        if family != ProviderFamily::Verbs && my_pmi.rank() == 0 {
+            // printed once per job, for the testers of the CXI path (nothing changes or prints on verbs)
+            eprintln!(
+                "[LAMELLAR WARNING] libfabric backend on provider family {:?} (untested on this hardware): RMA targets \
+                 are {}, libfabric collectives {}",
+                family,
+                if virt_addr {
+                    "virtual addresses"
+                } else {
+                    "region offsets"
+                },
+                if collectives { "on" } else { "off" }
+            );
+        }
+
         let comm_group = CommGroup {
             mapped_addresses,
             ep,
@@ -1341,7 +1472,7 @@ impl OptOfi {
         // join/allgather without `comm_group.lock` (the coll provider's work queues are
         // unlocked, see `post_collective`) and from joining a new group per allocation (see
         // `mr_exchange_groups`), both fixed.
-        let mr_exchange_via_collective = {
+        let mr_exchange_via_collective = collectives && {
             let data_type = rust_type_to_fi_type::<u64>().expect("u64 must map to an fi_datatype");
             let mut attr = libfabric_sys::fi_collective_attr {
                 op: 0,
@@ -1385,6 +1516,8 @@ impl OptOfi {
             cap_cache: (0..CAP_TYPES * CAP_QUERIES)
                 .map(|_| AtomicU8::new(0))
                 .collect(),
+            virt_addr,
+            collectives,
             blocked_count: AtomicUsize::new(0),
         });
 
@@ -1568,6 +1701,10 @@ impl OptOfi {
     }
 
     pub(crate) fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool {
+        // no multicast groups without FI_COLLECTIVE (see `alloc_mc_group`)
+        if !self.collectives {
+            return false;
+        }
         let op_index = match op {
             CollectiveOpKind::Barrier => 0,
             CollectiveOpKind::Broadcast => 1,
@@ -1647,6 +1784,13 @@ impl OptOfi {
 
     /// Returns the cached multicast group for `pes`, joining it on first use. Allocations must
     /// go through this rather than `create_mc_group`: see `mr_exchange_groups` (cid exhaustion).
+    /// The multicast group an allocation over `pes` runs its native collectives on: [`Self::cached_mc_group`], or none
+    /// when the provider has no libfabric collectives (CXI, see `ProviderFamily`). Without one, `collective_avail` is
+    /// false, so the allocation's collectives take the put/get path and never reach a native collective.
+    fn alloc_mc_group(&self, pes: &[usize]) -> Option<Arc<RawMcGroup>> {
+        self.collectives.then(|| self.cached_mc_group(pes))
+    }
+
     fn cached_mc_group(&self, pes: &[usize]) -> Arc<RawMcGroup> {
         self.mr_exchange_groups
             .lock()
@@ -1739,14 +1883,11 @@ impl OptOfi {
         mr: *mut libfabric_sys::fid_mr,
         token: u64,
     ) -> Vec<u8> {
-        let addr = if unsafe { (*(*self.comm_group.info_entry).domain_attr).mr_mode }
-            & (libfabric_sys::FI_MR_VIRT_ADDR | libfabric_sys::compat::FI_MR_BASIC) as i32
-            != 0
-        {
-            mem.as_ptr() as u64
-        } else {
-            0u64
-        };
+        // The region's virtual address, whatever the addressing mode: peers translate addresses between PEs with it
+        // (`AllocInfoManager::local_addr`/`remote_addr`), which needs one distinct range per region. With
+        // FI_MR_VIRT_ADDR (verbs) it is also what RMA names; without it (CXI) RMA names an offset from it, see
+        // `RemoteMemAddressInfo::rma_base`. (It was 0 without FI_MR_VIRT_ADDR, which no provider used here.)
+        let addr = mem.as_ptr() as u64;
 
         let addr_size = std::mem::size_of_val(mem);
 
@@ -1856,6 +1997,8 @@ impl OptOfi {
             }
             RemoteMemAddressInfo {
                 mem_address: key_addr as *const u8,
+                mr_base: key_addr as *const u8,
+                virt_addr: self.virt_addr,
                 key: mapped_key,
                 len: addr_len as usize,
             }
@@ -1867,6 +2010,8 @@ impl OptOfi {
             };
             RemoteMemAddressInfo {
                 mem_address: key_addr as *const u8,
+                mr_base: key_addr as *const u8,
+                virt_addr: self.virt_addr,
                 key: key_mapped,
                 len: addr_len as usize,
             }
@@ -1995,13 +2140,18 @@ impl OptOfi {
             mode: 0,
         };
 
-        let err = unsafe {
-            libfabric_sys::inlined_fi_query_collective(
-                self.domain,
-                libfabric_sys::fi_collective_op_FI_BARRIER,
-                &raw mut coll_attr,
-                0,
-            )
+        // Without FI_COLLECTIVE (CXI, see `ProviderFamily`) the RMA barrier, without asking the provider.
+        let err = if self.collectives {
+            unsafe {
+                libfabric_sys::inlined_fi_query_collective(
+                    self.domain,
+                    libfabric_sys::fi_collective_op_FI_BARRIER,
+                    &raw mut coll_attr,
+                    0,
+                )
+            }
+        } else {
+            -(libfabric_sys::FI_ENOSYS.cast_signed())
         };
 
         if err != 0 {
@@ -2274,7 +2424,7 @@ impl OptOfi {
             ref_cnts: [AtomicUsize::new(0), AtomicUsize::new(0)],
         }));
         // registration is collective over every PE, so the world group serves the collectives of this range too
-        let mcast_group = self.cached_mc_group(&(0..self.num_pes).collect::<Vec<_>>());
+        let mcast_group = self.alloc_mc_group(&(0..self.num_pes).collect::<Vec<_>>());
         let alloc = LibfabricAlloc::new(
             self.clone(),
             mem,
@@ -2287,7 +2437,7 @@ impl OptOfi {
             len,
             0, // no padding: the ref count is not stored in this memory
             self.alloc_manager.clone(),
-            Some(mcast_group),
+            mcast_group,
         )
         .map_err(|e| AllocError::FabricAllocationError(e))?;
         self.alloc_manager.insert(alloc.clone());
@@ -2449,7 +2599,7 @@ impl OptOfi {
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let _ = tokens;
 
-        let mcast_group = self.cached_mc_group(&(0..self.num_pes).collect::<Vec<_>>());
+        let mcast_group = self.alloc_mc_group(&(0..self.num_pes).collect::<Vec<_>>());
 
         let alloc = LibfabricAlloc::new(
             self.clone(),
@@ -2463,7 +2613,7 @@ impl OptOfi {
             data_size,
             padding,
             self.alloc_manager.clone(),
-            Some(mcast_group),
+            mcast_group,
         )
         .map_err(|e| AllocError::FabricAllocationError(e))?;
         self.alloc_manager.insert(alloc.clone());
@@ -2546,7 +2696,7 @@ impl OptOfi {
 
         let (remote_alloc_infos, _) = self.exchange_mr_info(pes, mem_slice, mr, mr_key, 0);
 
-        let mcast_group = self.cached_mc_group(pes);
+        let mcast_group = self.alloc_mc_group(pes);
 
         let alloc = LibfabricAlloc::new(
             self.clone(),
@@ -2560,7 +2710,7 @@ impl OptOfi {
             data_size,
             padding,
             self.alloc_manager.clone(),
-            Some(mcast_group),
+            mcast_group,
         )
         .map_err(|e| AllocError::FabricAllocationError(e))?;
         self.alloc_manager.insert(alloc.clone());
@@ -3056,7 +3206,13 @@ impl MemoryRange for RangeTo<usize> {
 
 #[derive(Clone)]
 pub(crate) struct RemoteMemAddressInfo {
+    /// The remote PE's virtual address of this (sub-)region.
     mem_address: *const u8,
+    /// The remote PE's virtual address of the start of the registered memory region this one lies in (kept through
+    /// `sub_region`).
+    mr_base: *const u8,
+    /// `OptOfi::virt_addr`: RMA names `mem_address` itself, else the offset `mem_address - mr_base`.
+    virt_addr: bool,
     len: usize,
     key: u64,
 }
@@ -3064,6 +3220,19 @@ pub(crate) struct RemoteMemAddressInfo {
 impl RemoteMemAddressInfo {
     pub(crate) fn mem_address(&self) -> *const u8 {
         self.mem_address
+    }
+
+    /// The target address an RMA or atomic on the start of this region passes to libfabric (add the byte offset into
+    /// the region to it). With FI_MR_VIRT_ADDR (verbs) that is the remote virtual address, `mem_address`, as always.
+    /// Without it (CXI; the R5/R6 fixes of C ROFI) the provider expects the offset from the start of the registered
+    /// region, which is the same on every PE only as an offset: so `mem_address - mr_base`, never a local address.
+    /// Not dereferenced locally.
+    pub(crate) fn rma_base(&self) -> *const u8 {
+        if self.virt_addr {
+            self.mem_address
+        } else {
+            (self.mem_address as usize - self.mr_base as usize) as *const u8
+        }
     }
 
     pub(crate) fn key(&self) -> u64 {
@@ -3107,6 +3276,8 @@ impl RemoteMemAddressInfo {
 
         Self {
             mem_address: unsafe { self.mem_address.add(start) },
+            mr_base: self.mr_base,
+            virt_addr: self.virt_addr,
             len,
             key: self.key.clone(),
         }
@@ -3761,7 +3932,7 @@ impl LibfabricAlloc {
         ));
 
         // SAFETY: `remote_dst`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
-        let mut remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let mut remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         debug!(
             "Inner Put: Remote destination address for PE {}: base_addr {:?} offset<T> {} size_of<T> {} len {} {:?}-{:?} {} bytes",
             pe,
@@ -3877,7 +4048,7 @@ impl LibfabricAlloc {
         ));
 
         // SAFETY: `remote_src`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
-        let mut remote_src_addr = unsafe { remote_alloc_info.mem_address.add(offset) };
+        let mut remote_src_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key;
         // trace!(
         //     "Inner Get: Remote destination address for PE {}: base_addr {:?} offset<T> {} size_of<T> {} len {} {:?}-{:?} {} bytes",
@@ -4000,7 +4171,7 @@ impl LibfabricAlloc {
         ));
 
         // SAFETY: `remote_src`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
-        let remote_src_addr = unsafe { remote_alloc_info.mem_address.add(offset) };
+        let remote_src_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key;
         let cg = &self.ofi.comm_group;
         let local_desc = self
@@ -4072,7 +4243,7 @@ impl LibfabricAlloc {
             pe
         ));
         // SAFETY: `remote_dst`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
-        let remote_dst_base = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_base = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
         let cg = &self.ofi.comm_group;
 
@@ -4193,7 +4364,7 @@ impl LibfabricAlloc {
             pe
         ));
         // SAFETY: `remote_src`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
-        let remote_src_base = unsafe { remote_alloc_info.mem_address.add(offset) };
+        let remote_src_base = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key;
         let cg = &self.ofi.comm_group;
 
@@ -4285,7 +4456,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
 
         match op {
@@ -4350,7 +4521,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
 
         let cg = &self.ofi.comm_group;
@@ -4424,7 +4595,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
 
         // let new = *(&new as *const T as *const OFI);
@@ -4476,7 +4647,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
 
         match op {
@@ -4562,7 +4733,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
 
         let cg = &self.ofi.comm_group;
@@ -4663,7 +4834,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
         let cg = &self.ofi.comm_group;
 

@@ -88,7 +88,7 @@ reference implementation for debugging and for measuring what the optimizations 
     - Enabled by adding ```features = ["enable-rofi-c"]``` to the lamellar entry in your `Cargo.toml` file. This builds against ROFI's default PMI-1 backend; add the `rofi-pmix` feature to use ROFI's PMIx backend instead (ROFI has no PMI-2 client, so PMI-1/PMIx are the only choices), `rofi-shared` to link ROFI and libfabric as shared libraries, and `rofi-cxi` to build for the CXI (Slingshot) provider. The modifiers each switch ROFI on by themselves and combine freely.
 - `libfabric`, `libfabric-basic`, `libfabric-safe-basic` - used for multi-PE distributed development directly against [libfabric](https://ofiwg.github.io/libfabric/).
     - Enabled by adding ```features = ["enable-libfabric"]``` (or `enable-libfabric-basic`, `enable-libfabric-safe-basic`) to the lamellar entry in your `Cargo.toml` file
-    - `libfabric` uses the raw `lamellar-libfabric-sys` bindings with a recycled staging-block pool and targets the verbs provider; `libfabric-basic` uses the same bindings without the staging pool; `libfabric-safe-basic` goes through the safe `lamellar-libfabric` wrapper. `libfabric-basic` and `libfabric-safe-basic` are deprecated since 0.9.2 and will be removed in 0.10: use `libfabric`.
+    - `libfabric` uses the raw `lamellar-libfabric-sys` bindings with a recycled staging-block pool and targets the verbs provider (and, untested, the CXI provider: see [libfabric on CXI (Slingshot)](#libfabric-on-cxi-slingshot-untested)); `libfabric-basic` uses the same bindings without the staging pool; `libfabric-safe-basic` goes through the safe `lamellar-libfabric` wrapper. `libfabric-basic` and `libfabric-safe-basic` are deprecated since 0.9.2 and will be removed in 0.10: use `libfabric`.
 - `ucx`, `ucx-basic` - used for multi-PE distributed development based on [UCX](https://github.com/openucx/ucx) (with UCC for collectives).
     - Enabled by adding ```features = ["enable-ucx"]``` (or `enable-ucx-basic`) to the lamellar entry in your `Cargo.toml` file
     - `ucx` runs one UCX worker per executor thread (at most four by default) and stages small gets into unregistered buffers through registered memory; `ucx-basic` is the original single-worker path.
@@ -351,6 +351,52 @@ For self-launched `libfabric*` programs, an unset `FI_MR_CACHE_MAX_SIZE` default
 to the launching parent's physical memory. On heterogeneous allocations, set it
 explicitly for the intended nodes. External/test launches that leave it unset
 use the provider default; the runtime no longer sets a per-rank value.
+
+### libfabric on CXI (Slingshot): untested
+
+**Untested on CXI hardware; collaborators to validate.** Since 0.9.2 the `libfabric` backend can also run on the CXI
+(HPE Slingshot) provider. It was ported from C ROFI's CXI build and compiles, but it has only been run on InfiniBand
+(verbs). Until it is validated, `rofi_c` built with `rofi-cxi` stays the supported backend on Slingshot.
+
+Use it with the `enable-libfabric` feature (no `rofi-cxi` needed) and `LAMELLAR_ROFI_PROVIDER=cxi` (and
+`LAMELLAR_ROFI_DOMAIN=cxi0` or another domain if needed); a build that also has `rofi-cxi` defaults to `cxi`. Without it
+the backend asks for verbs, exactly as before. PE 0 prints one `[LAMELLAR WARNING] libfabric backend on provider family
+Cxi ...` line at start-up when the CXI path is in use.
+
+What differs from verbs, all decided at run time from the provider's `fi_info`, not from a build feature:
+- `fi_getinfo` hints as C ROFI's CXI build: provider `cxi`, `FI_MR_ENDPOINT | FI_MR_ALLOCATED | FI_MR_PROV_KEY` (no
+  `FI_MR_VIRT_ADDR`), manual progress, a 4096-entry transmit queue. Unlike C ROFI it asks for `FI_THREAD_SAFE` and
+  `FI_DELIVERY_COMPLETE` (C ROFI keeps CXI's `FI_TRANSMIT_COMPLETE`), because this backend issues from many threads and
+  its blocking puts and atomics promise that the target has applied them.
+- Every memory region is bound to the endpoint and enabled (`fi_mr_bind` + `fi_mr_enable`) when the provider's
+  `mr_mode` has `FI_MR_ENDPOINT`.
+- Without `FI_MR_VIRT_ADDR`, puts, gets and atomics name the byte offset into the remote region instead of its virtual
+  address (C ROFI's fixes R5/R6). Address translation between PEs still uses the exchanged virtual addresses.
+- Without `FI_COLLECTIVE` (it is not requested on CXI) the backend uses no libfabric collectives: memory-region keys are
+  exchanged through PMI, the barrier is the RMA barrier, and the array and memory-region collectives take the put/get
+  path.
+
+What a tester should check (2 or more nodes, 1 and several PEs per node, 1 and several threads per PE):
+1. Start-up: `hello_world_am` (or any example) starts and exits cleanly with `LAMELLAR_ROFI_PROVIDER=cxi`, and PE 0
+   prints the warning line with "RMA targets are region offsets, libfabric collectives off". Report the full output if
+   `fi_getinfo`, `fi_endpoint`, `fi_mr_bind` or `fi_mr_enable` fails.
+2. Puts and gets: the RDMA examples and tests (`memregion` put/get, `UnsafeArray`/`ReadOnlyArray` load-store, 8 B to
+   several MiB) give correct data, both with blocking and with awaited handles. Wrong data at the right length points at
+   the offset addressing.
+3. Atomics: `AtomicArray` and `GlobalLockArray` tests (fetch-add, compare-exchange, the batch ops) give correct results,
+   also with several PEs per node (same-node peers mix CPU and NIC atomics).
+4. Small blocking puts do not hang: 8-64 B `put_blocking` and array stores in a loop. A hang in a counter wait means CXI
+   does not count injected writes on the bound counter, which the backend relies on.
+5. Sub-team allocations: teams over overlapping PE sets (for example {0,1}, then {1,2}, then the world), each allocating
+   memory regions and arrays; then `register_external` regions (the program's static data) used by every PE.
+6. Collectives and barriers: `barrier`, `sum_all`/`gather_all` on memory regions and arrays, and team barriers, at the
+   largest PE count available (they are the PMI and put/get paths on CXI).
+7. Scale and memory: start-up time and memory at the largest node and PE count available (the PMI key exchange grows
+   with the number of allocations).
+8. Failure: kill one PE mid-run and note whether the others end or hang. A hang in a wait for a dead peer is a known
+   open issue on every libfabric-based backend, not a CXI regression, but report it.
+Please compare each run with `rofi_c` on the same nodes, and send the command lines, the node and PE counts and the
+output.
 
 ## local / shmem (single system, one or many processes)
 Launch directly, no separate launcher required:
