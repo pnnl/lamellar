@@ -8,8 +8,8 @@
 //!         - `shmem-dist-emu` -- single node, multi process; the command-queue active message path of the network backends, for emulating a distributed run on one node. Always compiled in, never the default
 //!         - `libfabric` -- only available with the `enable-libfabric` feature; default if active, checked first
 //!         - `rofi_c`  -- only available with the `enable-rofi-c` feature; default if active and `enable-libfabric` is not
-//!         - `libfabric-basic` -- only available with the `enable-libfabric-basic` feature; default if active and neither `enable-libfabric` nor `enable-rofi-c` are
-//!         - `libfabric-safe-basic` -- only available with the `enable-libfabric-safe-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic` are
+//!         - `libfabric-basic` -- **deprecated since 0.9.2, removed in 0.10** (slower than `libfabric`; use `libfabric` instead, it prints a one-time warning); only available with the `enable-libfabric-basic` feature; default if active and neither `enable-libfabric` nor `enable-rofi-c` are
+//!         - `libfabric-safe-basic` -- **deprecated since 0.9.2, removed in 0.10** (slower than `libfabric`; use `libfabric` instead, it prints a one-time warning); only available with the `enable-libfabric-safe-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic` are
 //!         - `ucx` -- only available with the `enable-ucx` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic` are
 //!         - `ucx-basic` -- only available with the `enable-ucx-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic`, `enable-ucx` are
 //! - `LAMELLAR_EXECUTOR` - the executor used during execution. Note that if a executor is explicitly set in the world builder, this variable is ignored.
@@ -55,7 +55,7 @@
 //!           This can be a fairly expensive operation (as the operation is synchronous across all PEs) so the runtime
 //!           will print a message at the end of execution with how many additional pools were allocated.
 //!              - if you find you are dynamically allocating new memory pools, try setting `LAMELLAR_HEAP_SIZE` to a larger value
-//! - `LAMELLAR_RDMA_STAGING` - (libfabric, libfabric-basic, libfabric-safe-basic, ucx and ucx-basic backends)
+//! - `LAMELLAR_RDMA_STAGING` - (libfabric, libfabric-basic, libfabric-safe-basic (both deprecated), ucx and ucx-basic backends)
 //!   stage heap-backed RDMA local buffers through pre-registered memory so the provider never registers them on the
 //!   fly. Default: true. Setting it to false restores the provider's on-the-fly registration (slow for UCX, and subject
 //!   to MR-cache staleness with reused heap memory for libfabric).

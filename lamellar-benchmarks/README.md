@@ -101,7 +101,7 @@ also be set as an environment variable, which is useful in job scripts.
 | `--pes <N>`           | `LAMELLAR_PES`          | total PEs across all nodes                                          |
 | `--pes-per-node <N>`  | `LAMELLAR_PES_PER_NODE` | PEs per node                                                         |
 | `--threads-per-pe <N>`| `LAMELLAR_THREADS`      | worker threads per PE                                                |
-| `--lamellae <name>`   | `LAMELLAR_BACKEND`      | communication backend: `local`, `shmem`, `shmem-dist-emu`, `ucx`, `ucx-basic`, `libfabric`, `libfabric-basic`, `libfabric-safe-basic`, `rofi_c`|
+| `--lamellae <name>`   | `LAMELLAR_BACKEND`      | communication backend: `local`, `shmem`, `shmem-dist-emu`, `ucx`, `ucx-basic`, `libfabric`, `libfabric-basic`, `libfabric-safe-basic`, `rofi_c` (`libfabric-basic` and `libfabric-safe-basic` are deprecated since lamellar 0.9.2, removed in 0.10: use `libfabric`)|
 | `--cmd-queue <name>`  | `LAMELLAR_CMD_QUEUE`    | command queue protocol (default `get`)                              |
 | `--batcher <name>`    | `LAMELLAR_BATCHER`      | active-message batcher (default `auto`: `stream` on `shmem`, else `adaptive`) |
 | `--output-dir <dir>`  | -                        | redirect each PE's stdout/stderr into `<dir>`                       |

@@ -67,6 +67,15 @@ pub(crate) enum RuntimeWarning<'a> {
     AmSizeChanged(&'a str),
     /// the `FI_PROVIDER` value, which filters out libfabric's `off_coll` provider
     FiProviderWithoutOffColl(&'a str),
+    /// A deprecated backend (its `LAMELLAR_BACKEND` name) was started: `libfabric-basic` or `libfabric-safe-basic`.
+    #[cfg_attr(
+        not(any(
+            feature = "enable-libfabric-basic",
+            feature = "enable-libfabric-safe-basic"
+        )),
+        allow(dead_code)
+    )]
+    DeprecatedBackend(&'a str),
 }
 
 impl<'a> RuntimeWarning<'a> {
@@ -105,7 +114,8 @@ impl<'a> RuntimeWarning<'a> {
                 }
                 RuntimeWarning::Oversubscribed(_, _)
                 | RuntimeWarning::AmSizeChanged(_)
-                | RuntimeWarning::FiProviderWithoutOffColl(_) => true,
+                | RuntimeWarning::FiProviderWithoutOffColl(_)
+                | RuntimeWarning::DeprecatedBackend(_) => true,
             }
         } else {
             false
@@ -117,7 +127,9 @@ impl<'a> RuntimeWarning<'a> {
         match self {
             RuntimeWarning::BarrierTimeout(_)
             | RuntimeWarning::Oversubscribed(_, _)
-            | RuntimeWarning::FiProviderWithoutOffColl(_) => {}
+            | RuntimeWarning::FiProviderWithoutOffColl(_)
+            // a deprecated backend still works as before in 0.9.x: `runtime-warnings-panic` must not stop it
+            | RuntimeWarning::DeprecatedBackend(_) => {}
             _ => panic!("{msg}
                 Note this warning causes a panic because you have compiled lamellar with the `runtime-warnings-panic` feature.
                 Recompile without this feature to only print warnings, rather than panic.
@@ -162,6 +174,10 @@ impl<'a> RuntimeWarning<'a> {
                 RuntimeWarning::FiProviderWithoutOffColl(value) => {
                     format!("[LAMELLAR WARNING] FI_PROVIDER={value:?} filters out libfabric's `off_coll` provider, which `ofi_rxm` opens for Lamellar's collectives; start-up will likely fail (`fi_cq_open` returns -38, InitError(38), or a crash).
                     Add off_coll to the list, e.g. FI_PROVIDER=\"verbs,off_coll\", or use an exclude list that leaves it in, e.g. FI_PROVIDER=\"^psm3\".")
+                }
+                RuntimeWarning::DeprecatedBackend(name) => {
+                    format!("[LAMELLAR WARNING] The `{name}` backend is deprecated since 0.9.2 and will be removed in 0.10: it is slower than `libfabric` on every measured workload. It still works as before for now.
+                    Please use the `libfabric` backend instead: LAMELLAR_BACKEND=libfabric (or --lamellae libfabric), built with the `enable-libfabric` feature.")
                 }
                 RuntimeWarning::BarrierTimeout(_) => {
                     format!("[LAMELLAR WARNING][{:?}] You have encountered a barrier timeout. Potential deadlock detected.

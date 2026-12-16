@@ -119,6 +119,8 @@ impl CommInfo for LibfabricBasicComm {
     fn num_pes(&self) -> usize {
         self.num_pes
     }
+    // this backend is deprecated (removed in 0.10) but still reports itself until then
+    #[allow(deprecated)]
     fn backend(&self) -> Backend {
         Backend::LibfabricBasic
     }
