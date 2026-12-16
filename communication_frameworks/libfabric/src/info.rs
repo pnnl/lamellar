@@ -1677,8 +1677,10 @@ impl Version {
     }
 }
 
-/// The libfabric API version the wrapper asks `fi_getinfo` for: `FI_VERSION(2, 7)`, the release vendored by `libfabric-src`
-/// (`LIBFABRIC_VERSION`). It was 1.22 while 1.22.0 was vendored; an older version still works against a newer library.
+/// The libfabric API version the wrapper asks `fi_getinfo` for: `FI_VERSION(2, 7)`. `libfabric-src` vendors 2.8.0, but
+/// the request stays at the API the backends were validated with until 2.8 has been soaked (in 2.8.0 only the EFA
+/// provider behaves differently for a 2.8 request). It was 1.22 while 1.22.0 was vendored; an older version still works
+/// against a newer library.
 pub fn libfabric_version() -> Version {
     Version::new(2, 7)
 }

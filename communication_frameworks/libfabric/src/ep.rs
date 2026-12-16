@@ -1993,6 +1993,11 @@ impl EndpointAttr {
             auth_key_size,
             #[cfg(ofi_ep_xpu_ctx)]
             xpu_ctx: std::ptr::null_mut(),
+            // 2.8 work-request API limits; 0 = not requested
+            #[cfg(ofi_ep_max_wr_size)]
+            max_tx_wr_size: 0,
+            #[cfg(ofi_ep_max_wr_size)]
+            max_rx_wr_size: 0,
         }
     }
 

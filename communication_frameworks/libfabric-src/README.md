@@ -1,18 +1,18 @@
 # libfabric-src
 
-This crate vendors the official [libfabric](https://github.com/ofiwg/libfabric) release tarball (v2.7.0 — the pre-generated "make dist" tarball from GitHub Releases, not a git checkout) under `libfabric/`, copies it into `OUT_DIR`, and invokes Autotools to build the chosen configuration (shared or static) while honoring an optional `OFI_DIR` override. Because the vendored tree came from the tarball, `configure` is already generated, so no `autogen.sh`/`autoreconf` step is run and no Flex/Autoconf/Automake/Libtool toolchain is required on the build machine. The build helper also bundles wrapper generation for inline functions so the Rust bindings in `libfabric-sys` can link to them.
+This crate vendors the official [libfabric](https://github.com/ofiwg/libfabric) release tarball (v2.8.0 — the pre-generated "make dist" tarball from GitHub Releases, not a git checkout) under `libfabric/`, copies it into `OUT_DIR`, and invokes Autotools to build the chosen configuration (shared or static) while honoring an optional `OFI_DIR` override. Because the vendored tree came from the tarball, `configure` is already generated, so no `autogen.sh`/`autoreconf` step is run and no Flex/Autoconf/Automake/Libtool toolchain is required on the build machine. The build helper also bundles wrapper generation for inline functions so the Rust bindings in `libfabric-sys` can link to them.
 
 Unlike PMIx/PRRTE's Sphinx docs bundle, this crate does **not** strip the tarball's `man/` pages: they're wired as an unconditional prerequisite of the generated `install` target with no configure-time opt-out, so removing them would break `make install`.
 
 ## Release provenance and local changes
 
-- Upstream: [libfabric 2.7.0 release](https://github.com/ofiwg/libfabric/releases/tag/v2.7.0), official `libfabric-2.7.0.tar.bz2` asset.
-- Archive SHA-256: `366000427e194d4ce22e272519b608afbebb1fc9915bcf5da924157a8a47fe10` (verified against the release asset digest).
+- Upstream: [libfabric 2.8.0 release](https://github.com/ofiwg/libfabric/releases/tag/v2.8.0), official `libfabric-2.8.0.tar.bz2` asset.
+- Archive SHA-256: `5de7687d2d097bcb79b7520d34cf5ebc111aa4b36e37c4266cbbd73750f39951`; SHA-512: `0f150407bd35e00b6cfb0389be3786f6ef8ad7e96245e53abd5fa1630a568dcbbda2e9ca7492af3e616550f08f886526d1a07a248e0c0ba34c938b77981bcaa7` (verified against the release asset digest and the checksum published on the release page).
 - `configure.ac` retains Lamellar's `AM_MAINTAINER_MODE` guard. Generated Autotools files were regenerated once with `autoreconf -ivf` to make normal builds independent of checkout/copy timestamps. Build consumers do not need to regenerate them.
 - `prov/rxm/src/rxm_cq.c` retains Lamellar's collective-peer completion fix for SAR and rendezvous receives/sends (ported from `ad037dd7`): internal collective transfers complete through their callback rather than application CQ/counters, including when `FI_COMPLETION` was not requested.
-- Upstream 2.7 includes the allocation-outside-monitor-lock fix formerly backported from `d27cfffdced9`, so that header/tree backport is no longer carried. One safety adjustment remains in `prov/util/src/util_mr_cache.c`: allocate the spare tree node directly instead of popping the tree free list without `mm_lock`.
+- Upstream 2.7 includes the allocation-outside-monitor-lock fix formerly backported from `d27cfffdced9`, so that header/tree backport is no longer carried. One safety adjustment remains in `prov/util/src/util_mr_cache.c`: allocate the spare tree node directly instead of popping the tree free list without `mm_lock`. Upstream 2.8 serializes the tree free list under its own `free_list_lock`, which makes this adjustment redundant; it is still carried until the 2.8 soak shows it can be dropped.
 
-Native build/install artifacts live under a versioned `OUT_DIR/libfabric-2.7.0/` directory so upgrading does not reuse stale sources, headers or configure state from the old release. `OFI_DIR` still selects an external installation unchanged.
+Native build/install artifacts live under a versioned `OUT_DIR/libfabric-<version>/` directory so upgrading does not reuse stale sources, headers or configure state from the old release. `OFI_DIR` still selects an external installation unchanged.
 
 ## Upgrade validation
 

@@ -233,7 +233,7 @@ and on AWS, `efa`), so linking it statically also needs every library those prov
 an `-fPIC` build, while `libfabric.so` carries its dependencies itself. `OFI_LINK=static` links `libfabric.a` anyway, and
 `OFI_LINK=shared` (or the `shared` feature) forces shared; an install with only a static library is linked static. Only
 libfabric's own headers (`fabric.h`, `fi_*.h`) are bound, so the rdma-core headers that share `/usr/include/rdma` do not
-interfere. The libfabric versions the bindings are tested with are 1.22 and 2.3 through 2.7. The same `lib64` lookup
+interfere. The libfabric versions the bindings are tested with are 1.22 and 2.3 through 2.8. The same `lib64` lookup
 applies to `PMIX_LIB_DIR`, `ROFI_DIR`, `UCX_DIR` and `UCC_DIR` installs, which also fall back to their shared library
 when the static archive is missing or not built with `-fPIC`.
 
@@ -252,7 +252,7 @@ claimed minimum versions for a system installation.
 
 | Component | Version / range |
 | --- | --- |
-| libfabric | Bundled 2.7.0 with local RxM collective-completion and MR-cache free-list safety fixes (see below); no system minimum enforced. |
+| libfabric | Bundled 2.8.0 with local RxM collective-completion and MR-cache free-list safety fixes (see below); no system minimum enforced. |
 | UCX | Bundled 1.20.0; no system minimum enforced. |
 | UCC | Bundled 1.8.0; no system minimum enforced. |
 | ROFI | Bundled from upstream commit `d112544`; no system minimum enforced. |
@@ -266,10 +266,11 @@ claimed minimum versions for a system installation.
 inserts a new MR cache entry. With the default memhooks monitor this deadlocks
 against a concurrent `free()` that trims the heap (the allocator's lock is held
 while the intercepted `madvise`/`brk` waits on `mm_lock`), hanging RMA/memory
-registration under multithreaded load. The bundled 2.7.0 contains upstream commit
+registration under multithreaded load. The bundled 2.8.0 contains upstream commit
 `d27cfffdced9` ("util: Drop mm lock before memory operations"), replacing the old
 1.22 backport. Lamellar retains a direct-allocation adjustment so preallocation
-does not pop the tree free list outside `mm_lock`, and retains the separate RxM
+does not pop the tree free list outside `mm_lock` (2.8.0 also serializes that
+free list under its own lock upstream), and retains the separate RxM
 large-collective completion fix. See [vendored libfabric provenance](communication_frameworks/libfabric-src/README.md#release-provenance-and-local-changes).
 A system libfabric supplied via `OFI_DIR` should be 2.6.0 or newer to avoid this hang. With an older system
 libfabric the hang can also be avoided by disabling the MR cache

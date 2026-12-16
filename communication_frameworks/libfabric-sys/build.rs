@@ -5,14 +5,14 @@ fn main() {
 
     let artifacts = libfabric_src::Build::new().build();
 
-    // tested: the vendored libfabric 1.22, and 2.3 through 2.7 (items that differ between releases are probed below)
+    // tested: the vendored libfabric 1.22, and 2.3 through 2.8 (items that differ between releases are probed below)
     check_api_version(
         "libfabric",
         &artifacts.include_dir().join("rdma/fabric.h"),
         "FI_MAJOR_VERSION",
         "FI_MINOR_VERSION",
-        "1.22 and 2.3 to 2.7",
-        |major, minor| (major == 1 && minor == 22) || (major == 2 && (3..=7).contains(&minor)),
+        "1.22 and 2.3 to 2.8",
+        |major, minor| (major == 1 && minor == 22) || (major == 2 && (3..=8).contains(&minor)),
     );
 
     // Generate the rust bindings
@@ -119,6 +119,8 @@ const STRUCT_FIELD_CFGS: &[(&str, &str, &str)] = &[
     ("ofi_ep_xpu_ctx", "fi_ep_attr", "xpu_ctx"),
     ("ofi_cq_xpu_ctx", "fi_cq_attr", "xpu_ctx"),
     ("ofi_cntr_xpu_ctx", "fi_cntr_attr", "xpu_ctx"),
+    // 2.8: the work-request API's per-endpoint limits
+    ("ofi_ep_max_wr_size", "fi_ep_attr", "max_tx_wr_size"),
     ("ofi_domain_max_group_id", "fi_domain_attr", "max_group_id"),
     (
         "ofi_domain_max_cntr_value",

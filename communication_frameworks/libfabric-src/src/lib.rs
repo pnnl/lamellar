@@ -5,13 +5,13 @@ use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
 /// Vendored libfabric release: the official "make dist" tarball from a
-/// libfabric GitHub release (v2.7.0), NOT a git checkout. It ships with
+/// libfabric GitHub release (v2.8.0), NOT a git checkout. It ships with
 /// `configure` already generated, so no Flex/Autoconf/Automake/Libtool/
 /// autogen.sh is required to build it. Unlike PMIx/PRRTE's Sphinx docs, the
 /// tarball's `man/` pages are NOT stripped -- they're wired as an
 /// unconditional prerequisite of the generated `install` target with no
 /// configure-time opt-out, so removing them would break `make install`.
-const LIBFABRIC_VERSION: &str = "2.7.0";
+const LIBFABRIC_VERSION: &str = "2.8.0";
 
 /// Resolve a vendored source tree. The environment variable `env_var` overrides the default location
 /// (the tree shipped next to this crate's manifest, whose absolute path is

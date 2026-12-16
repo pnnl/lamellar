@@ -1225,7 +1225,7 @@ impl OptOfi {
                     (*hints).addr_format = libfabric_sys::FI_FORMAT_UNSPEC;
                 }
             }
-            let version = (2 << 16) | 7; // FI_VERSION(2, 7): the release vendored by libfabric-src
+            let version = (2 << 16) | 7; // FI_VERSION(2, 7): the API validated with; libfabric-src vendors 2.8.0 (see info.rs)
             let mut c_info = MaybeUninit::<*mut libfabric_sys::fi_info>::uninit();
             let ret = libfabric_sys::fi_getinfo(
                 version,
