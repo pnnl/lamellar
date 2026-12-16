@@ -414,10 +414,28 @@ impl CommGroup {
     /// unlocked work queues exactly like `fi_cq_read` does. So cntr access must hold
     /// `self.lock` like `progress()`; unlocked reads raced the CQ path and double-freed
     /// coll work items (glibc heap corruption). Returns None on lock contention.
-    fn try_progress_read_cntr(&self, cntr: *mut libfabric_sys::fid_cntr) -> Option<u64> {
+    ///
+    /// AUDIT-LFWAIT1: also reads the counter's error count, and panics (the way `progress` reports a CQ error) once
+    /// an operation counted on it has failed. A failed operation never increments the success count, so a wait for
+    /// `cntr >= pending` would spin forever, and every later blocking op, `wait_all` and barrier with it, whenever the
+    /// error is not seen as a CQ error entry by this thread (the provider reports it on the counter only, or another
+    /// thread's `progress` read the entry). It runs only on the polling path, after the cheap first check in
+    /// `wait_for_cntr` found work outstanding: one `fi_cntr_readerr` more per poll, under the lock already held.
+    fn try_progress_read_cntr(&self, cntr: *mut libfabric_sys::fid_cntr, dir: &str) -> Option<u64> {
         let _lock = self.lock.try_lock()?;
         self.progress();
-        Some(unsafe { libfabric_sys::inlined_fi_cntr_read(cntr) as u64 })
+        // SAFETY: `cntr` is one of this CommGroup's open counters (`put_cntr`/`get_cntr`), and `self.lock` is held, as
+        // every counter access needs (see above).
+        let done = unsafe { libfabric_sys::inlined_fi_cntr_read(cntr) as u64 };
+        // SAFETY: as for `fi_cntr_read` just above.
+        let failed = unsafe { libfabric_sys::inlined_fi_cntr_readerr(cntr) };
+        if failed != 0 {
+            panic!(
+                "libfabric: {failed} {dir} operation(s) completed in error, so waiting for them would never end ({})",
+                self.decode_cq_error()
+            );
+        }
+        Some(done)
     }
 
     fn read_cntr_locked(&self, cntr: *mut libfabric_sys::fid_cntr) -> u64 {
@@ -428,7 +446,7 @@ impl CommGroup {
     // Pure polling: no `fi_cntr_wait` (it would have to hold `self.lock` for its whole
     // timeout, starving other waiters -- the old starvation hang). Whoever gets the lock
     // progresses the CQ and reads the cntr; everyone else yields and retries.
-    fn wait_for_cntr(&self, pending: &AtomicU64, cntr: *mut libfabric_sys::fid_cntr, _dir: &str) {
+    fn wait_for_cntr(&self, pending: &AtomicU64, cntr: *mut libfabric_sys::fid_cntr, dir: &str) {
         let mut prev_expected_cnt = pending.load(Ordering::SeqCst);
         let mut old_cnt = self.read_cntr_locked(cntr);
         let mut expected_cnt = pending.load(Ordering::SeqCst);
@@ -439,7 +457,8 @@ impl CommGroup {
             old_cnt = cur_cnt;
 
             loop {
-                if let Some(c) = self.try_progress_read_cntr(cntr) {
+                // AUDIT-LFWAIT1: panics if an operation on this counter failed
+                if let Some(c) = self.try_progress_read_cntr(cntr, dir) {
                     cur_cnt = c;
                     break;
                 }
