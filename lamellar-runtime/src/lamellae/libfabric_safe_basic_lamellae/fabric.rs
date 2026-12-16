@@ -2565,6 +2565,22 @@ impl LibfabricSafeBasicAlloc {
         self.range.end - self.range.start
     }
 
+    /// AUDIT-SBDESC1: the local descriptor for an RMA buffer: this allocation's, when the buffer lies inside it, and
+    /// none otherwise. The RMA paths passed this allocation's descriptor for every local buffer, but that buffer is
+    /// usually somewhere else (user memory, a staging block from another registration), so the descriptor did not
+    /// describe it. This backend does not ask for FI_MR_LOCAL, so libfabric registers a buffer given without a
+    /// descriptor itself; verbs;ofi_rxm does that and ignores the descriptor anyway, so nothing changes there, but a
+    /// provider that uses a supplied descriptor would get the wrong key (the C ROFI fixed the same thing as ROFI-H2).
+    /// Two compares on the fast path, no lookup.
+    fn local_desc_for(
+        &self,
+        addr: usize,
+        bytes: usize,
+    ) -> Option<libfabric::mr::MemoryRegionDesc<'_>> {
+        let inside = addr >= self.start() && addr + bytes <= self.start() + self.num_bytes();
+        inside.then(|| self.mr.descriptor())
+    }
+
     #[cfg(feature = "enable-on-node-shmem")]
     fn shifted_same_node_bases(&self, offset: usize) -> Arc<Vec<Option<usize>>> {
         Arc::new(
@@ -2755,7 +2771,11 @@ impl LibfabricSafeBasicAlloc {
                 cg.post_put(blocking, || unsafe {
                     cg.ep.write_to(
                         &src_addr[curr_idx..curr_idx + msg_len],
-                        Some(self.mr.descriptor()),
+                        // AUDIT-SBDESC1
+                        self.local_desc_for(
+                            src_addr[curr_idx..].as_ptr() as usize,
+                            msg_len * std::mem::size_of::<T>(),
+                        ),
                         &cg.mapped_addresses[pe],
                         remote_dst_addr,
                         &remote_key,
@@ -2840,10 +2860,13 @@ impl LibfabricSafeBasicAlloc {
             //     std::mem::size_of_val(dst_addr),
             //     dst_addr.len(),
             // );
+            // AUDIT-SBDESC1
+            let (dst_start, dst_bytes) =
+                (dst_addr.as_ptr() as usize, std::mem::size_of_val(dst_addr));
             cg.post_get(blocking, || unsafe {
                 cg.ep.read_from(
                     dst_addr,
-                    Some(self.mr.descriptor()),
+                    self.local_desc_for(dst_start, dst_bytes),
                     &cg.mapped_addresses[pe],
                     remote_src_addr,
                     &remote_key,
@@ -2866,9 +2889,14 @@ impl LibfabricSafeBasicAlloc {
                         &raw mut dst_addr[curr_idx..curr_idx + msg_len],
                         msg_len * std::mem::size_of::<T>()
                     );
+                    // AUDIT-SBDESC1
+                    let desc = self.local_desc_for(
+                        dst_addr[curr_idx..].as_ptr() as usize,
+                        msg_len * std::mem::size_of::<T>(),
+                    );
                     cg.ep.read_from(
                         &mut dst_addr[curr_idx..curr_idx + msg_len],
-                        Some(self.mr.descriptor()),
+                        desc,
                         &cg.mapped_addresses[pe],
                         remote_src_addr,
                         &remote_key,
@@ -2929,10 +2957,12 @@ impl LibfabricSafeBasicAlloc {
         let remote_src_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
         let remote_key = remote_alloc_info.key();
         let cg = &self.ofi.comm_group;
+        // AUDIT-SBDESC1
+        let (dst_start, dst_bytes) = (dst_addr.as_ptr() as usize, std::mem::size_of_val(dst_addr));
         cg.post_get(blocking, || unsafe {
             cg.ep.read_from(
                 dst_addr,
-                Some(self.mr.descriptor()),
+                self.local_desc_for(dst_start, dst_bytes),
                 &cg.mapped_addresses[pe],
                 remote_src_addr,
                 &remote_key,
