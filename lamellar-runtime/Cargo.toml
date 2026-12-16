@@ -642,6 +642,10 @@ name = "array_subteam_collectives_test"
 path = "tests/array/collective/array_subteam_collectives_test.rs"
 
 [[example]]
+name = "array_reduce_test"
+path = "tests/array/reduce/array_reduce_test.rs"
+
+[[example]]
 name = "array_subteam_rdma_test"
 path = "tests/array/rdma/array_subteam_rdma_test.rs"
 

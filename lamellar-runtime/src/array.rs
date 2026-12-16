@@ -1269,14 +1269,14 @@ impl<T: Dist> __LamellarLocalData<'_, T> {
             __LamellarLocalData::GlobalLock(global_lock) => {
                 global_lock.iter().copied().reduce(reduce)
             }
-            __LamellarLocalData::NativeAtomic(native_atomic) => {
-                native_atomic.iter().map(|e| e.load()).reduce(reduce)
-            }
+            // Each `reduce_loads` is `iter().map(|e| e.load()).reduce(reduce)` with the local slice resolved once for the
+            // whole fold instead of once per element (ARRAY-SUM1): same loads, same order, same result.
+            __LamellarLocalData::NativeAtomic(native_atomic) => native_atomic.reduce_loads(reduce),
             __LamellarLocalData::GenericAtomic(generic_atomic) => {
-                generic_atomic.iter().map(|e| e.load()).reduce(reduce)
+                generic_atomic.reduce_loads(reduce)
             }
             __LamellarLocalData::NetworkAtomic(network_atomic) => {
-                network_atomic.iter().map(|e| e.load()).reduce(reduce)
+                network_atomic.reduce_loads(reduce)
             }
         }
     }

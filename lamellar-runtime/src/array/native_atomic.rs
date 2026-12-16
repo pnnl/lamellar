@@ -1189,6 +1189,42 @@ impl<T: Dist> __NativeAtomicLocalData<T> {
     //         index: 0,
     //     }
     // }
+
+    /// Folds `op` over this local data from the first element to the last, loading each element atomically with
+    /// `Ordering::SeqCst`, as `NativeAtomicElementRef::load` does. Gives the result of
+    /// `self.iter().map(|e| e.load()).reduce(op)`, but resolves the local slice once rather than once per element.
+    pub(crate) fn reduce_loads<Op>(&self, op: Op) -> Option<T>
+    where
+        Op: Fn(T, T) -> T,
+    {
+        let local = self.array.array.local_raw_slice();
+        let range = self.start_index..self.end_index;
+        macro_rules! fold_as {
+            ($A:ty, $B:ty) => {{
+                // SAFETY: as in `impl_load`: `local` is this PE's live local segment, kept alive by `self.array`
+                // (borrowed for the whole fold); `orig_t` names the element's atomic type; every access is atomic,
+                // through `$B`.
+                let atomics: &[$B] = unsafe { slice_as_atomic!($A, $B, local) };
+                atomics[range]
+                    .iter()
+                    // SAFETY: `orig_t` records that `T` is `$A`, so the loaded bits are a valid `T`.
+                    .map(|a| unsafe { *std::ptr::from_ref::<$A>(&a.load(Ordering::SeqCst)).cast::<T>() })
+                    .reduce(op)
+            }};
+        }
+        match self.array.orig_t {
+            NativeAtomicType::I8 => fold_as!(i8, AtomicI8),
+            NativeAtomicType::I16 => fold_as!(i16, AtomicI16),
+            NativeAtomicType::I32 => fold_as!(i32, AtomicI32),
+            NativeAtomicType::I64 => fold_as!(i64, AtomicI64),
+            NativeAtomicType::Isize => fold_as!(isize, AtomicIsize),
+            NativeAtomicType::U8 => fold_as!(u8, AtomicU8),
+            NativeAtomicType::U16 => fold_as!(u16, AtomicU16),
+            NativeAtomicType::U32 => fold_as!(u32, AtomicU32),
+            NativeAtomicType::U64 => fold_as!(u64, AtomicU64),
+            NativeAtomicType::Usize => fold_as!(usize, AtomicUsize),
+        }
+    }
 }
 
 impl<T: Dist + serde::Serialize> serde::Serialize for __NativeAtomicLocalData<T> {

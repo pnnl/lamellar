@@ -1130,6 +1130,52 @@ impl<T: Dist> __GenericAtomicLocalData<T> {
             end_index,
         }
     }
+
+    /// Folds `op` over this local data from the first element to the last, reading each element under its own lock, as
+    /// `GenericAtomicElementRef::load` does (the lock is held for the read only, not while `op` runs). Gives the result of
+    /// `self.iter().map(|e| e.load()).reduce(op)`, but resolves the local elements and the first element's lock index
+    /// once rather than once per element.
+    pub(crate) fn reduce_loads<Op>(&self, op: Op) -> Option<T>
+    where
+        Op: Fn(T, T) -> T,
+    {
+        let range = self.start_index..self.end_index;
+        let (first, last) = (range.start, range.end.checked_sub(1)?);
+        if first > last {
+            return None;
+        }
+        let inner = &self.array.array.inner;
+        let my_pe = inner.data.my_pe;
+        let lock_of = |i: usize| {
+            inner
+                .pe_full_offset_for_local_index(my_pe, i)
+                .expect("invalid local index")
+        };
+        // The lock of local element `i` is `locks[lock_of(i)]`, and `lock_of` is `i` plus a constant: a block-distributed
+        // PE holds a contiguous run of the full array, and a cyclic one every `num_pes`-th element, which the full array
+        // stores contiguously too (`global_index / num_pes`). Check that at both ends (debug builds check every element).
+        let base = lock_of(first);
+        assert_eq!(
+            lock_of(last),
+            base + (last - first),
+            "GenericAtomicArray lock indices of the local elements are not contiguous"
+        );
+        // SAFETY: each element is read only while its lock is held, below, which is the exclusivity the view requires.
+        let elems = unsafe { self.array.__local_elems() };
+        let mut acc: Option<T> = None;
+        for (k, i) in range.enumerate() {
+            debug_assert_eq!(lock_of(i), base + k);
+            let val = {
+                let _lock = self.array.locks[base + k].lock();
+                elems[i]
+            };
+            acc = Some(match acc {
+                None => val,
+                Some(acc) => op(acc, val),
+            });
+        }
+        acc
+    }
 }
 
 impl<T: Dist + serde::Serialize> serde::Serialize for __GenericAtomicLocalData<T> {

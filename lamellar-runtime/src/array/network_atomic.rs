@@ -980,6 +980,46 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
     //         index: 0,
     //     }
     // }
+
+    /// Folds `op` over this local data from the first element to the last, loading each element as
+    /// `NetworkAtomicElementRef::load` does. Gives the result of `self.iter().map(|e| e.load()).reduce(op)`. When the
+    /// backend's atomic domain is CPU coherent the loads are `Ordering::SeqCst` CPU atomics on a local slice resolved
+    /// once; otherwise every load still goes through the NIC, element by element.
+    pub(crate) fn reduce_loads<Op>(&self, op: Op) -> Option<T>
+    where
+        Op: Fn(T, T) -> T,
+    {
+        if self.array.uses_nic() {
+            return self.iter().map(|e| e.load()).reduce(op);
+        }
+        let local = self.array.array.local_raw_slice();
+        let range = self.start_index..self.end_index;
+        macro_rules! fold_as {
+            ($A:ty, $B:ty) => {{
+                // SAFETY: as in `impl_load`: `local` is this PE's live local segment, kept alive by `self.array`
+                // (borrowed for the whole fold); `orig_t` names the element's atomic type; every access is atomic,
+                // through `$B`, and the atomic domain is CPU coherent (checked above).
+                let atomics: &[$B] = unsafe { slice_as_atomic!($A, $B, local) };
+                atomics[range]
+                    .iter()
+                    // SAFETY: `orig_t` records that `T` is `$A`, so the loaded bits are a valid `T`.
+                    .map(|a| unsafe { *std::ptr::from_ref::<$A>(&a.load(Ordering::SeqCst)).cast::<T>() })
+                    .reduce(op)
+            }};
+        }
+        match self.array.orig_t {
+            NetworkAtomicType::I8 => fold_as!(i8, AtomicI8),
+            NetworkAtomicType::I16 => fold_as!(i16, AtomicI16),
+            NetworkAtomicType::I32 => fold_as!(i32, AtomicI32),
+            NetworkAtomicType::I64 => fold_as!(i64, AtomicI64),
+            NetworkAtomicType::Isize => fold_as!(isize, AtomicIsize),
+            NetworkAtomicType::U8 => fold_as!(u8, AtomicU8),
+            NetworkAtomicType::U16 => fold_as!(u16, AtomicU16),
+            NetworkAtomicType::U32 => fold_as!(u32, AtomicU32),
+            NetworkAtomicType::U64 => fold_as!(u64, AtomicU64),
+            NetworkAtomicType::Usize => fold_as!(usize, AtomicUsize),
+        }
+    }
 }
 
 impl<T: Dist + serde::Serialize> serde::Serialize for __NetworkAtomicLocalData<T> {
