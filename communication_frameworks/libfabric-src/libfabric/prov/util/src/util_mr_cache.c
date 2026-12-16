@@ -317,7 +317,10 @@ util_mr_cache_create(struct ofi_mr_cache *cache, struct ofi_mr_info *info,
 	assert(ofi_iov_within(&(*info).iov, &(*entry)->info.iov));
 	*info = (*entry)->info;
 
-	struct ofi_rbnode *rbnode = ofi_rbnode_alloc(&cache->tree);
+	/* Lamellar: do not pop the tree free list without mm_lock. Since 2.8
+	 * upstream serializes the free list under free_list_lock, so this is
+	 * belt-and-braces; kept until the 2.8 soak confirms it can go. */
+	struct ofi_rbnode *rbnode = malloc(sizeof(*rbnode));
 	if (OFI_UNLIKELY(!rbnode)) {
 		ret = -FI_ENOMEM;
 		goto free;

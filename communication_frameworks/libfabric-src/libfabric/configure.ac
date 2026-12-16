@@ -16,6 +16,9 @@ AC_CONFIG_AUX_DIR(config)
 AC_CONFIG_MACRO_DIR(config)
 AC_CONFIG_HEADERS(config.h)
 AM_INIT_AUTOMAKE([1.11 dist-bzip2 foreign -Wall -Werror subdir-objects parallel-tests tar-pax])
+dnl Lamellar addition (not upstream): preserve the release-tarball build path
+dnl after git checkout/copy has lost the original relative file timestamps.
+AM_MAINTAINER_MODE
 m4_ifdef([AM_SILENT_RULES], [AM_SILENT_RULES([yes])])
 m4_include(config/fi_check_package.m4)
 m4_include(config/fi_strip_optflags.m4)
