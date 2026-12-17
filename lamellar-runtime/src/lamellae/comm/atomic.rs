@@ -1187,6 +1187,12 @@ mod tests {
     /// LF-ATOMOP1: the address a backend posts (`src()`) stays the same, and still holds the operand, when the op is
     /// moved the ways a future that owns it is moved after posting (into a closure, a `Vec` that reallocates, a box),
     /// for every variant that has an operand, and after `sub_as_sum`, with poison memory allocated in between.
+    // `AtomicOp::src()` exists only with a libfabric backend
+    #[cfg(any(
+        feature = "enable-libfabric-safe-basic",
+        feature = "enable-libfabric-basic",
+        feature = "enable-libfabric",
+    ))]
     #[test]
     fn operand_address_survives_moves() {
         fn check(op: AtomicOp<u64>, want: u64) {
