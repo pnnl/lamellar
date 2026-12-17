@@ -124,21 +124,41 @@ static int rofi_to_fi_atomic_op(rofi_atomic_op_t op, enum fi_op *fi_op) {
     }
 }
 
-static int rofi_query_atomic_internal_with_mode(rofi_datatype_t datatype, rofi_atomic_op_t op, int mode) {
-    enum fi_datatype fi_datatype;
-    enum fi_op fi_op;
+/* ROFI-B1: the provider's answers to the atomic-valid queries, cached per (mode, datatype, op) for the life of the endpoint.
+ * The queries (fi_atomicvalid and friends, ep->atomic->*valid) are calls on the endpoint, so under FI_THREAD_DOMAIN they
+ * must be serialised with every other call on the domain's objects, which hold rofi.lock; they ran under no lock at all,
+ * on every atomic operation. Now the first query of a combination asks the provider under rofi.lock and later ones read
+ * the cache without any lock, which is cheaper than the unlocked call it replaces. An entry is 0 while unknown, else
+ * 1 - result (result is 0, -1 or a negative libfabric error), stored and read relaxed: it is a value on its own, and two
+ * threads that both miss store the same answer. rofi_init clears the cache (rofi_atomic_valid_reset), since the answers
+ * belong to one endpoint. */
+#define ROFI_NUM_DATATYPES ((int)ROFI_DATATYPE_DOUBLE_COMPLEX + 1)
+#define ROFI_NUM_ATOMIC_OPS ((int)ROFI_ATOMIC_OP_WRITE + 1)
+static _Atomic int rofi_atomic_valid_cache[3][ROFI_NUM_DATATYPES][ROFI_NUM_ATOMIC_OPS];
+
+static void rofi_atomic_valid_reset(void) {
+    for (int m = 0; m < 3; m++) {
+        for (int d = 0; d < ROFI_NUM_DATATYPES; d++) {
+            for (int o = 0; o < ROFI_NUM_ATOMIC_OPS; o++) {
+                atomic_store_explicit(&rofi_atomic_valid_cache[m][d][o], 0, memory_order_relaxed);
+            }
+        }
+    }
+}
+
+/* ROFI-B1: asks the provider, under rofi.lock. -1, and *answered = 0, when the endpoint is gone (rofi_finit closed it
+ * meanwhile); that result is not cached. */
+static int rofi_query_atomic_provider(enum fi_datatype fi_datatype, enum fi_op fi_op, int mode, int *answered) ROFI_EXCLUDES(rofi.lock) {
     size_t count = 0;
     int ret;
 
-    if (rofi_to_fi_datatype(datatype, &fi_datatype) != 0 || rofi_to_fi_atomic_op(op, &fi_op) != 0) {
-        ERR_MSG("Invalid ROFI atomic query datatype (%d) or op (%d)", (int)datatype, (int)op); // ROFI-H1: format matches the argument type
+    rofi_mutex_lock(&rofi.lock);
+    if (rofi.ep == NULL) {
+        rofi_mutex_unlock(&rofi.lock);
+        *answered = 0;
         return -1;
     }
-
-    if (!(rofi.info->caps & FI_ATOMIC) || rofi.domain == NULL || rofi.ep == NULL) {
-        return -1;
-    }
-
+    *answered = 1;
     switch (mode) {
         case 0:
             ret = fi_atomicvalid(rofi.ep, fi_datatype, fi_op, &count);
@@ -146,22 +166,47 @@ static int rofi_query_atomic_internal_with_mode(rofi_datatype_t datatype, rofi_a
         case 1:
             ret = fi_fetch_atomicvalid(rofi.ep, fi_datatype, fi_op, &count);
             break;
-        case 2:
+        default:
             ret = fi_compare_atomicvalid(rofi.ep, fi_datatype, fi_op, &count);
             break;
-        default:
-            return -1;
     }
+    rofi_mutex_unlock(&rofi.lock);
 
     if (ret) {
         return ret;
     }
+    return count < 1 ? -1 : 0;
+}
 
-    if (count < 1) {
+static int rofi_query_atomic_internal_with_mode(rofi_datatype_t datatype, rofi_atomic_op_t op, int mode) {
+    enum fi_datatype fi_datatype;
+    enum fi_op fi_op;
+    int ret;
+
+    if (rofi_to_fi_datatype(datatype, &fi_datatype) != 0 || rofi_to_fi_atomic_op(op, &fi_op) != 0) {
+        ERR_MSG("Invalid ROFI atomic query datatype (%d) or op (%d)", (int)datatype, (int)op); // ROFI-H1: format matches the argument type
+        return -1;
+    }
+    if (mode < 0 || mode > 2) {
         return -1;
     }
 
-    return 0;
+    if (rofi.info == NULL || !(rofi.info->caps & FI_ATOMIC) || rofi.domain == NULL || rofi.ep == NULL) {
+        return -1;
+    }
+
+    // ROFI-B1: the conversions above succeeded, so datatype and op are inside the cache's bounds
+    _Atomic int *slot = &rofi_atomic_valid_cache[mode][(int)datatype][(int)op];
+    int cached = atomic_load_explicit(slot, memory_order_relaxed);
+    if (cached != 0) {
+        return 1 - cached;
+    }
+    int answered;
+    ret = rofi_query_atomic_provider(fi_datatype, fi_op, mode, &answered);
+    if (answered) {
+        atomic_store_explicit(slot, 1 - ret, memory_order_relaxed);
+    }
+    return ret;
 }
 
 int rofi_query_atomic_internal(rofi_datatype_t datatype, rofi_atomic_op_t op) {
@@ -374,6 +419,13 @@ static void *rofi_local_desc(const rofi_mr_info *el, const void *buf, size_t siz
     return rofi_get_local_mr_desc(buf);
 }
 
+/* ROFI-B2: what put and get return for a failed post or wait: -1, as before (ROFI-R9), except -FI_ETIMEDOUT after a wait
+ * deadline ran out, so that the caller can tell a failed PE from a failed operation. Never -FI_EAGAIN (the Rust
+ * wrappers retry on that). */
+static int rofi_rma_result(int ret) {
+    return ret == -FI_ETIMEDOUT ? -FI_ETIMEDOUT : -1;
+}
+
 int rofi_put_internal(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
     rofi_mr_info el; // ROFI-L1: copied under mr_lock (was a table entry used after the lock was dropped)
     struct fi_rma_iov rma_iov;
@@ -401,22 +453,17 @@ int rofi_put_internal(void *dst, void *src, size_t size, unsigned int id, unsign
               flags & ROFI_SYNC); // ROFI-H1: matching formats; "in-flight" printed the counter's fid pointer with %lu
 
     
-    if (flags & ROFI_SYNC) {
-        if (rofi_transport_put(&rofi, &rma_iov, id, src, size, rofi_local_desc(&el, src, size), NULL)) { // ROFI-H2
-            ERR_MSG("\t Error writing %lu bytes from %p to address 0x%lx at node %u with key 0x%lx",
-                    size, src, rma_iov.addr, id, rma_iov.key);
-            return -1;
-        }
-        if (rofi_transport_put_wait_all(&rofi)) {
-            ERR_MSG("\t Error waiting for put");
-            return -1;
-        }
+    ret = rofi_transport_put(&rofi, &rma_iov, id, src, size, rofi_local_desc(&el, src, size), NULL); // ROFI-H2
+    if (ret) {
+        ERR_MSG("\t Error writing %lu bytes from %p to address 0x%lx at node %u with key 0x%lx",
+                size, src, rma_iov.addr, id, rma_iov.key);
+        return rofi_rma_result(ret);
     }
-    else {
-        if (rofi_transport_put(&rofi, &rma_iov, id, src, size, rofi_local_desc(&el, src, size), NULL)) { // ROFI-H2
-            ERR_MSG("\t Error writing %lu bytes from %p to address 0x%lx at node %u with key 0x%lx",
-                    size, src, rma_iov.addr, id, rma_iov.key);
-            return -1;
+    if (flags & ROFI_SYNC) {
+        ret = rofi_transport_put_wait_all(&rofi);
+        if (ret) {
+            ERR_MSG("\t Error waiting for put");
+            return rofi_rma_result(ret);
         }
     }
     DEBUG_MSG("\t Done writing %lu bytes from %p to address 0x%lx at node %u with key 0x%lx",
@@ -449,23 +496,17 @@ int rofi_get_internal(void *dst, void *src, size_t size, unsigned int id, unsign
               (uint64_t)rofi.pending_get_cntr,
               flags & ROFI_SYNC); // ROFI-H1: as above
 
-    if (flags & ROFI_SYNC) {
-
-        if (rofi_transport_get(&rofi, &rma_iov, id, dst, size, rofi_local_desc(&el, dst, size), NULL)) { // ROFI-H2
-            ERR_MSG("\t Error reading %lu bytes from address 0x%lx to %p at node %u with key 0x%lx",
-                    size, rma_iov.addr, src, id, rma_iov.key);
-            return -1;
-        }
-        if (rofi_transport_get_wait_all(&rofi)) {
-            ERR_MSG("\t Error waiting for get");
-            return -1; // ROFI-R9: the error was printed and then 0 returned, as for a completed get
-        }
+    ret = rofi_transport_get(&rofi, &rma_iov, id, dst, size, rofi_local_desc(&el, dst, size), NULL); // ROFI-H2
+    if (ret) {
+        ERR_MSG("\t Error reading %lu bytes from address 0x%lx to %p at node %u with key 0x%lx",
+                size, rma_iov.addr, src, id, rma_iov.key);
+        return rofi_rma_result(ret);
     }
-    else {
-        if (rofi_transport_get(&rofi, &rma_iov, id, dst, size, rofi_local_desc(&el, dst, size), NULL)) { // ROFI-H2
-            ERR_MSG("\t Error reading %lu bytes from address 0x%lx to %p at node %u with key 0x%lx",
-                    size, rma_iov.addr, src, id, rma_iov.key);
-            return -1;
+    if (flags & ROFI_SYNC) {
+        ret = rofi_transport_get_wait_all(&rofi);
+        if (ret) {
+            ERR_MSG("\t Error waiting for get");
+            return rofi_rma_result(ret); // ROFI-R9: the error was printed and then 0 returned, as for a completed get
         }
     }
     DEBUG_MSG("\t Done reading %lu bytes from address 0x%lx to %p at node %u with key 0x%lx",
@@ -717,6 +758,10 @@ int rofi_init_internal(char *provs, char *domains) {
     uint64_t global_barrier_size, sub_alloc_barrier_size, sub_alloc_size; // ROFI-R8: hoisted above the error gotos
     size_t rofi_mr_size; // ROFI-H5: was int
     rofi.desc.PageSize = (unsigned long)sysconf(_SC_PAGESIZE); // ROFI-H5
+    rofi_atomic_valid_reset(); // ROFI-B1: the cached answers belonged to the previous endpoint, if any
+    // ROFI-B2: the wait deadline, opt-in (0, the default, waits forever); a new init starts unfailed
+    rofi.wait_timeout_ns = rofi_transport_parse_wait_timeout();
+    atomic_store_explicit(&rofi.wait_failed, 0, memory_order_relaxed);
 
     ret = rt_init();
     if (ret) {
@@ -925,7 +970,11 @@ int rofi_finit_internal(void) {
     rofi_transport_progress(&rofi);
     rofi_mutex_unlock(&rofi.lock);
 
-    if (rofi.desc.nodes > 1) {
+    /* ROFI-B2: after a wait deadline ran out the peers may be dead, so the collective steps (the two PMI barriers) are
+     * skipped and only this PE's resources are released. Closing the endpoint also ends the lost operations: the NIC
+     * writes into none of their buffers afterwards. rofi_finit then returns -1. */
+    int failed = rofi_transport_has_failed(&rofi);
+    if (rofi.desc.nodes > 1 && !failed) {
         rt_barrier();
     }
     mr_free(&rofi);
@@ -935,7 +984,7 @@ int rofi_finit_internal(void) {
     // ROFI-R10: the transport is gone; rofi_wait and rofi_flush test for this state (and for a NULL cq under the lock)
     rofi.desc.status = ROFI_STATUS_END;
     rofi_mutex_unlock(&rofi.lock);
-    if (rofi.desc.nodes > 1) {
+    if (rofi.desc.nodes > 1 && !failed) { // ROFI-B2
         rt_barrier();
     }
     rt_finit();
@@ -944,5 +993,5 @@ int rofi_finit_internal(void) {
     rofi.sub_alloc_seq_sent = NULL;
     rofi.sub_alloc_seq_recvd = NULL;
 
-    return 0;
+    return failed ? -1 : 0; // ROFI-B2
 }

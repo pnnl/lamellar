@@ -9,10 +9,12 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h> // ROFI-B2: abort
 #include <string.h>
 
 #include <rofi_debug.h>
 #include <rofi_internal.h>
+#include <rdma/fi_errno.h> // ROFI-B2: FI_ETIMEDOUT
 
 /* ROFI-R10: the entry points asserted `rofi.desc.status == ROFI_STATUS_ACTIVE`. NDEBUG is never defined, so the asserts
  * are live in every build, and any call made while rofi_finit runs (or after it, or after a failed rofi_init, or a second
@@ -22,6 +24,17 @@
         unsigned long rofi_status = rofi.desc.status;                                                          \
         if (rofi_status != ROFI_STATUS_ACTIVE) {                                                               \
             ERR_MSG("ROFI is not active (status %lu): call refused", rofi_status);                             \
+            return retval;                                                                                     \
+        }                                                                                                      \
+    } while (0)
+
+/* ROFI-B2: once a wait has run out of its deadline (ROFI_WAIT_TIMEOUT_MS), ROFI is failed on this PE for good: the
+ * operations that wait was for are lost, so a later wait could only time out again, and the job is to be treated as
+ * failed. Every entry point that communicates returns `retval` (-FI_ETIMEDOUT) at once, without a message (the timeout
+ * printed one). Local calls (sizes, address translation, queries, rofi_release) still work. */
+#define ROFI_REQUIRE_LIVE(retval)                                                                              \
+    do {                                                                                                       \
+        if (rofi_transport_has_failed(&rofi)) {                                                                \
             return retval;                                                                                     \
         }                                                                                                      \
     } while (0)
@@ -143,9 +156,9 @@ unsigned int rofi_get_id(void) {
 int rofi_finit(void) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10: a second rofi_finit, or one after a failed rofi_init, returns an error
     DEBUG_MSG("Finalizing ROFI runtime...");
-    rofi_finit_internal();
+    int ret = rofi_finit_internal(); // ROFI-B2: -1 after a wait deadline ran out (local teardown only)
     DEBUG_MSG("ROFI runtime shutdown completed.");
-    return 0;
+    return ret;
 }
 
 /**
@@ -161,6 +174,7 @@ int rofi_flush() {
     if (!rofi_transport_alive()) { // ROFI-R10: nothing to flush before rofi_init or once rofi_finit has closed the transport
         return 0;
     }
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
     return rofi_flush_internal(); // ROFI-R9: the function had no return statement, so its value was garbage
 }
 
@@ -187,6 +201,7 @@ int rofi_flush() {
  */
 int rofi_put(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
     if (dst == NULL || src == NULL || size == 0 || id >= rofi.desc.nodes) {
         ERR_MSG("Invalide argument. dst %p src %p size %lu id %u", dst, src, size, id);
@@ -218,6 +233,7 @@ int rofi_put(void *dst, void *src, size_t size, unsigned int id, unsigned long f
  */
 int rofi_iput(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
     if (dst == NULL || src == NULL || size == 0 || id >= rofi.desc.nodes) {
         ERR_MSG("Invalide argument.");
@@ -253,6 +269,7 @@ int rofi_iput(void *dst, void *src, size_t size, unsigned int id, unsigned long 
  */
 int rofi_get(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
     if (dst == NULL || src == NULL || size == 0 || id >= rofi.desc.nodes) {
         ERR_MSG("Invalide argument.");
@@ -284,6 +301,7 @@ int rofi_get(void *dst, void *src, size_t size, unsigned int id, unsigned long f
  */
 int rofi_iget(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
     if (dst == NULL || src == NULL || size == 0 || id >= rofi.desc.nodes) {
         ERR_MSG("Invalide argument.");
@@ -315,6 +333,7 @@ int rofi_iget(void *dst, void *src, size_t size, unsigned int id, unsigned long 
  */
 int rofi_send(unsigned int pe, void *buf, size_t size, unsigned long flags) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
     if (buf == NULL || size == 0 || pe >= rofi.desc.nodes) {
         ERR_MSG("Invalid argument.");
@@ -344,6 +363,7 @@ int rofi_send(unsigned int pe, void *buf, size_t size, unsigned long flags) {
  */
 int rofi_recv(void *buf, size_t size, unsigned long flags) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
     if (buf == NULL || size == 0) {
         ERR_MSG("Invalid argument.");
@@ -369,10 +389,22 @@ int rofi_recv(void *buf, size_t size, unsigned long flags) {
  */
 void rofi_barrier(void) {
     ROFI_REQUIRE_ACTIVE(); // ROFI-R10
+    /* ROFI-B2: a barrier that cannot be completed must not return as if it had: rofi_barrier has no way to report an
+     * error (its void signature is part of rofi.h), and a caller that goes on past it would read data its partners never
+     * wrote. So after a wait deadline ran out (here or earlier), the process is aborted with a message. Only reachable
+     * with ROFI_WAIT_TIMEOUT_MS set. */
+    if (rofi_transport_has_failed(&rofi)) {
+        ERR_MSG("rofi_barrier called after ROFI failed on this PE (wait deadline); the barrier cannot complete. Aborting.");
+        abort();
+    }
     DEBUG_MSG("Process %u/%u entering barrier...", rofi.desc.nid, rofi.desc.nodes);
     /* ROFI-R17: a failed barrier was silent. rofi_barrier keeps its void signature (the Rust bindings are generated from
      * rofi.h, and a published rofisys build must keep working with lamellar), so the failure is printed here. */
     int ret = rofi_barrier_internal();
+    if (ret == -FI_ETIMEDOUT) { // ROFI-B2: see above
+        ERR_MSG("barrier timed out (ROFI_WAIT_TIMEOUT_MS); a partner PE has probably failed. Aborting.");
+        abort();
+    }
     if (ret != 0) {
         ERR_MSG("barrier failed: %d; this PE may have left it before its partners", ret);
     }
@@ -400,6 +432,7 @@ int rofi_alloc(size_t size, unsigned long flags, void **addr) {
     DEBUG_MSG("ALLOC size %lu flags 0x%lx",
               size, flags);
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10: the transport may be gone (it used to be used regardless)
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
     if (!size) {
         ERR_MSG("Invalid size (%lu)", size);
@@ -438,6 +471,7 @@ err:
 int rofi_register_external(void *addr, size_t size, unsigned long flags) {
     DEBUG_MSG("REGISTER EXTERNAL addr %p size %lu flags 0x%lx", addr, size, flags);
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
     if (!addr || !size) {
         ERR_MSG("Invalid external memory region (%p, %lu)", addr, size);
@@ -470,6 +504,7 @@ int rofi_sub_alloc(size_t size, unsigned long flags, void **addr, uint64_t *pes,
     DEBUG_MSG("ALLOC size %lu flags 0x%lx",
               size, flags);
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
     if (!size) {
         ERR_MSG("Invalid size (%lu)", size);
@@ -548,6 +583,7 @@ int rofi_wait(void) {
     if (!rofi_transport_alive()) {
         return 0;
     }
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2: checked before the R19 skip, so a failed PE never reports a clean wait
     return rofi_wait_internal();
 }
 
@@ -693,6 +729,7 @@ int rofi_query_collective(rofi_collective_op_t op, rofi_datatype_t datatype, rof
 int rofi_collective_post(rofi_collective_op_t op, const uint64_t *pes, uint64_t num_pes, uint64_t root, const void *src, void *dst,
                          size_t count, rofi_datatype_t datatype, rofi_atomic_op_t reduce_op, void **req) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
     return rofi_collective_post_internal(op, pes, num_pes, root, src, dst, count, datatype, reduce_op, req);
 }
 
@@ -729,6 +766,7 @@ int rofi_collective_progress(void *req) {
  */
 int rofi_collective_join(const uint64_t *pes, uint64_t num_pes) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
     return rofi_collective_join_internal(pes, num_pes);
 }
 
@@ -785,6 +823,7 @@ int rofi_has_atomics(void) {
 ssize_t rofi_atomic_op(void *addr, const void *value, size_t count, rofi_datatype_t datatype, rofi_atomic_op_t op,
                        unsigned int id) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
     return rofi_atomic_op_internal(addr, value, count, datatype, op, id);
 }
 
@@ -809,6 +848,7 @@ ssize_t rofi_atomic_op(void *addr, const void *value, size_t count, rofi_datatyp
 ssize_t rofi_atomic_fetch(void *addr, const void *value, void *result, size_t count, rofi_datatype_t datatype,
                           rofi_atomic_op_t op, unsigned int id) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
     return rofi_atomic_fetch_internal(addr, value, result, count, datatype, op, id);
 }
 
@@ -834,5 +874,6 @@ ssize_t rofi_atomic_fetch(void *addr, const void *value, void *result, size_t co
 ssize_t rofi_compare_atomic(void *addr, const void *value, const void *compare, void *result, size_t count,
                             rofi_datatype_t datatype, rofi_atomic_op_t op, unsigned int id) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
+    ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
     return rofi_compare_atomic_internal(addr, value, compare, result, count, datatype, op, id);
 }

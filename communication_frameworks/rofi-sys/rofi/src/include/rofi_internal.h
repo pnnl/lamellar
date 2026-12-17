@@ -136,6 +136,7 @@ struct rofi_coll_req {
     void *bounce;
     void *user_dst;
     size_t user_bytes;
+    uint64_t posted_ns; // ROFI-B2: CLOCK_MONOTONIC time of the post when a wait deadline is set, else 0
 };
 
 struct rofi_transport_t {
@@ -166,6 +167,12 @@ struct rofi_transport_t {
     _Atomic uint64_t get_done;
     _Atomic uint64_t send_done;
     _Atomic uint64_t recv_done;
+    /* ROFI-B2: the wait deadline (ROFI_WAIT_TIMEOUT_MS, read once by rofi_init; 0, the default, means wait forever) and
+     * the sticky failure it leads to. Once a wait has made no progress for that long, wait_failed is set for good and
+     * every later ROFI call on the PE that communicates returns -FI_ETIMEDOUT (rofi_barrier, which cannot return an
+     * error, aborts the process). See ROFI.md, "Wait deadline". */
+    uint64_t wait_timeout_ns;
+    _Atomic int wait_failed;
     rofi_desc_t desc;
     rofi_mr_desc *mr;
     uint64_t global_barrier_id;
@@ -190,11 +197,23 @@ struct rofi_transport_t {
     void *join_done[ROFI_JOIN_DONE_SLOTS];
 };
 
+/* ROFI-B2: 1 once a wait has timed out (see wait_failed); read without the lock on every gated call */
+static inline int rofi_transport_has_failed(rofi_transport_t *r) {
+    return atomic_load_explicit(&r->wait_failed, memory_order_relaxed) != 0;
+}
+
 /* ROFI-H4: transport.c and mr.c take the transport as a parameter named `rofi`, which shadowed this global;
  * they define ROFI_TRANSPORT_NO_GLOBAL so the global is not visible there. */
 #ifndef ROFI_TRANSPORT_NO_GLOBAL
 extern rofi_transport_t rofi;
 #endif
+
+/* ROFI-B1: mr.c takes rofi->lock around its libfabric calls (registration, deregistration) and never while holding mr_lock,
+ * so these must be called with neither held. Redeclared here, where the struct is complete, to carry the annotations. */
+rofi_mr_desc *mr_add(rofi_transport_t *rofi, size_t, unsigned long) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
+rofi_mr_desc *mr_add_external(rofi_transport_t *rofi, void *, size_t, unsigned long) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
+int mr_free(rofi_transport_t *rofi) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
+int mr_rm(rofi_transport_t *rofi, void *) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
 
 int rofi_init_internal(char *, char *);
 int rofi_finit_internal(void);

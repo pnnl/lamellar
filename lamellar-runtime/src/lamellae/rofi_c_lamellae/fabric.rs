@@ -15,6 +15,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use tracing::{error, trace};
 
+/// What ROFI's calls return once its wait deadline has run out on this PE (`-FI_ETIMEDOUT`; see ROFI.md, "Wait deadline").
+const ROFI_ETIMEDOUT: i32 = -110;
+
 #[derive(Debug)]
 pub(crate) struct RofiC {
     pub(crate) num_pes: usize,
@@ -205,7 +208,13 @@ impl RofiC {
             std::thread::yield_now();
         }
         if my_cnt > self.wait_cnt_fin.load(Ordering::SeqCst) {
-            let _ = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_wait();
+            // A failed wait (an operation completed in error, or ROFI's wait deadline ran out) means data this PE is about
+            // to read may never have arrived; stop here rather than go on with it, as `RofiCAlloc::wait` does.
+            let ret = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_wait();
+            if ret != 0 {
+                self.wait_flag.store(false, Ordering::SeqCst);
+                panic!("rofi_c_wait failed with error code: {ret}");
+            }
             self.wait_cnt_fin.fetch_max(my_cnt, Ordering::SeqCst);
         }
         self.wait_flag.store(false, Ordering::SeqCst);
@@ -222,7 +231,13 @@ impl RofiC {
             std::thread::yield_now();
         }
         if my_cnt > self.wait_cnt_fin.load(Ordering::SeqCst) {
-            let _ = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_wait();
+            // A failed wait (an operation completed in error, or ROFI's wait deadline ran out) means data this PE is about
+            // to read may never have arrived; stop here rather than go on with it, as `RofiCAlloc::wait` does.
+            let ret = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_wait();
+            if ret != 0 {
+                self.wait_flag.store(false, Ordering::SeqCst);
+                panic!("rofi_c_wait failed with error code: {ret}");
+            }
             self.wait_cnt_fin.fetch_max(my_cnt, Ordering::SeqCst);
         }
         self.wait_flag.store(false, Ordering::SeqCst);
@@ -230,7 +245,15 @@ impl RofiC {
     }
 
     pub(crate) fn progress_all(&self) -> Result<(), ()> {
-        let _ = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_flush();
+        // Other flush errors are CQ error entries of failed operations, which their waits report; ignored here as before.
+        // ROFI_ETIMEDOUT means ROFI has failed on this PE (its wait deadline, ROFI_WAIT_TIMEOUT_MS, ran out): no later
+        // operation can complete, so a loop that keeps flushing while it waits for remote data would spin for good.
+        let ret = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_flush();
+        if ret == ROFI_ETIMEDOUT {
+            panic!(
+                "rofi_c: ROFI failed on this PE (wait deadline ROFI_WAIT_TIMEOUT_MS ran out; a peer has probably failed)"
+            );
+        }
         Ok(())
     }
 

@@ -21,6 +21,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <rdma/fabric.h>
@@ -97,7 +98,62 @@ static void *setup(void) {
     return buf;
 }
 
+static double now_s(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec * 1e-9;
+}
+
+#define ETIMEDOUT_RET (-110) /* -FI_ETIMEDOUT: ROFI-B2, what ROFI returns once a wait deadline ran out */
+
 /* ---------- single PE ---------- */
+
+/* B2: a put that never completes (shim `lose`, as an operation to a dead peer) and a wait deadline
+ * (ROFI_WAIT_TIMEOUT_MS, set by the harness). rofi_wait must return -FI_ETIMEDOUT after about the deadline, and ROFI must
+ * then refuse every call that communicates with the same code, and rofi_finit must return -1 without hanging. Without
+ * the variable the wait hangs, as before (the harness's timeout). */
+static int t_lost_wait(void) {
+    char *buf = setup();
+    uint64_t v = 42;
+    double t0 = now_s();
+    int p = rofi_put(buf, &v, sizeof(v), 0, 0);
+    int w = rofi_wait();
+    double dt = now_s() - t0;
+    int p2 = rofi_put(buf, &v, sizeof(v), 0, 0);
+    int f = rofi_flush();
+    int w2 = rofi_wait();
+    int fin = rofi_finit();
+    int ok = p == 0 && w == ETIMEDOUT_RET && p2 == ETIMEDOUT_RET && f == ETIMEDOUT_RET && w2 == ETIMEDOUT_RET && fin == -1;
+    result("%s put=%d wait=%d after=%.1fs then: put=%d flush=%d wait=%d finit=%d", w == ETIMEDOUT_RET ? "TIMED-OUT" : "NO-TIMEOUT",
+           p, w, dt, p2, f, w2, fin);
+    return ok ? 0 : 1;
+}
+
+/* B2: a blocking get that never completes returns -FI_ETIMEDOUT itself. */
+static int t_lost_get_sync(void) {
+    char *buf = setup();
+    char local[64];
+    double t0 = now_s();
+    int g = rofi_get(local, buf, sizeof(local), 0, ROFI_SYNC);
+    result("%s get=%d after=%.1fs", g == ETIMEDOUT_RET ? "TIMED-OUT" : "NO-TIMEOUT", g, now_s() - t0);
+    _exit(g == ETIMEDOUT_RET ? 0 : 1);
+}
+
+/* B2, the other side: a slow but live peer. 8 puts complete one by one, 500 ms apart (shim `late=500`), so the wait
+ * takes about 4 s, twice the deadline the harness sets (2000 ms); since an operation completes well within every
+ * deadline interval, the wait must succeed. */
+static int t_slow_peer(void) {
+    char *buf = setup();
+    uint64_t v = 3;
+    int bad = 0;
+    double t0 = now_s();
+    for (int i = 0; i < 8; i++) bad += rofi_put(buf + 8 * i, &v, sizeof(v), 0, 0) != 0;
+    int w = rofi_wait();
+    double dt = now_s() - t0;
+    result("%s wait=%d after=%.1fs failed-posts=%d", w == 0 && !bad ? "COMPLETED" : "FAILED", w, dt, bad);
+    rofi_finit();
+    return w == 0 && !bad ? 0 : 1;
+}
 
 /* R8 / R16: a failing init step (rule set by the harness) must make rofi_init return an error, and ROFI must then
  * refuse calls (R10) instead of crashing. */
@@ -295,10 +351,12 @@ static int t_mp_barrier_cqerr(void) {
     _exit(0);
 }
 
-/* R3 / R4 / R12 / B2: PE 1 is killed after the allocation; PE 0 keeps putting and getting. An operation that libfabric
- * completes in error must come back as an error (ERROR-RETURNED; R3/R4/R12). Gets and fetch-atomics in flight to the
- * dead peer may never complete or report an error, and a get-counter wait then never ends: the known open issue ROFI-B2
- * (it needs a wait deadline or peer-failure detection). A HANG here is therefore B2, not a regression of R3. */
+/* R3 / R4 / R12 / B2: PE 1 is killed after the allocation; the others keep putting and getting. An operation that
+ * libfabric completes in error must come back as an error (ERROR-RETURNED; R3/R4/R12). Gets and fetch-atomics in flight
+ * to the dead peer may never complete or report an error, and a get-counter wait then never ends: ROFI-B2. Without a
+ * wait deadline a HANG here is B2, not a regression of R3. With ROFI_WAIT_TIMEOUT_MS set (mp_killed_peer_deadline),
+ * every survivor must return -FI_ETIMEDOUT within about the deadline (ERROR-RETURNED with -110), and rofi_finit must
+ * then return -1 without hanging on the dead peer. */
 static int t_mp_killed_peer(void) {
     char *buf = setup();
     unsigned me = rofi_get_id();
@@ -311,16 +369,39 @@ static int t_mp_killed_peer(void) {
     sleep(3);
     uint64_t v = 5;
     char local[64];
+    double t0 = now_s();
     for (int i = 0; i < 1000; i++) {
         int p = rofi_put(buf, &v, sizeof(v), 1, 0);
         int w = rofi_wait();
         int g = rofi_get(local, buf, sizeof(local), 1, ROFI_SYNC);
         if (p || w || g) {
-            result("PE 0 ERROR-RETURNED iteration=%d put=%d wait=%d get=%d", i, p, w, g);
+            double dt = now_s() - t0;
+            int fin = (p == ETIMEDOUT_RET || w == ETIMEDOUT_RET || g == ETIMEDOUT_RET) ? rofi_finit() : 0;
+            result("PE %u ERROR-RETURNED iteration=%d put=%d wait=%d get=%d after=%.1fs finit=%d", me, i, p, w, g, dt, fin);
             _exit(0);
         }
     }
-    result("PE 0 NO-ERROR after 1000 iterations");
+    result("PE %u NO-ERROR after 1000 iterations", me);
+    _exit(1);
+}
+
+/* B2: PE 1 is killed; the others enter rofi_barrier. With ROFI_WAIT_TIMEOUT_MS set the barrier cannot complete and
+ * cannot return an error (void), so ROFI aborts the process within about the deadline (SIGABRT, rc 134 from srun's
+ * point of view). A return from the barrier is a failure. */
+static int t_mp_killed_peer_barrier(void) {
+    (void)setup();
+    unsigned me = rofi_get_id();
+    rofi_barrier();
+    if (me == 1) {
+        sleep(1);
+        result("PE 1 EXITING");
+        kill(getpid(), SIGKILL);
+    }
+    sleep(3);
+    double t0 = now_s();
+    fprintf(stderr, "PE %u: entering the barrier with PE 1 dead\n", me);
+    rofi_barrier();
+    result("PE %u BARRIER-RETURNED after=%.1fs", me, now_s() - t0);
     _exit(1);
 }
 
@@ -332,9 +413,13 @@ static int t_mp_out_of_window(void) {
     if (me == 0) {
         char src[64] = {0};
         ret = rofi_put(buf + REGION - 8, src, sizeof(src), 1, ROFI_SYNC);
+        int gret = rofi_get(src, buf + REGION - 8, sizeof(src), 1, ROFI_SYNC); /* and a get past the end */
         uint64_t v = 9;
         int ok = rofi_put(buf, &v, sizeof(v), 1, ROFI_SYNC); /* the connection must still work */
-        result("PE 0 %s bad-put=%d next-put=%d", ret != 0 ? "REJECTED" : "POSTED", ret, ok);
+        int ok2 = rofi_get(src, buf, sizeof(v), 1, ROFI_SYNC);
+        result("PE 0 %s bad-put=%d bad-get=%d next-put=%d next-get=%d", ret != 0 && gret != 0 ? "REJECTED" : "POSTED", ret,
+               gret, ok, ok2);
+        if (gret == 0) ret = 0;
     }
     rofi_barrier();
     rofi_finit();
@@ -356,6 +441,78 @@ static int t_mp_sub_alloc_bad(void) {
     return r1 != 0 && r2 != 0 ? 0 : 1;
 }
 
+/* R7: overlapping sub-team allocations, {0,1} then {1,2}, then the world, several rounds, on 3 or more PEs. On the manual
+ * MR exchange (used when the provider has no FI_COLLECTIVE) one process-wide barrier counter used to be shared by every
+ * team, so after a {0,1} exchange PE 1's count differed from PE 2's and the {1,2} exchange hung or read a stale key.
+ * Each member then puts its id into every other member's copy of the region and checks what it received. */
+static int t_mp_sub_alloc_overlap(void) {
+    (void)setup();
+    unsigned me = rofi_get_id(), n = rofi_get_size();
+    if (n < 3) {
+        result("PE %u SKIPPED needs 3 PEs (%u)", me, n);
+        rofi_finit();
+        return 0;
+    }
+    int bad = 0;
+    uint64_t t01[2] = {0, 1}, t12[2] = {1, 2};
+    for (int round = 0; round < 4; round++) {
+        struct { uint64_t *pes; uint64_t num; } teams[3] = {{t01, 2}, {t12, 2}, {NULL, n}};
+        for (int t = 0; t < 3; t++) {
+            uint64_t world[64];
+            uint64_t *pes = teams[t].pes;
+            uint64_t num = teams[t].num;
+            if (pes == NULL) {
+                for (unsigned i = 0; i < n && i < 64; i++) world[i] = i;
+                pes = world;
+            }
+            int member = 0;
+            for (uint64_t i = 0; i < num; i++) member |= pes[i] == me;
+            if (!member) continue;
+            uint64_t *r = NULL;
+            int a = t == 2 ? rofi_alloc(REGION, 0, (void **)&r) : rofi_sub_alloc(REGION, 0, (void **)&r, pes, num);
+            if (a != 0 || r == NULL) {
+                result("PE %u FAILED alloc team=%d round=%d ret=%d", me, t, round, a);
+                _exit(1);
+            }
+            memset(r, 0, REGION);
+            /* each member writes (round, team, own id) into slot [own id] of every other member's region */
+            uint64_t v = ((uint64_t)round << 32) | ((uint64_t)t << 16) | me;
+            void *tmp = NULL;
+            /* order the memsets before any put: one more allocation over the same team is a team-wide barrier */
+            if (t == 2) rofi_barrier();
+            else if (rofi_sub_alloc(64, 0, &tmp, pes, num) == 0) rofi_sub_release(tmp, pes, num);
+            for (uint64_t i = 0; i < num; i++) {
+                if (pes[i] == me) continue;
+                bad += rofi_put(&r[me], &v, sizeof(v), (unsigned)pes[i], ROFI_SYNC) != 0;
+            }
+            if (t == 2) rofi_barrier();
+            else if (rofi_sub_alloc(64, 0, &tmp, pes, num) == 0) rofi_sub_release(tmp, pes, num);
+            for (uint64_t i = 0; i < num; i++) {
+                uint64_t p = pes[i];
+                if (p == me) continue;
+                uint64_t want = ((uint64_t)round << 32) | ((uint64_t)t << 16) | p;
+                if (r[p] != want) {
+                    fprintf(stderr, "PE %u team %d round %d: slot %" PRIu64 " = 0x%" PRIx64 ", want 0x%" PRIx64 "\n", me, t, round, p,
+                            r[p], want);
+                    bad++;
+                }
+            }
+            if (t == 2) {
+                rofi_barrier();
+                bad += rofi_release(r) != 0;
+            }
+            else {
+                if (rofi_sub_alloc(64, 0, &tmp, pes, num) == 0) rofi_sub_release(tmp, pes, num);
+                bad += rofi_sub_release(r, pes, num) != 0;
+            }
+        }
+    }
+    rofi_barrier();
+    result("PE %u %s rounds=4 teams={0,1},{1,2},world errors=%d", me, bad ? "FAILED" : "COMPLETED", bad);
+    rofi_finit();
+    return bad ? 1 : 0;
+}
+
 static const struct {
     const char *name;
     int (*fn)(void);
@@ -375,6 +532,11 @@ static const struct {
     {"mt_stress", t_mt_stress},
     {"mp_barrier_cqerr", t_mp_barrier_cqerr},
     {"mp_killed_peer", t_mp_killed_peer},
+    {"mp_killed_peer_barrier", t_mp_killed_peer_barrier},
+    {"mp_sub_alloc_overlap", t_mp_sub_alloc_overlap},
+    {"lost_wait", t_lost_wait},
+    {"lost_get_sync", t_lost_get_sync},
+    {"slow_peer", t_slow_peer},
     {"mp_out_of_window", t_mp_out_of_window},
     {"mp_sub_alloc_bad", t_mp_sub_alloc_bad},
 };
