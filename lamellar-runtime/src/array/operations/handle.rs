@@ -3,6 +3,7 @@ use crate::{
     array::{AmDist, LamellarByteArray},
     lamellae::{
         AtomicCompareExchangeOpHandle, AtomicFetchOpHandle, AtomicOpHandle, RdmaGetHandle, Remote,
+        comm::already_completed,
     },
     memregion::one_sided::OneSidedMemoryRegion,
     scheduler::LamellarTask,
@@ -205,7 +206,13 @@ impl ArrayBatchOpHandle {
             }
             // BatchOpState::Rdma(op_handle) => op_handle.spawn(),
             // BatchOpState::Network(op_handle) => op_handle.spawn(),
-            _ => panic!("ArrayBatchOpHandle should already have been spawned"),
+            // OP-REPOST1: launched by an earlier poll: the task drives the requests already in flight (and returns at
+            // once if they have all completed)
+            BatchOpState::Launched(reqs) => {
+                self.state = BatchOpState::Launched(reqs);
+                self.array.team().spawn(self)
+            }
+            BatchOpState::Completed => self.array.team().spawn(async {}),
         }
     }
 
@@ -321,6 +328,8 @@ pub(crate) enum FetchOpState<R: Remote> {
     AmLaunched(#[pin] LamellarTask<Vec<R>>),
     // ByteLaunched(#[pin] LamellarTask<Vec<u8>>),
     OneSidedMemoryRegionLaunched(#[pin] LamellarTask<OneSidedMemoryRegion<u8>>),
+    /// OP-REPOST1: `poll` returned the output; a later `block`, `spawn` or `poll` panics (`already_completed`)
+    Done,
 }
 
 impl<R: Dist> ArrayFetchOpHandle<R> {
@@ -365,6 +374,7 @@ impl<R: Dist> ArrayFetchOpHandle<R> {
             FetchOpState::AmLaunched(_) | FetchOpState::OneSidedMemoryRegionLaunched(_) => {
                 self.array.team().spawn(self)
             }
+            FetchOpState::Done => already_completed("ArrayFetchOpHandle"),
         }
     }
 
@@ -424,6 +434,7 @@ impl<R: Dist> ArrayFetchOpHandle<R> {
 
                 unsafe { typed.get(0).block() }
             }
+            FetchOpState::Done => already_completed("ArrayFetchOpHandle"),
         }
     }
 }
@@ -432,7 +443,7 @@ impl<R: Dist> Future for ArrayFetchOpHandle<R> {
     type Output = R;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
-        match this.state.as_mut().project() {
+        let res = match this.state.as_mut().project() {
             // FetchOpStateProj::Req(req) => {
             //     let mut result = ready!(req.poll(cx));
             //     return Poll::Ready(result.pop().unwrap());
@@ -475,7 +486,13 @@ impl<R: Dist> Future for ArrayFetchOpHandle<R> {
                 cx.waker().wake_by_ref();
                 Poll::Pending
             }
+            FetchOpStateProj::Done => already_completed("ArrayFetchOpHandle"),
+        };
+        // OP-REPOST1: hand the output out once; before, a `block` after this re-ran the operation
+        if res.is_ready() {
+            this.state.set(FetchOpState::Done);
         }
+        res
     }
 }
 
@@ -505,6 +522,8 @@ pub(crate) enum FetchBatchOpState<R: AmDist + Dist> {
             Option<OneSidedMemoryRegion<u8>>,
         )>,
     ),
+    /// OP-REPOST1: `poll` returned the output; a later `block`, `spawn` or `poll` panics (`already_completed`)
+    Done,
 }
 
 #[pinned_drop]
@@ -584,7 +603,11 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
                 self.state = FetchBatchOpState::OneSidedMemoryRegionLaunched(launched);
                 self.array.team().spawn(self)
             }
-            _ => panic!("ArrayFetchBatchOpHandle should already have been spawned"),
+            // OP-REPOST1: launched by an earlier poll: the task drives the requests already in flight
+            FetchBatchOpState::Launched(_) | FetchBatchOpState::OneSidedMemoryRegionLaunched(_) => {
+                self.array.team().spawn(self)
+            }
+            FetchBatchOpState::Done => already_completed("ArrayFetchBatchOpHandle"),
         }
     }
 
@@ -640,6 +663,7 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
             FetchBatchOpState::Launched(_) | FetchBatchOpState::OneSidedMemoryRegionLaunched(_) => {
                 self.array.team().block_on(self)
             }
+            FetchBatchOpState::Done => already_completed("ArrayFetchBatchOpHandle"),
         }
     }
 }
@@ -647,6 +671,7 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
 impl<R: Dist> From<ArrayFetchBatchOpHandle<R>> for ArrayFetchOpHandle<R> {
     fn from(mut req: ArrayFetchBatchOpHandle<R>) -> Self {
         let handle = match &mut req.state {
+            FetchBatchOpState::Done => already_completed("ArrayFetchBatchOpHandle"),
             // FetchBatchOpState::Reqs(reqs) => Self {
             //     array: req.array.clone(),
             //     state: FetchOpState::Req(reqs.pop_front().unwrap().0),
@@ -736,6 +761,7 @@ impl<R: AmDist + Dist> Future for ArrayFetchBatchOpHandle<R> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
         match &mut this.state {
+            FetchBatchOpState::Done => already_completed("ArrayFetchBatchOpHandle"),
             // FetchBatchOpState::Reqs(reqs) => {
             //     let launched = reqs
             //         .drain(..)
@@ -856,6 +882,8 @@ impl<R: AmDist + Dist> Future for ArrayFetchBatchOpHandle<R> {
             this.results.len(),
             "a batched array operation completed without producing a result for every index"
         );
+        // OP-REPOST1: hand the results out once (a later call would find `results` taken)
+        *this.state = FetchBatchOpState::Done;
         // SAFETY: the assertion above shows that every one of the `results.len()` entries was written exactly once.
         Poll::Ready(unsafe { assume_init_vec(std::mem::take(this.results)) })
     }
@@ -888,6 +916,8 @@ pub(crate) enum ResultOpState<R: Remote + PartialEq> {
     Launched(#[pin] LamellarTask<Vec<Result<R, R>>>),
     // ByteLaunched(LamellarTask<Vec<u8>>),
     OneSidedMemoryRegionLaunched(#[pin] LamellarTask<OneSidedMemoryRegion<u8>>),
+    /// OP-REPOST1: `poll` returned the output; a later `block`, `spawn` or `poll` panics (`already_completed`)
+    Done,
 }
 
 impl<R: Dist + PartialEq> ArrayResultOpHandle<R> {
@@ -931,6 +961,7 @@ impl<R: Dist + PartialEq> ArrayResultOpHandle<R> {
             ResultOpState::Launched(_) | ResultOpState::OneSidedMemoryRegionLaunched(_) => {
                 self.array.team().spawn(self)
             }
+            ResultOpState::Done => already_completed("ArrayResultOpHandle"),
         }
     }
 
@@ -979,6 +1010,7 @@ impl<R: Dist + PartialEq> ArrayResultOpHandle<R> {
             ResultOpState::OneSidedMemoryRegionLaunched(ref _req) => {
                 self.array.team().block_on(self)
             }
+            ResultOpState::Done => already_completed("ArrayResultOpHandle"),
         }
     }
 }
@@ -987,7 +1019,7 @@ impl<R: Dist + PartialEq> Future for ArrayResultOpHandle<R> {
     type Output = Result<R, R>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
-        match this.state.as_mut().project() {
+        let res = match this.state.as_mut().project() {
             // ResultOpStateProj::Req(req) => {
             //     if req.ready_or_set_waker(cx.waker()) {
             //         return Poll::Ready(req.val().pop().expect("should have a single request"));
@@ -1038,7 +1070,13 @@ impl<R: Dist + PartialEq> Future for ArrayResultOpHandle<R> {
                 cx.waker().wake_by_ref();
                 Poll::Pending
             }
+            ResultOpStateProj::Done => already_completed("ArrayResultOpHandle"),
+        };
+        // OP-REPOST1: hand the output out once; before, a `block` after this re-ran the operation
+        if res.is_ready() {
+            this.state.set(ResultOpState::Done);
         }
+        res
     }
 }
 
@@ -1067,6 +1105,8 @@ pub(crate) enum BatchResultOpState<R> {
             Option<OneSidedMemoryRegion<u8>>,
         )>,
     ),
+    /// OP-REPOST1: `poll` returned the output; a later `block`, `spawn` or `poll` panics (`already_completed`)
+    Done,
 }
 
 #[pinned_drop]
@@ -1146,7 +1186,10 @@ impl<R: AmDist + Dist> ArrayResultBatchOpHandle<R> {
                 self.state = BatchResultOpState::OneSidedMemoryRegionLaunched(launched);
                 self.array.team().spawn(self)
             }
-            _ => panic!("ArrayFetchBatchOpHandle should already have been spawned"),
+            // OP-REPOST1: launched by an earlier poll: the task drives the requests already in flight
+            BatchResultOpState::Launched(_)
+            | BatchResultOpState::OneSidedMemoryRegionLaunched(_) => self.array.team().spawn(self),
+            BatchResultOpState::Done => already_completed("ArrayResultBatchOpHandle"),
         }
     }
 
@@ -1203,6 +1246,7 @@ impl<R: AmDist + Dist> ArrayResultBatchOpHandle<R> {
             | BatchResultOpState::OneSidedMemoryRegionLaunched(_) => {
                 self.array.team().block_on(self)
             }
+            BatchResultOpState::Done => already_completed("ArrayResultBatchOpHandle"),
         }
     }
 }
@@ -1210,6 +1254,7 @@ impl<R: AmDist + Dist> ArrayResultBatchOpHandle<R> {
 impl<R: Dist + PartialEq> From<ArrayResultBatchOpHandle<R>> for ArrayResultOpHandle<R> {
     fn from(mut req: ArrayResultBatchOpHandle<R>) -> Self {
         let handle = match &mut req.state {
+            BatchResultOpState::Done => already_completed("ArrayResultBatchOpHandle"),
             // BatchResultOpState::Reqs(reqs) => Self {
             //     array: req.array.clone(),
             //     state: ResultOpState::Req(reqs.pop_front().unwrap().0),
@@ -1299,6 +1344,7 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let mut this = self.project();
         match &mut this.state {
+            BatchResultOpState::Done => already_completed("ArrayResultBatchOpHandle"),
             // BatchResultOpState::Reqs(reqs) => {
             //     let launched = reqs
             //         .drain(..)
@@ -1420,6 +1466,8 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
             this.results.len(),
             "a batched array operation completed without producing a result for every index"
         );
+        // OP-REPOST1: hand the results out once (a later call would find `results` taken)
+        *this.state = BatchResultOpState::Done;
         // SAFETY: the assertion above shows that every one of the `results.len()` entries was written exactly once.
         Poll::Ready(unsafe { assume_init_vec(std::mem::take(this.results)) })
     }
