@@ -622,6 +622,10 @@ name = "network_atomic_move_test"
 path = "tests/array/atomic_ops/network_atomic_move_test.rs"
 
 [[example]]
+name = "op_repost_test"
+path = "tests/array/atomic_ops/op_repost_test.rs"
+
+[[example]]
 name = "single_thread_serve_check"
 path = "examples/misc/single_thread_serve_check.rs"
 
