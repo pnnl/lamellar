@@ -1350,7 +1350,7 @@ impl Ofi {
     /// It is appended to the slot at compile time under `enable-on-node-shmem`, so every PE uses the same slot size.
     fn build_local_mr_info_bytes(
         &self,
-        mem: &[u8],
+        mem: *const [u8],
         mr: *mut libfabric_sys::fid_mr,
         token: u64,
     ) -> Vec<u8> {
@@ -1358,12 +1358,12 @@ impl Ofi {
             & (libfabric_sys::FI_MR_VIRT_ADDR | libfabric_sys::compat::FI_MR_BASIC) as i32
             != 0
         {
-            mem.as_ptr() as u64
+            mem.cast::<u8>() as u64
         } else {
             0u64
         };
 
-        let addr_size = std::mem::size_of_val(mem);
+        let addr_size = mem.len();
 
         let mut key_bytes = unsafe {
             let mut base_addr = addr;
@@ -1491,7 +1491,7 @@ impl Ofi {
     fn collective_exchange_mr_info(
         &self,
         pes: &[usize],
-        mem: &[u8],
+        mem: *const [u8],
         mr: *mut libfabric_sys::fid_mr,
         token: u64,
     ) -> (HashMap<usize, RemoteMemAddressInfo>, HashMap<usize, u64>) {
@@ -1550,7 +1550,7 @@ impl Ofi {
     fn manual_exchange_mr_info(
         &self,
         pes: &[usize],
-        mem: &[u8],
+        mem: *const [u8],
         mr: *mut libfabric_sys::fid_mr,
         mr_key_id: u64,
         token: u64,
@@ -1585,7 +1585,7 @@ impl Ofi {
     fn exchange_mr_info(
         &self,
         pes: &[usize],
-        mem: &[u8],
+        mem: *const [u8],
         mr: *mut libfabric_sys::fid_mr,
         mr_key_id: u64,
         token: u64,
@@ -1806,7 +1806,9 @@ impl Ofi {
         len: usize,
     ) -> AllocResult<LibfabricBasicAlloc> {
         // SAFETY: the caller owns `ptr..ptr+len` and keeps it alive until the allocation is dropped.
-        let mem_slice = unsafe { std::slice::from_raw_parts_mut(ptr, len) };
+        // Only the address and length are used (MR-info exchange): a raw slice pointer, so no `&mut` claims memory
+        // that the caller owns and peers may write as soon as they have the key.
+        let mem_slice = std::ptr::slice_from_raw_parts(ptr.cast_const(), len);
         let mr_key = self.alloc_manager.next_key() as u64;
         // SAFETY: `ptr..ptr+len` is valid memory owned by the caller; registration only records it.
         let mr = unsafe {
@@ -1895,76 +1897,78 @@ impl Ofi {
         };
 
         #[cfg(feature = "enable-on-node-shmem")]
-        let (mem, mem_base_ptr, mut same_node_bases, mut same_node_segments, token) = if self
-            .disable_on_node_shmem
-        {
-            let mmap = memmap2::MmapOptions::new()
-                .len(aligned_size)
-                .map_anon()
-                .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
-            // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr().cast_mut();
-            (
-                LibfabricBasicMem::Mmap(Arc::new(mmap)),
-                mem_base_ptr,
-                vec![None; self.num_pes],
-                vec![None; self.num_pes],
-                0u64,
-            )
-        } else if use_xpmem() {
-            // owner: anonymous 2 MiB aligned memory exported with xpmem_make BEFORE the MR exchange (the segid rides in
-            // it); same-node peers attach after the exchange
-            let (segment, token) = create_xpmem_segment(aligned_size);
-            let local_segment = Arc::new(segment);
-            let mem_base_ptr = local_segment.base_ptr();
-            let mut same_node_bases = vec![None; self.num_pes];
-            let mut same_node_segments = vec![None; self.num_pes];
-            same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
-            same_node_segments[self.my_pe] = Some(local_segment.clone());
-            (
-                LibfabricBasicMem::Shmem(local_segment),
-                mem_base_ptr,
-                same_node_bases,
-                same_node_segments,
-                token,
-            )
-        } else {
-            let alloc_id = LIBFABRIC_SYS_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
-            let shmem_id = format!("libfabric_basic_alloc_{}_pe_{}", alloc_id, self.my_pe);
-            let local_segment = Arc::new(attach_shmem_segment(
-                self.job_id,
-                aligned_size,
-                align,
-                &shmem_id,
-                alloc_id,
-                true,
-            ));
-            let mem_base_ptr = local_segment.base_ptr();
-            let mem_slice = unsafe { std::slice::from_raw_parts_mut(mem_base_ptr, aligned_size) };
-            mem_slice.fill(0);
-            let (mut same_node_bases, same_node_segments) = build_same_node_segments(
-                &(0..self.num_pes).collect::<Vec<_>>(),
-                &self.same_node_pes,
-                self.job_id,
-                aligned_size,
-                align,
-                alloc_id,
-                self.my_pe,
-            );
-            let mut same_node_segments = same_node_segments;
-            same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
-            same_node_segments[self.my_pe] = Some(local_segment.clone());
-            (
-                LibfabricBasicMem::Shmem(local_segment),
-                mem_base_ptr,
-                same_node_bases,
-                same_node_segments,
-                0u64,
-            )
-        };
+        let (mem, mem_base_ptr, mut same_node_bases, mut same_node_segments, token) =
+            if self.disable_on_node_shmem {
+                let mmap = memmap2::MmapOptions::new()
+                    .len(aligned_size)
+                    .map_anon()
+                    .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
+                // anonymous mmap pages are already zero-filled by the kernel
+                let mem_base_ptr = mmap.as_ptr().cast_mut();
+                (
+                    LibfabricBasicMem::Mmap(Arc::new(mmap)),
+                    mem_base_ptr,
+                    vec![None; self.num_pes],
+                    vec![None; self.num_pes],
+                    0u64,
+                )
+            } else if use_xpmem() {
+                // owner: anonymous 2 MiB aligned memory exported with xpmem_make BEFORE the MR exchange (the segid rides in
+                // it); same-node peers attach after the exchange
+                let (segment, token) = create_xpmem_segment(aligned_size);
+                let local_segment = Arc::new(segment);
+                let mem_base_ptr = local_segment.base_ptr();
+                let mut same_node_bases = vec![None; self.num_pes];
+                let mut same_node_segments = vec![None; self.num_pes];
+                same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
+                same_node_segments[self.my_pe] = Some(local_segment.clone());
+                (
+                    LibfabricBasicMem::Shmem(local_segment),
+                    mem_base_ptr,
+                    same_node_bases,
+                    same_node_segments,
+                    token,
+                )
+            } else {
+                let alloc_id = LIBFABRIC_SYS_SHMEM_ALLOC_ID.fetch_add(1, Ordering::SeqCst);
+                let shmem_id = format!("libfabric_basic_alloc_{}_pe_{}", alloc_id, self.my_pe);
+                let local_segment = Arc::new(attach_shmem_segment(
+                    self.job_id,
+                    aligned_size,
+                    align,
+                    &shmem_id,
+                    alloc_id,
+                    true,
+                ));
+                let mem_base_ptr = local_segment.base_ptr();
+                // SAFETY: `mem_base_ptr` is the base of the `aligned_size`-byte segment this PE just created; no peer has
+                // its key or has attached it yet, so nothing else accesses it.
+                unsafe { std::ptr::write_bytes(mem_base_ptr, 0, aligned_size) };
+                let (mut same_node_bases, same_node_segments) = build_same_node_segments(
+                    &(0..self.num_pes).collect::<Vec<_>>(),
+                    &self.same_node_pes,
+                    self.job_id,
+                    aligned_size,
+                    align,
+                    alloc_id,
+                    self.my_pe,
+                );
+                let mut same_node_segments = same_node_segments;
+                same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
+                same_node_segments[self.my_pe] = Some(local_segment.clone());
+                (
+                    LibfabricBasicMem::Shmem(local_segment),
+                    mem_base_ptr,
+                    same_node_bases,
+                    same_node_segments,
+                    0u64,
+                )
+            };
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let token = 0u64;
-        let mem_slice = unsafe { std::slice::from_raw_parts_mut(mem_base_ptr, aligned_size) };
+        // Only the address and length are used (MR-info exchange): a raw slice pointer, so no `&mut` claims memory
+        // that peers may write as soon as they have the key.
+        let mem_slice = std::ptr::slice_from_raw_parts(mem_base_ptr.cast_const(), aligned_size);
 
         let mr_key = self.alloc_manager.next_key() as u64;
         let mr = unsafe {
@@ -2089,7 +2093,9 @@ impl Ofi {
                 vec![None; self.num_pes],
             )
         };
-        let mem_slice = unsafe { std::slice::from_raw_parts_mut(mem_base_ptr, aligned_size) };
+        // Only the address and length are used (MR-info exchange): a raw slice pointer, so no `&mut` claims memory
+        // that peers may write as soon as they have the key.
+        let mem_slice = std::ptr::slice_from_raw_parts(mem_base_ptr.cast_const(), aligned_size);
 
         let mr_key = self.alloc_manager.next_key() as u64;
         let mr = unsafe {
@@ -3726,10 +3732,11 @@ impl LibfabricBasicAlloc {
         src_and_result: &mut [T],
         blocking: bool,
     ) {
-        let dst = unsafe {
-            std::slice::from_raw_parts_mut(src_and_result.as_mut_ptr(), src_and_result.len())
-        };
-        self.allreduce_inner(op, src_and_result, dst, blocking)
+        // One pointer for source and destination: a second `&mut` (or a `&`) to the same buffer alongside
+        // `src_and_result` would alias it.
+        let len = src_and_result.len();
+        let ptr = src_and_result.as_mut_ptr();
+        self.allreduce_raw(op, ptr.cast_const(), len, ptr, blocking)
     }
 
     pub(crate) fn allreduce_inner<T: 'static>(
@@ -3737,6 +3744,20 @@ impl LibfabricBasicAlloc {
         op: &AllReduceOp,
         src: &[T],
         result: &mut [T],
+        blocking: bool,
+    ) {
+        debug_assert!(result.len() >= src.len());
+        self.allreduce_raw(op, src.as_ptr(), src.len(), result.as_mut_ptr(), blocking)
+    }
+
+    /// `src` must be valid for `len` reads and `result` for `len` writes of `T` until the collective completes (they may
+    /// be the same buffer, for the in-place form); both are only handed to the provider, never accessed here.
+    fn allreduce_raw<T: 'static>(
+        &self,
+        op: &AllReduceOp,
+        src: *const T,
+        len: usize,
+        result: *mut T,
         blocking: bool,
     ) {
         // let res = unsafe {&mut *(result as *mut [T] as *mut [OFI])};
@@ -3749,10 +3770,10 @@ impl LibfabricBasicAlloc {
         cg.post_collective(blocking, || unsafe {
             libfabric_sys::inlined_fi_allreduce(
                 cg.ep,
-                src.as_ptr().cast(),
-                src.len(),
+                src.cast(),
+                len,
                 std::ptr::null_mut(),
-                result.as_mut_ptr().cast(),
+                result.cast(),
                 std::ptr::null_mut(),
                 mcast_group.coll_addr,
                 rust_type_to_fi_type::<T>().expect("Unsupported type for allreduce operation"),
@@ -3845,13 +3866,12 @@ impl LibfabricBasicAlloc {
         };
 
         // let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
-        let res = match result {
-            Some(res) => res,
-            None => {
-                let res_buf =
-                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len()) }; // if result is None, we are doing an in-place reduce or we reduce on a non-root PE, so we can reuse the source buffer as the destination buffer since it is either the destination or will be ignored by non-root PEs
-                res_buf
-            }
+        // A non-root PE has no result buffer; the provider ignores the destination there, so pass `src`'s address. A raw
+        // pointer, not a `&mut` made from the shared `src` (that would be two live references to one buffer, one of them
+        // unique).
+        let res: *mut T = match result {
+            Some(res) => res.as_mut_ptr(),
+            None => src.as_ptr().cast_mut(),
         };
         cg.post_collective(blocking, || unsafe {
             libfabric_sys::inlined_fi_reduce(
@@ -3859,7 +3879,7 @@ impl LibfabricBasicAlloc {
                 src.as_ptr().cast(),
                 src.len(),
                 std::ptr::null_mut(),
-                res.as_mut_ptr().cast(),
+                res.cast(),
                 std::ptr::null_mut(),
                 mcast_group.coll_addr,
                 cg.mapped_addresses[root_pe],
@@ -3886,13 +3906,11 @@ impl LibfabricBasicAlloc {
             RootOrSliceMut::Root(result) => (Some(result), self.team_pe()),
             RootOrSliceMut::NotRoot(root_pe) => (None, root_pe),
         };
-        let res = match result {
-            Some(res) => res,
-            None => {
-                let res_buf =
-                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len()) }; // if result is None, we are a non-root PE, so we can reuse the source buffer as the destination buffer since it will be ignored.
-                res_buf
-            }
+        // A non-root PE has no result buffer; the provider ignores the destination there, so pass `src`'s address (a raw
+        // pointer, not a `&mut` made from the shared `src`).
+        let res: *mut T = match result {
+            Some(res) => res.as_mut_ptr(),
+            None => src.as_ptr().cast_mut(),
         };
         cg.post_collective(blocking, || unsafe {
             libfabric_sys::inlined_fi_gather(
@@ -3900,7 +3918,7 @@ impl LibfabricBasicAlloc {
                 src.as_ptr().cast(),
                 src.len(),
                 std::ptr::null_mut(),
-                res.as_mut_ptr().cast(),
+                res.cast(),
                 std::ptr::null_mut(),
                 mcast_group.coll_addr,
                 cg.mapped_addresses[root_pe],
