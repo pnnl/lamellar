@@ -516,5 +516,8 @@ fn main() {
     println!("cargo::rerun-if-env-changed=DEP_OFI_ROOT");
     println!("cargo::rerun-if-env-changed=DEP_OFI_VERSION");
     println!("cargo::rerun-if-env-changed=DEP_PMIX_ROOT");
+    // a different prebuilt ROFI (or switching between it and the bundled one) must relink: without this, cargo kept the
+    // ROFI of the first build after ROFI_DIR was set, changed or unset
+    println!("cargo::rerun-if-env-changed=ROFI_DIR");
     build_bindings();
 }

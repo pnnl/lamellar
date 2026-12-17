@@ -370,7 +370,12 @@ int rofi_recv(void *buf, size_t size, unsigned long flags) {
 void rofi_barrier(void) {
     ROFI_REQUIRE_ACTIVE(); // ROFI-R10
     DEBUG_MSG("Process %u/%u entering barrier...", rofi.desc.nid, rofi.desc.nodes);
-    rofi_barrier_internal();
+    /* ROFI-R17: a failed barrier was silent. rofi_barrier keeps its void signature (the Rust bindings are generated from
+     * rofi.h, and a published rofisys build must keep working with lamellar), so the failure is printed here. */
+    int ret = rofi_barrier_internal();
+    if (ret != 0) {
+        ERR_MSG("barrier failed: %d; this PE may have left it before its partners", ret);
+    }
     DEBUG_MSG("Process %u/%u leaving barrier...", rofi.desc.nid, rofi.desc.nodes);
 }
 
@@ -525,6 +530,12 @@ int rofi_sub_release(void *addr, uint64_t *pes, uint64_t num_pes) {
  * meant to be used in conjuction with `rofi_put()` and `rofi_get()` API families to guarantee that
  * all transfers are completed. Note that users can employ different application-specific methods to
  * understand that a particular transfer is completed.
+ *
+ * Which transfers are covered (ROFI-R19): those issued by the calling thread before the call, and those issued by other
+ * threads whose issue happens-before the call (the other thread synchronised with this one through a mutex or an
+ * atomic). A transfer another thread issues at about the same time, with no such synchronisation, may not be covered.
+ * When nothing is outstanding the call returns at once without touching the network, so it does not make progress:
+ * use `rofi_flush()` to make progress without waiting for anything.
  *
  * \b blocking: yes
  * \b thread-safe: yes

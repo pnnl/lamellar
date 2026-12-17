@@ -354,8 +354,9 @@ int rofi_flush_internal(void) {
     return ret > 0 ? -ret : ret;
 }
 
-void rofi_barrier_internal(void) {
-    rofi_transport_barrier(&rofi);
+/* ROFI-R17: returns the barrier's result, which was dropped, so that rofi_barrier can report a failed barrier. */
+int rofi_barrier_internal(void) {
+    return rofi_transport_barrier(&rofi);
 }
 
 static void *rofi_get_local_mr_desc(const void *addr);

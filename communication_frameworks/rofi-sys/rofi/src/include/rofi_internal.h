@@ -160,6 +160,12 @@ struct rofi_transport_t {
     uint64_t get_err_seen;
     uint64_t send_err_seen;
     uint64_t recv_err_seen;
+    /* ROFI-R19: per counter, the highest pending count that a finished wait saw complete (written under rofi->lock with
+     * release, read without it with acquire by rofi_transport_wait_on_cntr to skip a wait with nothing outstanding) */
+    _Atomic uint64_t put_done;
+    _Atomic uint64_t get_done;
+    _Atomic uint64_t send_done;
+    _Atomic uint64_t recv_done;
     rofi_desc_t desc;
     rofi_mr_desc *mr;
     uint64_t global_barrier_id;
@@ -195,7 +201,7 @@ int rofi_finit_internal(void);
 unsigned int rofi_get_size_internal(void);
 unsigned int rofi_get_id_internal(void);
 int rofi_flush_internal(void);
-void rofi_barrier_internal(void);
+int rofi_barrier_internal(void); // ROFI-R17: returns the barrier's result
 int rofi_put_internal(void *, void *, size_t, unsigned int, unsigned long);
 int rofi_get_internal(void *, void *, size_t, unsigned int, unsigned long);
 int rofi_send_internal(unsigned int, void *, size_t, unsigned long);

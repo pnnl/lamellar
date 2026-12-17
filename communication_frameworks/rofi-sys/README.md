@@ -36,6 +36,36 @@ The tarball's `uthash/` subdirectory (a single-header hash table, vendored upstr
 
 The nested `libfabric` submodule has been removed entirely — `build.rs` never reads from a local `libfabric/` path; it gets libfabric only through the `lamellar-libfabric-sys` Cargo dependency (`DEP_OFI_ROOT`).
 
+## Choosing which ROFI is used
+
+Each `rofisys` release bundles one ROFI. `rofisys` 0.5.2 bundles the ROFI that shipped with lamellar 0.9.1; fixes to
+ROFI ship as later `rofisys` releases, and ROFI's C API (`rofi.h`) stays the same across them, so lamellar builds
+against any of them. lamellar asks for `rofisys = "0.5.2"`, which Cargo reads as "0.5.2 or a later 0.5.x". Ways to
+choose, in your application:
+
+1. **Pin a release.** Add `rofisys` to your application's own `[dependencies]` with an exact version; Cargo then
+   uses that version for lamellar as well:
+
+   ```toml
+   rofisys = "=0.5.2"   # the ROFI of lamellar 0.9.1
+   ```
+
+   Or, without editing `Cargo.toml`, record the version in `Cargo.lock`: `cargo update -p rofisys --precise 0.5.2`.
+   `cargo tree -i rofisys` shows which one is in use.
+2. **A prebuilt ROFI.** Set `ROFI_DIR` to a ROFI install prefix (with `include/rofi.h` and `lib/librofi.a` or
+   `lib/librofi.so`); the bundled copy is then not built. The build prints which provider that library was compiled
+   for. With `rofisys` 0.5.2, changing or unsetting `ROFI_DIR` after a build is not noticed: run
+   `cargo clean -p rofisys` first (later releases rebuild by themselves).
+3. **This repository's ROFI** (development): patch `rofisys` to this directory, on the command line
+
+   ```bash
+   cargo build --config 'patch.crates-io.rofisys.path="<path-to>/communication_frameworks/rofi-sys"'
+   ```
+
+   or in a `[patch.crates-io]` section of your application's `Cargo.toml`. The patch only matches while the
+   version in this crate's `Cargo.toml` satisfies your requirement (an `=0.5.2` pin and a 0.5.3 tree do not match,
+   and Cargo warns that the patch is unused). Cargo records the patched path in `Cargo.lock`.
+
 ## PMIx Support
 
 Building with the `pmix` feature vendors PMIx through Lamellar's `pmix-sys` crate, which in turn builds the bundled `openpmix-src` tree and passes the resulting install root into ROFI's `configure --with-pmix` path.
