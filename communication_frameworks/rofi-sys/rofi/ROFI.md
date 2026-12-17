@@ -101,6 +101,9 @@ are those of the analysed tree, before the fixes.
 | R17 | real | all | transport.c `rofi_transport_dissemination_barrier`; core.c `rofi_barrier_internal` | the barrier fails when its progress call reads another operation's CQ error entry (a positive errno), so that PE leaves the barrier before its partners; `rofi_barrier_internal` drops the result, so nothing reports it | manual (review of an internal Rust study of ROFI, which had the same code) |
 | R18 | perf | verbs (all but CXI) | transport.c `rofi_transport_cntr_wait_locked` (every counter wait: `rofi_wait`, sync put/get, send/recv, the manual MR exchange) | each pass of the counter wait calls `fi_cntr_wait(..., 10 ms)` on the counter's fd wait object, with `rofi->lock` held. On verbs that sleeps in epoll and is woken by an interrupt (plus a signal-socket read/write per wait), which adds 25-60% to every blocking operation and saves no CPU, since Lamellar's worker threads spin anyway | measurement (a trade study on an internal Rust copy of this wait, 2 nodes, verbs) |
 | R19 | perf | all | transport.c `rofi_transport_wait_on_cntr` (`rofi_wait`, the sync put/get waits, the CXI barrier's send wait) | a wait with nothing outstanding on its counter still takes `rofi->lock` and reads the counters and the CQ; the get-counter half of `rofi_wait` after puts only, and a `rofi_wait` with nothing in flight (as Lamellar issues before a barrier), pay a lock round trip and a progress pass for nothing | measurement (the same trade study: idle-counter skip) and a soundness review of the skip |
+| B1 | likely | all | mr.c `mr_add`, `mr_add_external`, region release; core.c `rofi_query_*` (the atomic-valid queries) | under FI_THREAD_DOMAIN libfabric takes no locks and the caller must serialise every call on the domain's objects. `fi_mr_reg` (with CXI's `fi_mr_bind`/`fi_mr_enable`) and the region's `fi_close` ran under `mr_lock` only, and `fi_query_atomic` under no lock, so they could run at the same time as posts and progress under `rofi->lock` on another thread (provider state corrupted; nothing seen yet) | Goblint (the FI_THREAD_DOMAIN model); the concurrency review |
+| B2 | real | all | transport.c every blocking wait | a get or fetch-atomic in flight to a dead peer neither completes nor fails on verbs, so a survivor waits for good (R3 covers only failures that libfabric reports) | kill tests (the concurrency review: 3 of 4 runs hung; every `mp_killed_peer` run) |
+| B3 | real | all | transport.c `rofi_transport_exchange_mr_info`, `sub_exchange_mr_info` | with one PE the exchange is skipped, so `iov[0]` stays zero: put/get/atomics to self fail ("No Key found", "No address found") | rofi_c `network_atomics` on 1 PE |
 | L1 | likely | all | mr.c `mr_get` and its callers | descriptor returned after the lock is dropped; a concurrent `rofi_release` frees it (use after free) | manual |
 | L2 | likely | all | core.c put/get/atomics, address translation; mr.c `mr_get_from_remote` | no end-of-region check; PE id not checked before indexing `el->iov`; no-op `el == NULL;` | cppcheck `constStatement`; rest manual |
 | L3 | likely | FI_COLLECTIVE path | transport.c `sub_exchange_mr_info`, `get_user_coll_group` | `pes == NULL` dereferenced; `pes[i]` not range-checked; "this PE is in the set" check was dead code | clang 13 `core.NullDereference`, cppcheck `nullPointerRedundantCheck`, clang `DeadStores` |
@@ -159,7 +162,8 @@ commit would not build, or would build only by reverting parts of other fixes:
 - L1, L2, R5 and R6 all change the region lookup that put, get and the atomics share.
 
 The Linux-only clean-up (H19), the hygiene work (in three commits: library, vendored PMI, tests), and a small follow-up
-from re-running the analysis are separate commits.
+from re-running the analysis are separate commits. So are the later fixes B1, B3, H24 and B2 (one commit each, on
+dev/rofi-open-0.9).
 
 **Validation, for every change:**
 - every configuration compiles, debug and non-debug;
@@ -178,7 +182,7 @@ still to run".
 |----|-------------------------|---------------------|---------------|
 | R1 | transport.c: `rofi_transport_get_small`, `_get_large` unlock before the error returns. | Slurm (error injection). | None known. |
 | R2 | transport.c: new `rofi_transport_dissemination_barrier` unlocks on every error return. It also returns the result of its initial progress call, which used to be discarded. | Slurm. | None known. |
-| R3 | transport.c: new `rofi_transport_cntr_wait_locked`. It takes the target from the pending count at entry and loops until successes plus errors reach it, waiting at most 10 ms per `fi_cntr_wait` and progressing between waits (since R18, CXI only; other providers poll). It returns `-FI_EIO` when the counter's error count has grown since the last wait on it reported errors (new per-counter `*_err_seen` fields). Send and recv count an op as pending only after a successful post, and return the wait result. `rofi_transport_locked_ctx_check_err` is removed. | Fault injection, one PE (`put_drop_wait`, `get_drop_sync`, `send_drop`: hang before, an error after); Slurm (out-of-window put, killed peer). | **The lock is still held for the whole wait**, as before. Decided: lock stays held across waits in 0.9.x; revisit in 0.10 (ROFI-LOCK1). The cost: while one thread waits, every other thread's ROFI call on that PE blocks behind it. R3 covers failures that libfabric reports, through the error counter or the CQ: such waits no longer hang. It does not cover operations that never complete: a get or fetch-atomic in flight to a dead peer still waits for good (ROFI-B2, open; see "Known open issues"). |
+| R3 | transport.c: new `rofi_transport_cntr_wait_locked`. It takes the target from the pending count at entry and loops until successes plus errors reach it, waiting at most 10 ms per `fi_cntr_wait` and progressing between waits (since R18, CXI only; other providers poll). It returns `-FI_EIO` when the counter's error count has grown since the last wait on it reported errors (new per-counter `*_err_seen` fields). Send and recv count an op as pending only after a successful post, and return the wait result. `rofi_transport_locked_ctx_check_err` is removed. | Fault injection, one PE (`put_drop_wait`, `get_drop_sync`, `send_drop`: hang before, an error after); Slurm (out-of-window put, killed peer). | **The lock is still held for the whole wait**, as before. Decided: lock stays held across waits in 0.9.x; revisit in 0.10 (ROFI-LOCK1). The cost: while one thread waits, every other thread's ROFI call on that PE blocks behind it. R3 covers failures that libfabric reports, through the error counter or the CQ: such waits no longer hang. It does not cover operations that never complete: a get or fetch-atomic in flight to a dead peer still waits for good unless the B2 wait deadline (`ROFI_WAIT_TIMEOUT_MS`) is set. |
 | R4 | transport.c: new `rofi_transport_print_cq_err` (`fi_strerror` for `err`, `fi_cq_strerror` for `prov_errno`). `ctx_check_err` prints every entry and returns it as an error. `check_rma_err` no longer reads error entries; progress reads, prints and returns them all. | Tool re-run; Slurm. | Error entries are diagnostics. With selective completion, the counters (R3) decide success or failure. |
 | R5 | transport.h: new `rofi_transport_rma_addr()` (CXI: `addr - local_start`; otherwise `offset + remote_start`). core.c: `rofi_prepare_atomic_iov` uses it; the "no address" check is now on the remote start, since offset 0 is valid on CXI. | Compile only. | **Needs CXI validation by collaborators** (AtomicArray on rofi_c). |
 | R6 | core.c: put and get, and transport.c: the barrier put, use `rofi_transport_rma_addr()`. | Compile only. | **Needs CXI validation by collaborators** (`register_external` regions whose address differs between PEs). |
@@ -199,6 +203,9 @@ still to run".
 | L4 | transport.c: heap join context in both join paths. On the error return after the join was posted, it is deliberately leaked (with `av_set`/`mc`), because the join may still complete. | Compile. | A small leak on that error path only. |
 | L5 | transport.c: `wait_on_context_comp` clears `buf` every read, returns its own error, and completes other collectives' entries. | Slurm. | None known. |
 | L6 | transport.c: `rofi_transport_barrier` takes the new `barrier_lock`; the stride is `uint64_t` arithmetic. | Slurm. | None known. |
+| B1 | Every libfabric call on the domain's objects now runs under `rofi->lock`. mr.c: new `mr_register` (`fi_mr_reg`, CXI `fi_mr_bind`/`fi_mr_enable`, and the close on their error path) and `mr_deregister` (`fi_close`) take `rofi->lock` and are called with neither lock held. `mr_add` reserves the key and the address under `mr_lock`, unlocks, registers, then publishes the region (`HASH_ADD`) under `mr_lock` again; `mr_add_external` re-checks the duplicate after registering. `mr_rm` and `mr_free` unlink under `mr_lock` and deregister after unlocking, one region at a time. core.c: the atomic-valid queries go through `rofi_query_atomic_provider`, which takes `rofi.lock`, and their answers are cached per (mode, datatype, op) in relaxed atomics, reset by `rofi_init`, so a valid-check costs the lock once per combination. **Lock order:** `barrier_lock`, `sub_alloc_lock`, `coll_join_lock` before `rofi->lock`; `sub_alloc_lock` before `mr_lock` (the manual exchange's gets look up regions); `mr_lock` and `rofi->lock` are never held together, in either order. rofi_internal.h re-declares the four mr.c entry points with EXCLUDES(`rofi->lock`, `rofi->mr_lock`) (mr.h cannot: the struct is incomplete there). | clang `-Wthread-safety` clean in 8 configurations (clang 13.0.1, 16); Goblint: the FI_THREAD_DOMAIN race and the 5 model `fid.ops` races are gone (below); login-node fault set unchanged; Slurm (below). | A registration now waits for a counter wait holding `rofi->lock` (ROFI-LOCK1), as every post already did. |
+| B3 | transport.c: new `rofi_transport_set_self_iov` writes this PE's own `{start, key}` into `iov[me]` under `mr_lock`; `exchange_mr_info` and `sub_exchange_mr_info` call it when `nodes == 1` instead of leaving the entry zero. | Login node, 1 PE: `rofi_put`, `rofi_get`, `rofi_add_u32` and `rofi_index_gather` now pass (before: "No Key found" / "No address found", index_gather rc 1); the other tests unchanged (`rofi_barrier` fails in its own setup, alloc of size 0, before and after). Slurm: Lamellar `network_atomics` on 1 PE rc 0 (before 101, "No address found"). | None known. |
+| B2 | Opt-in wait deadline `ROFI_WAIT_TIMEOUT_MS`; see "Wait deadline (ROFI-B2)" for the design, the per-wait progress counts and what is safe after a timeout. transport.c: `rofi_deadline_t` and `rofi_transport_deadline_expired` (no clock read when unset) in every blocking wait; `rofi_transport_timed_out` sets the sticky `wait_failed` flag. api.c: `ROFI_REQUIRE_LIVE` on every communicating entry point; `rofi_barrier` aborts on a timeout; `rofi_finit` returns its result. core.c: blocking put/get return -110 for a timeout; finit skips its barriers when failed. lamellar-runtime rofi_c `fabric.rs`: `wait_all`/`thread_wait` panic on a failed wait (they ignored it), `progress_all` on -110. | Login node, fault shim (`lose`, `late=MS`): lost_wait and lost_get_sync return -110 after 2.0 s with the deadline 2000 ms, then every call -110 and finit -1; slow_peer (completions 4 s late, deadline 2 s) completes; unset, lost_wait hangs as before. Slurm kill tests (below): every survivor returns -110 at 5.0 s (2 and 4 PEs) or aborts in the barrier. | Off by default, so a dead peer still hangs a job that does not set it. A barrier partner later than the deadline (skew) is taken for failed. After a timeout the lost operations stay outstanding until finit. |
 
 ### Performance
 
@@ -235,7 +242,7 @@ still to run".
 | H22 | randperf.c: `put_op` takes its value by pointer like `get_op`. Before, the call through `op_ptr` put the bits of a pointer, read from a dead stack slot. Also fixed: signed/unsigned compares, `%p`/`%llu` formats, and an uninitialised pointer printed by `sub_alloc.c`. Unused variables in the tests are left alone. | randperf's put mode now writes the intended value. |
 
 | H23 | rofi.h includes `<sys/types.h>`. | None. |
-| H24 | **Not changed.** The fix is to take `mr_lock` for writing around the `iov[]` copy in the exchanges, or to fill `iov[]` before the region goes into `mr_tab`. The first adds a lock-order edge (`mr_lock` inside `rofi->lock`/`sub_alloc_lock`), the second reorders registration and the exchange, and the lock design is under review (ROFI-LOCK1). Reported for that review. | A `rofi_get_local_addr_from_remote_addr` running during an allocation on another thread reads a racing value (no wrong result known on x86-64). |
+| H24 | Changed: the exchanges write `iov[]` under `mr_lock` for writing. Manual path: the copy from `sub_alloc_buf` inside `sub_alloc_lock` (that order already existed: the exchange's gets take `mr_lock` for the lookup). Collective path: `rofi->lock` is released first, then the copy runs under `mr_lock`, so `mr_lock` is still never taken inside `rofi->lock`. Init exchange: it gathers into a scratch array and copies under `mr_lock`. The other option, filling `iov[]` before the region goes into `mr_tab`, was not taken: it splits `mr_add` into a register step and a publish step and moves the publish after the exchange in core.c's alloc, sub_alloc and R11 error paths, which is more change in more places for the same result, while the lock keeps every `iov[]` write and read under `mr_lock`, which Goblint can check. Goblint: no race names either copy any more. | None known. |
 | H25 | transport.c: `rofi_transport_exchange_mr_info` returns `-ENOMEM` when the allocation fails. | None. |
 | H26 | tests: `index_gather` frees `indices` and `gathered`, `sub_alloc` frees `first_half_pes` before exit. | None (test programs only). |
 
@@ -346,6 +353,15 @@ sources in all 8 configurations under `-Wthread-safety -Wthread-safety-beta` and
 ACQUIRED_BEFORE between members fails the same way. So the data is covered through the functions that touch it, and
 lock order is left to Goblint (below).
 
+**Lock order (since B1).** Outer to inner: `barrier_lock`, `sub_alloc_lock` and `coll_join_lock` are taken before
+`rofi->lock`; `sub_alloc_lock` is also taken before `mr_lock` (the manual MR exchange's gets look up regions, and since
+H24 its `iov[]` copy takes `mr_lock` for writing). `mr_lock` and `rofi->lock` are never held together, in either
+order: mr.c drops `mr_lock` before it registers or closes a region under `rofi->lock`, and the collective exchange
+drops `rofi->lock` before its `iov[]` copy. Every libfabric call on the domain's objects runs under `rofi->lock`
+(FI_THREAD_DOMAIN). The mr.c entry points (`mr_add`, `mr_add_external`, `mr_rm`, `mr_free`) are annotated
+EXCLUDES both, through re-declarations in `rofi_internal.h` (in `mr.h` the transport struct is incomplete, and an
+annotation naming its members does not compile).
+
 **R3 / ROFI-LOCK1.** `rofi_transport_cntr_wait_locked` is annotated as it is: REQUIRES `rofi->lock`. The analysis has no
 notion of blocking, so the decided design (the lock stays held across counter waits in 0.9.x; revisit in 0.10 under
 ROFI-LOCK1) needs no workaround and raises no diagnostic. The one code change the annotations needed: the init error
@@ -424,6 +440,13 @@ exported `mr_get`, so put/get go out to the NIC. Timeout 20 s per test.
 | eagain_storm (control) | `fi_inject_write` -EAGAIN 1000 times, `fi_read` -EAGAIN with probability 0.9 | retried, no failed calls | the same |
 | atomic_error (control) | `fi_atomic` returns -EIO | -5 | -5 |
 | mt_stress (control) | none; 4 threads x 200 put/get/atomic/barrier iterations | completed | completed |
+| lost_wait (B2), `ROFI_WAIT_TIMEOUT_MS=2000` | put `lose` (posted, never completes) | HANG | `rofi_wait` = -110 after 2.0 s; a later put, flush and wait -110; `rofi_finit` -1 |
+| lost_get_sync (B2), 2000 ms | sync get `lose` | HANG | get -110 after 2.0 s |
+| slow_peer (B2), 2000 ms | 8 puts `late=500` (they complete one by one, 500 ms apart: 4 s in all, longer than the deadline, but the count moves every 500 ms) | completed | completed, `rofi_wait` = 0 after 4.0 s |
+| lost_wait_nodeadline (B2) | put `lose`, variable unset | HANG | HANG (the default is unchanged) |
+| mt_stress_real (control) | none; mt_stress with a real self key | completed | completed |
+
+For the B2 rows and mt_stress_real, "Before" is bc809b28 (they were added with B2).
 
 ### Sanitizers, one PE
 
@@ -443,9 +466,9 @@ exported `mr_get`, so put/get go out to the NIC. Timeout 20 s per test.
 - `FI_MR_CACHE_MONITOR=uffd` is required. libfabric's default memhooks monitor patches `mmap` in place. With libasan
   preloaded, that is ASan's interceptor, and the PE dies with SIGILL in `ofi_write_patch`. `sanitizer-build.sh` writes
   the setting into its `san-env.sh`.
-- One PE runs only examples that need no remote key: `rdma_put` needs 2 PEs, and `network_atomics` on 1 PE fails with
-  "No address found" in `rofi_prepare_atomic_iov`. That failure is ROFI-B3 (RMA to self on 1 PE), not a sanitizer
-  finding.
+- One PE runs only examples that need no remote key: `rdma_put` needs 2 PEs, and `network_atomics` on 1 PE failed with
+  "No address found" in `rofi_prepare_atomic_iov`. That failure was ROFI-B3 (RMA to self on 1 PE), not a sanitizer
+  finding; since B3 it passes on 1 PE (Slurm job 186602).
 - TSan on the Lamellar side would need the Rust code instrumented too. That means nightly `-Zsanitizer=thread` with
   `-Zbuild-std`, as an internal-only experiment outside crate code. It was not done.
 
@@ -460,11 +483,13 @@ exported `mr_get`, so put/get go out to the NIC. Timeout 20 s per test.
 - PMIx, which is linked statically into Lamellar binaries, keeps its key index and cached values until exit
   (`leak:pmix_`).
 
-### Multi-PE jobs (prepared, not run)
+### Multi-PE jobs
+
+The jobs as first prepared; their results on dev/rofi-open-0.9 follow the table.
 
 | Job | PEs | Builds | Expected |
 |-----|-----|--------|----------|
-| fault set (`run-multi.sh fault`) | 2 | pre-fix, fixed | mp_init_fail: crash before, INIT-ERROR after (R8, R10). mp_barrier_cqerr: hang before (R2), barrier and flush return after. mp_out_of_window: posted before, rejected with the connection intact after (L2). mp_sub_alloc_bad: rejected after (L3). mp_killed_peer: ERROR-RETURNED, or a timeout when a get is in flight to the dead peer (ROFI-B2, open; not a regression) |
+| fault set (`run-multi.sh fault`) | 2 | pre-fix, fixed | mp_init_fail: crash before, INIT-ERROR after (R8, R10). mp_barrier_cqerr: hang before (R2), barrier and flush return after. mp_out_of_window: posted before, rejected with the connection intact after (L2). mp_sub_alloc_bad: rejected after (L3). mp_killed_peer: ERROR-RETURNED, or a timeout when a get is in flight to the dead peer (ROFI-B2; with the B2 deadline set, -110 within the deadline) |
 | `tests/` suite and mt_stress (`suite`, `mt`) | 2, 4 | pre-fix, fixed | every test that passes before passes after; `rofi_randperf` builds only after H22; mt_stress COMPLETED on every PE |
 | ASan+UBSan (`all`) | 2 | fixed (pre-fix for contrast) | no report from ROFI code on the fixed tree |
 | TSan (`mt`, `suite`) | 2 | fixed, pre-fix | no report from ROFI code; a lock-order report about `rofi->lock` held across a wait would be the decided R3 design (ROFI-LOCK1) |
@@ -472,6 +497,61 @@ exported `mr_get`, so put/get go out to the NIC. Timeout 20 s per test.
 
 `run-multi.sh` launches with `srun --mpi=pmi2`. ROFI's simple PMI speaks the PMI-1 wire protocol, which Slurm's
 pmi2 plugin serves. It spreads 4 PEs over the allocation's nodes, and it does not set `FI_PROVIDER` (ROFI picks verbs).
+
+### Multi-PE results (dev/rofi-open-0.9, Slurm, verbs, 16 Dec)
+
+bc809b28 ("base") against dev/rofi-open-0.9 at c062a8b1 (B1, B3, H24, B2; "new"). `srun --mpi=pmi2`, `FI_PROVIDER`
+unset except where a test sets it for its own launch, `LAMELLAR_ROFI_PROVIDER=verbs`. No node rebooted or failed a
+snapshot in any job.
+
+| Job | Nodes | What | base | new |
+|-----|------:|------|------|-----|
+| 186599 | 4 | `tests/` suite (14 programs) and mt_stress at 2 PEs (2 nodes) and 4 PEs (4 nodes) | all rc 0, mt_stress COMPLETED | the same |
+| 186608 | 4 | multi-PE fault set (11 entries; 186599 ran it first, with the HANG label below) | see the next table | see the next table |
+| 186600 | 2 | ASan+UBSan (gcc 14), fault set, suite and mt_stress | - | same outcomes as the plain build, no ASan, UBSan or LSan report |
+| 186604 | 2 | TSan (clang 16), mt_stress and suite | - | all rc 0, no ThreadSanitizer report |
+| 186601 / 186602 | 2 | Lamellar rofi_c regression list (188 runs: 2 PEs and 4 PEs on 2 nodes) plus `network_atomics`, `array_put_get`, `rdma_put` on 1 and 2 PEs | 193 of 194 rc 0; `network_atomics` on 1 PE rc 101 ("No address found", B3) | 194 of 194 rc 0 |
+| 186609 | 4 | the list's 61 4-PE entries as 4 nodes x 1 PE | 61 of 61 rc 0 | 61 of 61 rc 0 |
+| 186605 | 2 | perf, 2 nodes x 1 PE, 1 and 4 threads per PE, 5 runs per side (below) | all 100 runs rc 0 | all 100 runs rc 0 |
+
+Fault set (job 186608, 60 s per launch):
+
+| Test (finding) | PEs | base | new |
+|----------------|----:|------|-----|
+| mp_init_fail (R8, R10) | 2 | INIT-ERROR (-61), later put -1 | the same |
+| mp_barrier_cqerr (R2) | 2 | barrier and flush return | the same |
+| mp_killed_peer (R3, R4, R12, B2), no deadline | 2 | HANG | HANG (the default is unchanged) |
+| mp_killed_peer_deadline (B2), 5000 ms | 2 | HANG (the variable is not known) | PE 0: wait -110, get -110 at 5.0 s, finit -1 |
+| mp_killed_peer_deadline4 (B2), 5000 ms | 4 | HANG | PEs 0, 2, 3: -110 at 5.0 s (one survivor's put already -110: its post retried -FI_EAGAIN to the dead peer), finit -1 |
+| mp_killed_peer_barrier (B2), 5000 ms | 4 | HANG | PEs 0, 2, 3 abort in `rofi_barrier` with the deadline message, about 5 s after entering it |
+| mp_provider_nonexistent (R8, R16), `FI_PROVIDER=nonexistent` | 2 | every PE INIT-ERROR (-61), later put -1 | the same |
+| mp_provider_nonexistent4 | 4 | the same | the same |
+| mp_sub_alloc_overlap (R7): 4 rounds of {0,1}, {1,2}, world, each with a put to every member and a check | 4 | COMPLETED, 0 errors | the same |
+| mp_out_of_window (L2): put and get 8 bytes before the end | 2 | both rejected (-1), the next put and get work | the same |
+| mp_sub_alloc_bad (L3) | 2 | rejected | the same |
+
+Perf (job 186605; Lamellar `put_latency`, `am_latency`, `coll_latency`, `am_bw`, `histo` on rofi_c, same Lamellar
+source, only rofisys differs; ROFI_WAIT_TIMEOUT_MS unset). Ratio of medians new/base; a difference counts only when
+the 5-run ranges are disjoint:
+
+| Metric | 1 thread/PE | 4 threads/PE |
+|--------|-------------|--------------|
+| barrier | 0.98 (disjoint; 2.59 us base) | 1.01 (overlap; 3.68 us) |
+| RDMA put_buffer 8 B: UnsafeArray / AtomicArray / LocalLockArray / GlobalLockArray | 0.98 / 1.00 / 1.00 / 0.99 (overlap) | 1.00 / 0.99 / 0.99 / 1.02 (overlap) |
+| AM batch_store and batch_fetch_add, 8 B, 4 array types | 0.99-1.01 (overlap) | 0.98-1.02 (overlap; GlobalLockArray batch_store sz=64 0.99 disjoint) |
+| AM latency, P2P and all-to-neighbour, 0-4096 B | 0.99-1.00 (overlap) | 0.99-1.00 (overlap) |
+| gather_all / sum_all, 8 B-256 KiB | 1.00-1.02 (overlap) | 0.97-1.01 (overlap) |
+| histo hist / sum | 0.98 / 1.01 (overlap) | 1.03 (overlap) / 1.01 (disjoint: 1.150 vs 1.16 s) |
+
+No fine-grained metric is worse. The remaining disjoint differences are in bulk transfers, which are not the target
+and swing both ways from run to run (AM 16-64 KiB, `am_bw` 1 KiB-8 MiB mostly faster on new by 4-80%, P2P exec_am
+16 KiB 1.15 and all-to-neighbour 128 KiB 1.55 slower at 1 thread). histo `sum` at 4 threads, 1% slower, is the
+code-layout effect R19-L describes (no ROFI call in its loop). Small gets and ROFI's own atomics (the path of the B1
+atomic-valid cache) are not in these benchmarks; the C `tests/` programs ran once per side, rc 0, and were not timed.
+
+`run-multi.sh` labelled the kill tests HANG in job 186599 even where the survivors returned at 5 s: srun exits 137
+when the victim is SIGKILLed, and the script took 137 for a timeout. It now reports HANG only when the launch ran
+into the timeout (186608 is the rerun with that fix).
 
 ## Further static analysis (Goblint, Infer)
 
@@ -508,6 +588,24 @@ Two Goblint behaviours matter for reruns:
   script runs in its output directory).
 
 Goblint has no notion of a blocking wait, so the R3 lock-held-across-wait design (ROFI-LOCK1) raises nothing.
+
+**Re-run after B1, B3, H24 and B2** (dev/rofi-open-0.9, same driver, models and configuration). Totals: 63 races and
+0 deadlocks on bc809b28 (the "Fixed" column above), 70 and 0 after.
+
+| Warning class | bc809b28 | After | Why |
+|---------------|---------:|------:|-----|
+| Race: domain-level libfabric calls without a common lock (the model's `m_domain_calls`) | 1 | 0 | **B1 fixed**: registration, close and the queries run under `rofi->lock` |
+| Race: model objects (`fid.ops`) | 5 | 0 | same: every call on them now runs under `rofi->lock` |
+| Race: the MR exchange's `iov[]` copy without `mr_lock` (H24) | 8 | 0 | **H24 fixed**: no race names either copy. The same `iov` locations are still listed, through the free and alloc-site classes below, and through the exchange's own `sub_alloc_buf` (a different array of the same type, which Goblint merges by type) |
+| Race: a region freed after it was unlinked from `mr_tab` | part of the 40 | +13 | FP, new because B1 moved the close and the free out of `mr_lock`: the region is unreachable once unlinked (lookups copy what they need under `mr_lock`, L1), the same ownership transfer as the collective request free |
+| Race: `posted_ns` of a collective request | - | +2 | FP: B2's new field, written before the request is published under `rofi->lock` (alloc-site class) |
+| Race: `(struct rofi_coll_req).next` | 2 | 0 | request-list FP class; these two entries went away with B2's edits to the collective post and progress, which changed no locking there |
+| everything else (alloc-site, request list, `(void)`) | | | unchanged classes, all FP as above |
+
+The NULL-dereference errors Goblint prints are in the bc809b28 run too, and are FP: three in libfabric inline wrappers
+(`fi_cm.h`, `fi_collective.h`), where the model leaves ops tables NULL that a real provider fills, and one in the
+dissemination barrier (`*barrier_id` when `seq_recvd` is NULL), a combination no caller passes: the R7 exchange barrier
+passes the sequence arrays (checked non-NULL first) and a NULL id, the global barrier an id and no arrays.
 
 ### Infer
 
@@ -581,39 +679,36 @@ polling loops (which wait on memory and only flush) end once ROFI has failed; ot
 before (they are CQ error entries that the waits report). With `LAMELLAR_PANIC_ABORT` (default on) the PE then exits
 with 101.
 
+**Validation.** Login node (one PE, the fault shim's `lose` and `late` actions): see the B2 rows of "Fault injection,
+one PE". Slurm (job 186608, "Multi-PE results"): with 5000 ms, every survivor of a SIGKILLed peer returns -110 at
+5.0 s, on 2 PEs and on 4 PEs over 4 nodes, and the survivors of a barrier abort about 5 s after entering it; unset,
+the survivor hangs as before. The Lamellar regression (194 runs) and the `tests/` suite pass with the variable unset.
+
 **Choosing the value.** Above the longest single transfer and the longest expected skew between PEs at a barrier or
 collective: tens of seconds. The tests use 2000 ms (one PE) and 5000 ms (multi-PE).
 
 ## Known open issues
 
-From the concurrency review on dev/rofi-lock-exp (not fixed here; they are design work):
+From the concurrency review on dev/rofi-lock-exp:
 
 | ID | Issue | Seen by these checks |
 |----|-------|----------------------|
-| ROFI-LOCK1 | `rofi->lock` is held across counter waits (R3), so one waiting thread blocks every other thread's ROFI call on the PE. Decided: the lock stays held in 0.9.x; revisit in 0.10, together with the libfabric backend consolidation. | Annotated as it is; no tool flags it |
-| ROFI-B1 | mr.c (registration, deregistration) and core.c (`rofi_query_*`, the atomic-valid queries) call libfabric without `rofi->lock`, under FI_THREAD_DOMAIN. | Goblint, through the FI_THREAD_DOMAIN model |
-| ROFI-B2 | Gets and fetch-atomics in flight to a dead peer never complete and never report an error, so a survivor waits for good in the get-counter wait. A kill test (SIGKILL one of 3 PEs) left the survivors hanging in 3 of 4 runs. R3 covers failures that libfabric reports, through the error counter or the CQ, not operations that never complete. Needs a wait deadline or peer-failure detection. | The `mp_killed_peer` job; a timeout there is B2 |
-| ROFI-B3 | RMA to self fails on 1 PE: the MR exchange is skipped when `nodes == 1` (`rofi_transport_exchange_mr_info`), so a region has no key for this PE. | rofi_c `network_atomics` on 1 PE ("No address found"); the fault tests set a self key by hand |
-| H24 | See the findings table. | Goblint |
+| ROFI-LOCK1 | `rofi->lock` is held across counter waits (R3), so one waiting thread blocks every other thread's ROFI call on the PE (since B1 that includes region registration). Decided: the lock stays held in 0.9.x; revisit in 0.10, together with the libfabric backend consolidation. | Annotated as it is; no tool flags it |
+
+ROFI-B1, B2, B3 and H24, listed here before, are fixed on dev/rofi-open-0.9 (findings and changes tables). What B2
+leaves open: the deadline is off by default, and `rofi_barrier` can only abort on it, because it returns `void`.
+An `int`-returning barrier (and a way to ask whether ROFI has failed) would be the clean API; that is a `rofi.h`
+change, so it is a suggestion for 0.10, not done here.
 
 ## Tests still to run (multi-node, Slurm)
 
-These need several PEs, so none was run for this change. Slurm jobs for the dynamic-check part are prepared (see
-"Dynamic checks", "Multi-PE jobs"):
-- `tests/`: `rofi_put`, `rofi_get`, `rofi_barrier`, `rofi_add_u32`, `rofi_sub_alloc`, `rofi_multi_mr`, `rofi_pp`,
-  `rofi_sharray`, `rofi_put_bw`, `rofi_get_bw`, `rofi_randperf` (put and get modes), `rofi_index_gather`,
-  `rofi_index_gather_buffered`, on 2 and 4 PEs, with verbs (R1-R4, R9, R12, R15, L1-L3, L5, L6, H2).
-- Lamellar examples on the rofi_c backend: array RDMA put/get, AtomicArray and team (sub-allocation) examples, and the
-  rofi_c stress set (`w-at-root`), on verbs (R3, R9, R10, R11, L1, L2).
-- Error injection:
-  - a put/get past the end of a region, which must now return -1 locally (L2);
-  - killing a peer mid-run. Operations that libfabric completes in error must come back as errors (R3, R4, R12).
-    Gets and fetch-atomics in flight to the dead peer may never complete or report an error, so a survivor can still
-    hang in the get-counter wait (ROFI-B2, open). A timeout there is B2, not a regression;
-  - `FI_PROVIDER=nonexistent` on several PEs (R8, R16);
-  - overlapping sub-team allocations, for example {0,1}, then {1,2}, then the world (R7).
-- CXI, by collaborators: AtomicArray (R5), `register_external` regions (R6), overlapping sub-team allocations (R7), and
-  init at scale (R13, H15).
+The `tests/` suite at 2 and 4 PEs, the multi-PE fault set (including the kill, `FI_PROVIDER=nonexistent`, R7
+overlapping sub-team and L2 put/get past the end tests), multi-PE ASan and TSan, and the Lamellar rofi_c regression
+list ran on dev/rofi-open-0.9 ("Multi-PE results"). Still to run:
+- CXI, by collaborators: AtomicArray (R5), `register_external` regions (R6), overlapping sub-team allocations (R7),
+  init at scale (R13, H15), and the CXI message barrier's deadline (B2, compile-only here).
+- The Lamellar rofi_c examples with the ASan `librofi.so.0` swapped in (needs a `rofi-shared` build); not rerun after
+  B1-B2. ROFI's own multi-PE ASan run covers the C code.
 
 ## Behaviour visible to the Rust bindings
 
@@ -633,6 +728,11 @@ where the old behaviour was a hang, an abort or silent corruption:
   wrappers return an `RdmaError`, or panic through `expect` for the atomics.
 - `rofi_init` with an unusable provider returns an error where it used to segfault.
 - `rofi_alloc` returns an error when the exchange cannot allocate its PE list, where it used to crash (H25).
+- RMA to self on 1 PE works (B3), where put/get/atomics used to fail with "No address found".
+- With `ROFI_WAIT_TIMEOUT_MS` set, a wait that makes no progress for that long returns `-FI_ETIMEDOUT` (-110), and
+  every later communicating call returns -110 at once; `rofi_barrier` aborts; `rofi_finit` returns -1 (it returned 0
+  always). Unset (the default), nothing changes. The rofi_c backend panics on a failed wait (`wait_all`,
+  `thread_wait`: they ignored the result) and on -110 from `rofi_flush` (B2).
 - None of the new error returns is `-FI_EAGAIN` (-11), the value that the Rust wrappers retry on, so none of them can
   turn into a retry loop.
 

@@ -62,7 +62,9 @@ run() { # build name npes rules ranks defer cmd...
         env LD_PRELOAD="$preload" "$@" > "$log" 2>&1
     local rc=$?
     local outcome
-    if [ $rc = 124 ] || [ $rc = 137 ]; then outcome="HANG(${TIMEOUT}s)"
+    # 124/137 is a HANG only when the launch ran into the timeout: srun also exits 137 when a PE was SIGKILLed, which is
+    # how the mp_killed_peer* tests kill their victim; a prompt exit after that is the expected outcome, not a hang
+    if { [ $rc = 124 ] || [ $rc = 137 ]; } && [ $((SECONDS - t0)) -ge "$TIMEOUT" ]; then outcome="HANG(${TIMEOUT}s)"
     elif grep -aq -E 'ERROR: (AddressSanitizer|LeakSanitizer)|WARNING: ThreadSanitizer|runtime error:' "$log"; then
         outcome="SANITIZER(rc=$rc)"
     else outcome="rc=$rc"
