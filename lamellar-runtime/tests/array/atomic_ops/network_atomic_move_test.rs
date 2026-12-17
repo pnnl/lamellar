@@ -74,7 +74,7 @@ fn main() {
     let per_pe = 2 + num_pes + 2 * iters * num_pes;
     let array =
         NetworkAtomicArray::<u64>::new(&world, per_pe * num_pes, Distribution::Block).block();
-    if !array.supports_ops(&["load", "store", "add", "fetch_add", "compare_exchange"]) {
+    if !array.supports_ops(&["load", "store", "add", "compare_exchange"]) {
         println!("PE {my_pe}: network_atomic_move_test: UNSUPPORTED (no network atomics for u64)");
         return;
     }
