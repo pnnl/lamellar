@@ -20,6 +20,30 @@ pub(crate) struct RemoteAddressInfo {
     pub(crate) rkey: Arc<RKey>,
 }
 
+/// Copies the `len`-byte record at byte `offset` of `buf`'s local range.
+fn exchange_slot(buf: &UcxBasicAlloc, offset: usize, len: usize) -> Vec<u8> {
+    let (base, total) = buf.local_range_ptr();
+    assert!(
+        offset.checked_add(len).is_some_and(|end| end <= total),
+        "key-exchange record {offset}..{offset}+{len} exceeds the {total}-byte exchange buffer"
+    );
+    let mut out = vec![0u8; len];
+    // SAFETY: `offset + len <= total` (checked above), so the offset stays inside the live registered range.
+    let src = unsafe { base.add(offset) };
+    // SAFETY: `src..src + len` is inside the registered range. The callers read only after the barrier that follows
+    // every peer's put, so nothing writes the record during the copy; `out` is a separate buffer.
+    unsafe { std::ptr::copy_nonoverlapping(src.cast_const(), out.as_mut_ptr(), len) };
+    out
+}
+
+/// Zeroes `buf`'s local range after a key exchange.
+fn clear_exchange_buffer(buf: &UcxBasicAlloc) {
+    let (base, total) = buf.local_range_ptr();
+    // SAFETY: the live registered range; the callers clear it after reading every record and before the barrier that
+    // lets peers start the next exchange, so no peer writes it meanwhile and no reference to it is held.
+    unsafe { std::ptr::write_bytes(base, 0, total) };
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct MemoryHandle {
     pub(crate) inner: Arc<MemoryHandleInner>,
@@ -354,12 +378,16 @@ impl MemoryHandleInner {
         // println!("[exchange_key_alloc] ex_buff  {:?}", exchange_buffer.as_mut_slice::<u8>());
 
         barrier.sub_barrier(pes);
-        let ex_buff_slice = unsafe { exchange_buffer.as_mut_slice::<u8>() };
+        // Records are copied out through a bounds-checked pointer (`exchange_slot`): no reference over the buffer, which
+        // peers write by RDMA.
         // println!("[exchange_key_alloc] ex_buff size: {} {:?}", ex_buff_slice.len(), ex_buff_slice);
         let mut all_rkeys = HashMap::new();
         for pe in pes {
-            let res = ex_buff_slice[pe * address_and_key.len()..(pe + 1) * address_and_key.len()]
-                .to_vec();
+            let res = exchange_slot(
+                exchange_buffer,
+                pe * address_and_key.len(),
+                address_and_key.len(),
+            );
             trace!(target: "ucx", "[exchange_sub_key] {pe}: remote address_and_key {:x?}", res);
             let remote_address = usize::from_ne_bytes(res[0..8].try_into().unwrap());
             // println!("[exchange_sub_key] {pe}: remote_address: {:x}", remote_address);
@@ -373,7 +401,7 @@ impl MemoryHandleInner {
                 },
             );
         }
-        ex_buff_slice.fill(0);
+        clear_exchange_buffer(exchange_buffer);
         barrier.sub_barrier(pes);
         Ok(all_rkeys)
     }
@@ -412,13 +440,17 @@ impl MemoryHandleInner {
 
         exchange_buffer.wait_rma();
         barrier.barrier();
-        let ex_buff_slice = unsafe { exchange_buffer.as_mut_slice::<u8>() };
+        // Records are copied out through a bounds-checked pointer (`exchange_slot`): no reference over the buffer, which
+        // peers write by RDMA.
         // trace!(target: "ucx", "[exchange_key_alloc] ex_buff size: {}", ex_buff_slice.len());
         let mut all_rkeys = HashMap::new();
         let mut tokens = vec![0u64; exchange_buffer.num_pes];
         for pe in 0..exchange_buffer.num_pes {
-            let res = ex_buff_slice[pe * address_and_key.len()..(pe + 1) * address_and_key.len()]
-                .to_vec();
+            let res = exchange_slot(
+                exchange_buffer,
+                pe * address_and_key.len(),
+                address_and_key.len(),
+            );
             trace!(target: "ucx", "[exchange_key] {pe}: remote address_and_key {:x?}", res);
             let remote_address = usize::from_ne_bytes(res[0..8].try_into().unwrap());
             // println!("[exchange_key] {pe}: remote_address: {:x}", remote_address);
@@ -440,7 +472,7 @@ impl MemoryHandleInner {
                 },
             );
         }
-        ex_buff_slice.fill(0);
+        clear_exchange_buffer(exchange_buffer);
         Ok((all_rkeys, tokens))
     }
 }

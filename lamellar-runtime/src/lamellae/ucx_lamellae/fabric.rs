@@ -84,6 +84,15 @@ pub(crate) struct UcxBarrier {
     sub_last_seen: Mutex<Vec<u32>>,
 }
 
+/// Sets every local byte of the UCC bootstrap buffer to `u8::MAX` (the "not yet written" flag value), through a raw
+/// pointer: peers write this buffer by RDMA during the bootstrap, so no `&mut` over it.
+fn fill_oob_flags(alloc: &UcxAlloc) {
+    let (ptr, len) = alloc.local_range_ptr();
+    // SAFETY: `ptr..ptr + len` is this PE's live registered range. Callers fill it between two world barriers, when
+    // no peer is writing it and no reference to it is held.
+    unsafe { std::ptr::write_bytes(ptr, u8::MAX, len) };
+}
+
 impl UcxBarrier {
     fn new(num_pes: usize, my_pe: usize, buffer: UcxAlloc) -> Self {
         trace!(target: "ucx", "PE {} creating barrier with num_pes: {}", my_pe, num_pes);
@@ -115,7 +124,25 @@ impl UcxBarrier {
         let my_barrier = self.sub_counter.fetch_add(1, Ordering::SeqCst);
         let phase_offset = (my_barrier as usize & 1) * self.num_pes;
         let barrier_alloc = &self.sub_buffer;
-        let barrier_vec = unsafe { barrier_alloc.as_mut_slice::<u32>() };
+        // The slots are written by peers' puts while this PE polls them, so no `&mut` (or `&`) over them: each poll is
+        // an atomic load through a bounds-checked pointer.
+        let slots_ptr = barrier_alloc.start() as *mut u32;
+        let num_slots = barrier_alloc.local_range_ptr().1 / std::mem::size_of::<u32>();
+        assert!(
+            slots_ptr.is_aligned() && num_slots >= 2 * self.num_pes,
+            "sub barrier buffer misaligned or smaller than its {} slots",
+            2 * self.num_pes
+        );
+        let load_slot = |idx: usize| -> u32 {
+            assert!(
+                idx < num_slots,
+                "sub barrier slot {idx} out of range ({num_slots})"
+            );
+            // SAFETY: `idx < num_slots` and the base is `u32`-aligned (checked above), so this is a live slot of the
+            // registered buffer; peers write it only by RDMA and no reference to it exists.
+            unsafe { std::sync::atomic::AtomicU32::from_ptr(slots_ptr.add(idx)) }
+                .load(Ordering::Acquire)
+        };
         let mut last_seen_guard = self.sub_last_seen.lock().unwrap();
         let last_seen_vec = last_seen_guard.as_mut_slice();
         trace!(target: "ucx", "PE {} entering sub barrier id: {my_barrier} with pes: {:?} ", self.my_pe, pes);
@@ -125,7 +152,7 @@ impl UcxBarrier {
             let send_pe = pes[(my_group_pe + (1 << round)) % group_size];
             let recv_pe = pes
                 [(my_group_pe as i64 - (1 << round) as i64).rem_euclid(group_size as i64) as usize];
-            trace!(target: "ucx", "PE {} sending sub barrier to PE {} in round {} with barrier value {} {:?} {:?}", self.my_pe, send_pe, round, my_barrier, barrier_vec, last_seen_vec);
+            trace!(target: "ucx", "PE {} sending sub barrier to PE {} in round {} with barrier value {} {:?}", self.my_pe, send_pe, round, my_barrier, last_seen_vec);
             unsafe {
                 barrier_alloc.put_inner(
                     send_pe,
@@ -135,14 +162,12 @@ impl UcxBarrier {
                     false,
                 );
             };
-            trace!(target: "ucx", "PE {} waiting for sub barrier from PE {} in round {} with barrier value {} {:?} {:?}", self.my_pe, recv_pe, round, my_barrier, barrier_vec, last_seen_vec);
+            trace!(target: "ucx", "PE {} waiting for sub barrier from PE {} in round {} with barrier value {} {:?}", self.my_pe, recv_pe, round, my_barrier, last_seen_vec);
             let recv_idx_0 = recv_pe;
             let recv_idx_1 = self.num_pes + recv_pe;
             loop {
-                let cur_0 =
-                    unsafe { std::ptr::read_volatile(barrier_vec.as_ptr().add(recv_idx_0)) };
-                let cur_1 =
-                    unsafe { std::ptr::read_volatile(barrier_vec.as_ptr().add(recv_idx_1)) };
+                let cur_0 = load_slot(recv_idx_0);
+                let cur_1 = load_slot(recv_idx_1);
 
                 let ready_0 = cur_0 > last_seen_vec[recv_idx_0];
                 let ready_1 = cur_1 > last_seen_vec[recv_idx_1];
@@ -412,14 +437,14 @@ impl UcxWorld {
         let alloc = Arc::new(ucc_alloc);
         world.ucc_world_buffer = Some(alloc.clone());
 
-        unsafe { alloc.as_mut_slice().iter_mut().for_each(|x| *x = u8::MAX) };
+        fill_oob_flags(&alloc);
         world.barrier();
         // my_pmi.barrier(false);
         let ucc_lib = Arc::new(UccLib::new());
         let ucc_context = Arc::new(UccContext::new(ucc_lib.clone(), alloc.clone()).unwrap());
         world.barrier();
         // my_pmi.barrier(false);
-        unsafe { alloc.as_mut_slice().iter_mut().for_each(|x| *x = u8::MAX) };
+        fill_oob_flags(&alloc);
         world.barrier();
         // my_pmi.barrier(false);
         let ucc_world_team = UccTeam::new(
@@ -1595,6 +1620,11 @@ impl UcxAlloc {
     pub(crate) fn start(&self) -> usize {
         self.mem.addr.into()
     }
+    /// This PE's whole local registered range (what `as_mut_slice` covers, including the ref-count trailer) as a raw
+    /// pointer and byte length, for code that must not hold a reference over memory that peers write by RDMA.
+    pub(crate) fn local_range_ptr(&self) -> (*mut u8, usize) {
+        (self.mem.addr as *mut u8, self.mem.size)
+    }
     /// This PE's team PE among the allocation's PEs (its UCC team PE), which is what the collectives' roots are in terms of.
     /// Equal to the world PE for a world allocation.
     pub(crate) fn team_pe(&self) -> usize {
@@ -2632,14 +2662,16 @@ impl UcxAlloc {
                 RootOrSliceMut::Root(result) => (Some(result), ucc_team.team_pe()),
                 RootOrSliceMut::NotRoot(root_pe) => (None, root_pe),
             };
-            let res = match result {
-                Some(res) => res,
-                None => unsafe {
-                    std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len())
-                },
+            // A non-root PE has no result buffer and UCC ignores the destination there: pass `src`'s address as a raw
+            // pointer, not a `&mut` made from the shared `src`.
+            let (res, res_len) = match result {
+                Some(res) => (res.as_mut_ptr(), res.len()),
+                None => (src.as_ptr().cast_mut(), src.len()),
             };
 
-            let req = ucc_team.reduce(src, res, root_pe, op.clone())?;
+            // SAFETY: `src` and the root's `res` are live for the call; a non-blocking request's buffers are kept alive
+            // by the collective future that owns them until the request completes (as before).
+            let req = unsafe { ucc_team.reduce(src, res, res_len, root_pe, op.clone()) }?;
             if blocking {
                 self.wait_ucc_request(&req)?;
                 Ok(None)
@@ -2662,14 +2694,14 @@ impl UcxAlloc {
                 RootOrSliceMut::Root(result) => (Some(result), ucc_team.team_pe()),
                 RootOrSliceMut::NotRoot(root_pe) => (None, root_pe),
             };
-            let res = match result {
-                Some(res) => res,
-                None => unsafe {
-                    std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len())
-                },
+            // As in `reduce_inner`: a raw pointer for the ignored non-root destination.
+            let (res, res_len) = match result {
+                Some(res) => (res.as_mut_ptr(), res.len()),
+                None => (src.as_ptr().cast_mut(), src.len()),
             };
 
-            let req = ucc_team.gather(src, res, root_pe)?;
+            // SAFETY: as in `reduce_inner`.
+            let req = unsafe { ucc_team.gather(src, res, res_len, root_pe) }?;
             if blocking {
                 self.wait_ucc_request(&req)?;
                 Ok(None)
@@ -2687,16 +2719,16 @@ impl UcxAlloc {
         blocking: bool,
     ) -> Result<Option<UccRequest>, ucc::Error> {
         if let Some(ucc_team) = &self.ucc_team {
-            let (res, root_pe) = match root_src {
-                RootSrcOrSliceMut::Root(src) => (
-                    unsafe { std::slice::from_raw_parts_mut(src.as_ptr().cast_mut(), src.len()) },
-                    ucc_team.team_pe(),
-                ),
+            let (buf, root_pe) = match root_src {
+                RootSrcOrSliceMut::Root(src) => (src, ucc_team.team_pe()),
                 RootSrcOrSliceMut::NotRoot(result, root_pe) => (result, root_pe),
             };
-
-            let src = unsafe { std::slice::from_raw_parts(res.as_ptr(), res.len()) };
-            let req = ucc_team.broadcast(src, res, root_pe)?;
+            // UCC broadcasts in place: one raw pointer for source and destination, instead of a `&[T]` and a `&mut [T]`
+            // over the same buffer.
+            let (ptr, len) = (buf.as_mut_ptr(), buf.len());
+            // SAFETY: `buf` is exclusively borrowed for the call; a non-blocking request's buffer is kept alive by the
+            // collective future that owns it until the request completes (as before).
+            let req = unsafe { ucc_team.broadcast(ptr, len, root_pe) }?;
             if blocking {
                 self.wait_ucc_request(&req)?;
                 Ok(None)
