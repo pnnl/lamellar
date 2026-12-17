@@ -7,6 +7,8 @@
 //! - `block()` on single `add`, `store`, `fetch_add` and `compare_exchange` ops;
 //! - async: each handle is polled once (which posts its op), then the handles are moved into a new `Vec`, the old
 //!   one is freed and poison buffers of the same size are allocated over it, and only then are they awaited.
+//!   A handle whose first poll already returned `Ready` keeps that output and is not awaited again: a completed
+//!   handle panics when it is polled again (OP-REPOST1), and its value is the one checked.
 //!
 //! Every PE targets every PE (itself included) and the final values are exact: an operand read from moved or freed
 //! storage would add, store or swap a wrong value. On rxm (verbs) and on cxi's IDC path the provider copies the
@@ -18,12 +20,32 @@
 use lamellar::array::prelude::*;
 use std::future::Future;
 use std::pin::Pin;
-use std::task::{Context, Waker};
+use std::task::{Context, Poll, Waker};
 
-/// Polls `f` once, which posts its op, without waiting for it.
-fn poll_once<F: Future + Unpin>(f: &mut F) {
+/// A handle after its first poll: still in flight, or done with its output kept.
+enum Polled<F: Future> {
+    Pending(F),
+    Ready(F::Output),
+}
+
+impl<F: Future + Unpin> Polled<F> {
+    /// The handle's output: the one its first poll returned, or what awaiting the still-pending handle returns.
+    /// A handle that returned `Ready` is never polled again.
+    async fn output(self) -> F::Output {
+        match self {
+            Polled::Pending(f) => f.await,
+            Polled::Ready(v) => v,
+        }
+    }
+}
+
+/// Polls `f` once, which posts its op, without waiting for it. Keeps the output if the op already completed.
+fn poll_once<F: Future + Unpin>(mut f: F) -> Polled<F> {
     let mut cx = Context::from_waker(Waker::noop());
-    let _ = Pin::new(f).poll(&mut cx);
+    match Pin::new(&mut f).poll(&mut cx) {
+        Poll::Ready(v) => Polled::Ready(v),
+        Poll::Pending => Polled::Pending(f),
+    }
 }
 
 /// Moves `v`'s elements into a new allocation, frees the old one and allocates poison over the freed memory.
@@ -98,39 +120,38 @@ fn main() {
             }
         }
         // async: poll once (posts), move, poison the old storage, then await
-        let mut adds: Vec<_> = (0..iters).map(|_| array.add(add_idx(pe), 1)).collect();
-        let mut fadds: Vec<_> = (0..iters)
-            .map(|_| array.fetch_add(fadd_idx(pe), 1))
+        // each handle is polled (its op posted) as soon as it is created
+        let adds: Vec<_> = (0..iters)
+            .map(|_| poll_once(array.add(add_idx(pe), 1)))
             .collect();
-        let mut stores: Vec<_> = (0..iters)
-            .map(|j| array.store(store_idx(pe, my_pe, j), tag(my_pe, j) | (1 << 63)))
+        let fadds: Vec<_> = (0..iters)
+            .map(|_| poll_once(array.fetch_add(fadd_idx(pe), 1)))
             .collect();
-        let mut cases: Vec<_> = (0..iters)
-            .map(|j| array.compare_exchange(acas_idx(pe, my_pe, j), 0, tag(my_pe, j)))
-            .collect();
-        adds.iter_mut().for_each(poll_once);
-        fadds.iter_mut().for_each(poll_once);
         // the async stores overwrite the slots the blocking ones wrote, which have completed (block())
-        stores.iter_mut().for_each(poll_once);
-        cases.iter_mut().for_each(poll_once);
+        let stores: Vec<_> = (0..iters)
+            .map(|j| poll_once(array.store(store_idx(pe, my_pe, j), tag(my_pe, j) | (1 << 63))))
+            .collect();
+        let cases: Vec<_> = (0..iters)
+            .map(|j| poll_once(array.compare_exchange(acas_idx(pe, my_pe, j), 0, tag(my_pe, j))))
+            .collect();
         let (adds, p1) = move_and_poison(adds);
         let (fadds, p2) = move_and_poison(fadds);
         let (stores, p3) = move_and_poison(stores);
         let (cases, p4) = move_and_poison(cases);
         let (got_f, got_c) = world.block_on(async move {
             for h in adds {
-                h.await;
+                h.output().await;
             }
             for h in stores {
-                h.await;
+                h.output().await;
             }
             let mut f = Vec::new();
             for h in fadds {
-                f.push(h.await);
+                f.push(h.output().await);
             }
             let mut c = Vec::new();
             for h in cases {
-                c.push(h.await);
+                c.push(h.output().await);
             }
             (f, c)
         });
