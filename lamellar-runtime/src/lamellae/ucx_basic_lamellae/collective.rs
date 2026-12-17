@@ -927,11 +927,16 @@ impl<T: Remote> UcxBasicCollectiveBroadcastFuture<T> {
         if self.spawned {
             return;
         }
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let req = self
-            .alloc
-            .broadcast_inner(self.target.as_mut_slice(alloc_slice, self.len), false)
-            .unwrap();
+        // Only the root's source window is borrowed (see `as_mut_slice`), not the whole allocation, which peers may be
+        // writing by RDMA meanwhile.
+        let alloc_elems = std::ptr::slice_from_raw_parts_mut(
+            self.alloc.start() as *mut T,
+            self.alloc.num_bytes() / std::mem::size_of::<T>(),
+        );
+        // SAFETY: `alloc_elems` is this PE's live allocation; the root's window is this broadcast's source, which
+        // nothing else references or writes while it runs.
+        let target = unsafe { self.target.as_mut_slice(alloc_elems, self.len) };
+        let req = self.alloc.broadcast_inner(target, false).unwrap();
         self.req = req;
         self.spawned = true;
     }
@@ -1010,11 +1015,16 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxBasicCollectiveBroadcastIntoBufferFut
         if self.spawned {
             return;
         }
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
-        let req = self
-            .alloc
-            .broadcast_inner(self.target.as_mut_slice(alloc_slice, self.len), false)
-            .unwrap();
+        // Only the root's source window is borrowed (see `as_mut_slice`), not the whole allocation, which peers may be
+        // writing by RDMA meanwhile.
+        let alloc_elems = std::ptr::slice_from_raw_parts_mut(
+            self.alloc.start() as *mut T,
+            self.alloc.num_bytes() / std::mem::size_of::<T>(),
+        );
+        // SAFETY: `alloc_elems` is this PE's live allocation; the root's window is this broadcast's source, which
+        // nothing else references or writes while it runs.
+        let target = unsafe { self.target.as_mut_slice(alloc_elems, self.len) };
+        let req = self.alloc.broadcast_inner(target, false).unwrap();
         self.req = req;
         self.spawned = true;
     }

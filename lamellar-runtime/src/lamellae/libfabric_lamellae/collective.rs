@@ -1538,7 +1538,12 @@ impl<T: Remote> LibfabricCollectiveBroadcastFuture<T> {
             return;
         }
         self.inflight.issued(ticket.as_ref());
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
+        // Only the root's source window is borrowed (see `as_mut_slice`), not the whole allocation, which peers may be
+        // writing by RDMA meanwhile.
+        let alloc_elems = std::ptr::slice_from_raw_parts_mut(
+            self.alloc.start() as *mut T,
+            self.alloc.num_bytes() / std::mem::size_of::<T>(),
+        );
         // let result_ptr = self.result.as_mut_ptr();
         // println!(
         //     "performing collective broadcast result ptr: {:?} ",
@@ -1546,7 +1551,9 @@ impl<T: Remote> LibfabricCollectiveBroadcastFuture<T> {
         // );
         LibfabricAlloc::broadcast_inner(
             &self.alloc,
-            self.target.as_mut_slice(alloc_slice, self.len),
+            // SAFETY: `alloc_elems` is this PE's live allocation; the root's window is this broadcast's source, which
+            // nothing else references or writes while it runs.
+            unsafe { self.target.as_mut_slice(alloc_elems, self.len) },
             false,
             ticket,
         );
@@ -1649,7 +1656,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveBroadcastIntoBufferFu
             return;
         }
         self.inflight.issued(ticket.as_ref());
-        let alloc_slice = unsafe { self.alloc.as_mut_slice() };
+        // Only the root's source window is borrowed (see `as_mut_slice`), not the whole allocation, which peers may be
+        // writing by RDMA meanwhile.
+        let alloc_elems = std::ptr::slice_from_raw_parts_mut(
+            self.alloc.start() as *mut T,
+            self.alloc.num_bytes() / std::mem::size_of::<T>(),
+        );
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
         //     self.op,
@@ -1657,7 +1669,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveBroadcastIntoBufferFu
         // );
         LibfabricAlloc::broadcast_inner(
             &self.alloc,
-            self.target.as_mut_slice(alloc_slice, self.len),
+            // SAFETY: `alloc_elems` is this PE's live allocation; the root's window is this broadcast's source, which
+            // nothing else references or writes while it runs.
+            unsafe { self.target.as_mut_slice(alloc_elems, self.len) },
             false,
             ticket,
         );

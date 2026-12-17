@@ -2614,16 +2614,40 @@ pub(crate) enum RootSrcOrSliceMut<'a, T> {
     NotRoot(&'a mut [T], usize),
 }
 
+/// `&mut` to elements `index..index + len` of the allocation at `alloc`, bounds-checked like slice indexing.
+///
+/// # Safety
+/// As for [`RootSrcOrBuffer::as_mut_slice`].
+unsafe fn root_window<'a, T>(alloc: *mut [T], index: usize, len: usize) -> &'a mut [T] {
+    let total = alloc.len();
+    assert!(
+        index.checked_add(len).is_some_and(|end| end <= total),
+        "broadcast source window {index}..{index}+{len} exceeds the {total} local elements"
+    );
+    // SAFETY: `index + len <= total` (checked above), so the offset stays inside the allocation.
+    let start = unsafe { alloc.cast::<T>().add(index) };
+    // SAFETY: the window is inside the live allocation, aligned and initialised, and not otherwise referenced for 'a
+    // (caller).
+    unsafe { &mut *std::ptr::slice_from_raw_parts_mut(start, len) }
+}
+
 impl<T: Remote> RootSrcOrBuffer<T> {
+    /// The root's source window `index..index + len` of the allocation at `alloc` (a raw slice pointer, so the rest
+    /// of the allocation, which peers may be writing by RDMA, is not borrowed), or a non-root PE's own buffer.
+    ///
+    /// # Safety
+    /// `alloc` must be this PE's live local allocation, aligned for `T`, holding valid `T`s in the window, and nothing
+    /// else may reference or write the window for `'a` (it is the broadcast's source).
     #[allow(dead_code)] // consumed only by libfabric/ucx-family fabric.rs, feature-gated out of default build
-    pub(crate) fn as_mut_slice<'a>(
+    pub(crate) unsafe fn as_mut_slice<'a>(
         &'a mut self,
-        alloc_slice: &'a mut [T],
+        alloc: *mut [T],
         len: usize,
     ) -> RootSrcOrSliceMut<'a, T> {
         match self {
             RootSrcOrBuffer::Root(index) => {
-                RootSrcOrSliceMut::Root(&mut alloc_slice[*index..*index + len])
+                // SAFETY: forwarded from this fn's contract.
+                RootSrcOrSliceMut::Root(unsafe { root_window(alloc, *index, len) })
             }
             RootSrcOrBuffer::NotRoot(vec, pe) => RootSrcOrSliceMut::NotRoot(vec, *pe),
         }
@@ -2677,15 +2701,22 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RootOrLamellarBuffer<T, B> {
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> RootSrcOrLamellarBufferInner<T, B> {
+    /// The root's source window `index..index + len` of the allocation at `alloc` (a raw slice pointer, so the rest
+    /// of the allocation, which peers may be writing by RDMA, is not borrowed), or a non-root PE's own buffer.
+    ///
+    /// # Safety
+    /// `alloc` must be this PE's live local allocation, aligned for `T`, holding valid `T`s in the window, and nothing
+    /// else may reference or write the window for `'a` (it is the broadcast's source).
     #[allow(dead_code)] // consumed only by libfabric/ucx-family fabric.rs, feature-gated out of default build
-    pub(crate) fn as_mut_slice<'a>(
+    pub(crate) unsafe fn as_mut_slice<'a>(
         &'a mut self,
-        alloc_slice: &'a mut [T],
+        alloc: *mut [T],
         len: usize,
     ) -> RootSrcOrSliceMut<'a, T> {
         match self {
             RootSrcOrLamellarBufferInner::Root(index) => {
-                RootSrcOrSliceMut::Root(&mut alloc_slice[*index..*index + len])
+                // SAFETY: forwarded from this fn's contract.
+                RootSrcOrSliceMut::Root(unsafe { root_window(alloc, *index, len) })
             }
             RootSrcOrLamellarBufferInner::NotRoot(lamellar_buffer, pe) => {
                 let buf_slice = lamellar_buffer.as_mut_slice();

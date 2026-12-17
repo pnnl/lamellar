@@ -3082,7 +3082,7 @@ impl LibfabricBasicAlloc {
 
     /// Reads `usize` element `index` of this allocation as an atomic, for a word another PE writes through the network.
     ///
-    /// A plain read of registered memory (through `as_slice`/`as_mut_slice` and indexing) is an ordinary Rust read:
+    /// A plain read of registered memory (through `as_slice` and indexing) is an ordinary Rust read:
     /// the compiler may assume nothing else changes the value and hoist it out of a loop, so a `while vec[i] <
     /// expected` wait on a remotely written word is undefined behaviour and may never exit (review finding CORE-9,
     /// same fix as `CommSlice::atomic_load_usize`).
@@ -3107,30 +3107,6 @@ impl LibfabricBasicAlloc {
         // allocation's address rather than from a reference.
         let word = unsafe { std::sync::atomic::AtomicUsize::from_ptr(slot) };
         word.load(order)
-    }
-
-    /// Views this whole allocation as `&mut [T]`.
-    ///
-    /// # Safety
-    ///
-    /// The `&mut` comes from `&self` because the memory belongs to the network registration rather than to this
-    /// handle, so the borrow checker cannot enforce exclusivity; the caller must. For the lifetime of the returned
-    /// slice no other reference into the allocation may be live, and nothing else may write to it: no other local
-    /// thread and no remote PE (puts and atomics from other PEs land in this memory). The start of the allocation must
-    /// be aligned for `T`, and every bit pattern in it must be a valid `T`.
-    #[expect(
-        clippy::mut_from_ref,
-        reason = "registered memory is shared with the network; exclusivity is the caller's obligation, see # Safety"
-    )]
-    pub(crate) unsafe fn as_mut_slice<T: Copy>(&self) -> &mut [T] {
-        // SAFETY: `start()..start() + num_bytes()` is this allocation's live registered range and the length is rounded
-        // down to whole `T`s; alignment, validity and exclusivity are the caller's obligation per this fn's contract.
-        unsafe {
-            std::slice::from_raw_parts_mut(
-                self.start() as *mut T,
-                self.num_bytes() / std::mem::size_of::<T>(),
-            )
-        }
     }
 
     pub(crate) unsafe fn as_slice<T: Copy>(&self) -> &[T] {
