@@ -106,15 +106,15 @@ int rofi_transport_compare_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma
 int rofi_transport_send(rofi_transport_t *rofi, void *buf, size_t len, uint64_t pe) ROFI_EXCLUDES(rofi->lock);
 int rofi_transport_recv(rofi_transport_t *rofi, void *buf, size_t len) ROFI_EXCLUDES(rofi->lock);
 
-int rofi_transport_exchange_init_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr);
-int rofi_transport_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr) ROFI_EXCLUDES(rofi->lock);
-int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) ROFI_EXCLUDES(rofi->lock);
+int rofi_transport_exchange_init_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
+int rofi_transport_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
+int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
 size_t rofi_transport_datatype_size(enum fi_datatype datatype); // ROFI-L2
 int rofi_transport_query_collective(rofi_transport_t *rofi, rofi_collective_op_t op, enum fi_datatype datatype, enum fi_op reduce_op) ROFI_EXCLUDES(rofi->lock);
 int rofi_transport_collective_post(rofi_transport_t *rofi, rofi_collective_op_t op, const uint64_t *pes, uint64_t num_pes, uint64_t root, const void *src, void *dst, size_t count, enum fi_datatype datatype, enum fi_op reduce_op, void **req_out) ROFI_EXCLUDES(rofi->lock, rofi->coll_join_lock);
 int rofi_transport_collective_join(rofi_transport_t *rofi, const uint64_t *pes, uint64_t num_pes) ROFI_EXCLUDES(rofi->lock, rofi->coll_join_lock);
 int rofi_transport_collective_progress(rofi_transport_t *rofi, void *req) ROFI_EXCLUDES(rofi->lock);
-int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) ROFI_EXCLUDES(rofi->lock, rofi->sub_alloc_lock);
+int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) ROFI_EXCLUDES(rofi->lock, rofi->sub_alloc_lock, rofi->mr_lock);
 int rofi_transport_inner_barrier(rofi_transport_t *rofi, uint64_t *barrier_id, uint64_t *barrier_buf, uint64_t *pes, uint64_t me, uint64_t num_pes) ROFI_EXCLUDES(rofi->lock);
 int rofi_transport_barrier(rofi_transport_t *rofi) ROFI_EXCLUDES(rofi->lock, rofi->barrier_lock);
 

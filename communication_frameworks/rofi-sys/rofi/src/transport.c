@@ -1181,11 +1181,24 @@ int rofi_transport_exchange_init_mr_info(rofi_transport_t *rofi, rofi_mr_desc *m
     rma_iov.key = fi_mr_key(mr->fid);
     DEBUG_MSG("Exchanging initialization (rofi.mr) MR Info (key: 0x%lx, addr: 0x%lx)....", rma_iov.key, rma_iov.addr);
 
-    int ret = rt_exchange_data("mr_init_info", &rma_iov, sizeof(struct fi_rma_iov), mr->iov, rofi->desc.nid, rofi->desc.nodes);
+    /* ROFI-H24: exchanged into a scratch array and copied under mr_lock, as the other exchanges do, so that iov[] of a
+     * region in mr_tab is only ever written under mr_lock's write side (init is single-threaded, so this one is for the
+     * invariant, not for a race). */
+    struct fi_rma_iov *all = (struct fi_rma_iov *)calloc(rofi->desc.nodes, sizeof(struct fi_rma_iov));
+    if (all == NULL) {
+        ERR_MSG("Error allocating memory for the initial MR exchange. Aborting!");
+        return -ENOMEM;
+    }
+    int ret = rt_exchange_data("mr_init_info", &rma_iov, sizeof(struct fi_rma_iov), all, rofi->desc.nid, rofi->desc.nodes);
     if (ret) {
         ERR_MSG("Error exchanging info for memory region alloc buffer. Aborting!");
+        free(all);
         return ret;
     }
+    rofi_rwlock_wrlock(&rofi->mr_lock);
+    memcpy(mr->iov, all, rofi->desc.nodes * sizeof(struct fi_rma_iov));
+    rofi_rwlock_unlock(&rofi->mr_lock);
+    free(all);
 
 #ifdef _DEBUG
     for (unsigned int i = 0; i < rofi->desc.nodes; i++) { // ROFI-H5
@@ -1198,7 +1211,7 @@ int rofi_transport_exchange_init_mr_info(rofi_transport_t *rofi, rofi_mr_desc *m
 /* ROFI-B3: on one PE there is nobody to exchange with, and the exchange used to be skipped altogether, so a region had no
  * entry for this PE (key 0, address 0): every put, get and atomic to self was refused ("No address found", "No Key
  * found"). This PE's entry is what the exchange would have produced: its own start address and key. Written under
- * mr_lock: the region is already in mr_tab, where the lookups read iov[] under it. */
+ * mr_lock, like the exchanges' copies (ROFI-H24). */
 static void rofi_transport_set_self_iov(rofi_transport_t *rofi, rofi_mr_desc *mr) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock) {
     rofi_rwlock_wrlock(&rofi->mr_lock);
     mr->iov[rofi->desc.nid].addr = (uint64_t)(uintptr_t)mr->start;
@@ -1211,7 +1224,6 @@ int rofi_transport_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr) {
         rofi_transport_set_self_iov(rofi, mr); // ROFI-B3
         return 0;
     }
-
 
     //create an array from 0..num_pes-1 to represent all PEs for the sub barrier
     uint64_t *pes = (uint64_t *)malloc(rofi->desc.nodes * sizeof(uint64_t));
@@ -1324,11 +1336,17 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
         rofi_mutex_unlock(&rofi->sub_alloc_lock);
         return ret;
     }
+    /* ROFI-H24: the region is already in mr_tab (mr_add put it there), and mr_lookup_from_remote reads every region's
+     * iov[] under mr_lock's read side, so the copy takes the write side: the lookups see the whole set of entries or
+     * none of it, never a torn or half-written one. The order sub_alloc_lock -> mr_lock is not new (the gets above look
+     * up rofi->mr under it), and rofi->lock is not held here. */
+    rofi_rwlock_wrlock(&rofi->mr_lock);
     for (uint64_t pe = 0; pe < num_pes; pe++) {
         uint64_t global_pe = pes == NULL ? pe : pes[pe];
         mr->iov[global_pe] = sub_alloc_buf[global_pe];
         DEBUG_MSG("i: %" PRIu64 "(pe: %" PRIu64 "), addr: 0x%" PRIx64 ", key: 0x%" PRIx64, pe, global_pe, (uint64_t)sub_alloc_buf[global_pe].addr, (uint64_t)sub_alloc_buf[global_pe].key); // ROFI-H1: format matches the argument type
     }
+    rofi_rwlock_unlock(&rofi->mr_lock);
     ret = rofi_transport_dissemination_barrier(rofi, NULL, rofi->sub_alloc_barrier_buf, pes, team_me, num_pes,
                                                rofi->sub_alloc_seq_sent, rofi->sub_alloc_seq_recvd); // ROFI-R7
     rofi_mutex_unlock(&rofi->sub_alloc_lock);
@@ -1456,7 +1474,7 @@ static int rofi_transport_check_pes(rofi_transport_t *rofi, const uint64_t *pes,
 
 /* ROFI-TSA: takes rofi->lock and keeps it across the join and the allgather wait (ROFI_REQUIRES on wait_on_event and
  * wait_on_context_comp), the same design point as R3. */
-static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) ROFI_EXCLUDES(rofi->lock);
+static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
 
 int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) {
     if (rofi->desc.nodes == 1) {
@@ -1549,13 +1567,18 @@ static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi
         return ret;
     }
 
+    // the group stays joined and is reused by every later exchange over the same PEs (see rofi_coll_group)
+    rofi_mutex_unlock(&rofi->lock);
+
+    /* ROFI-H24: copied under mr_lock's write side (see rofi_transport_sub_exchange_mr_info_manual), after rofi->lock is
+     * dropped, so that mr_lock is never taken inside rofi->lock. */
+    rofi_rwlock_wrlock(&rofi->mr_lock);
     for (uint64_t i = 0; i < num_pes; i++) { // ROFI-H5
         mr->iov[pes[i]] = results[i];
         DEBUG_MSG("i: %" PRIu64 "(pe: %" PRIu64 "), addr: 0x%" PRIx64 ", key: 0x%" PRIx64, i, pes[i], (uint64_t)results[i].addr, (uint64_t)results[i].key); // ROFI-H1: format matches the argument type
     }
+    rofi_rwlock_unlock(&rofi->mr_lock);
     free(results);
-    // the group stays joined and is reused by every later exchange over the same PEs (see rofi_coll_group)
-    rofi_mutex_unlock(&rofi->lock);
     return 0;
 }
 
