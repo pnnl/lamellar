@@ -1,3 +1,4 @@
+use super::already_completed;
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::collective::{
     LibfabricBasicCollectiveAllGatherFuture, LibfabricBasicCollectiveAllGatherIntoBufferFuture,
@@ -181,6 +182,8 @@ pub(crate) enum CollectiveAllReduceOpFuture<T: Remote> {
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
     Local(#[pin] LocalCollectiveAllReduceFuture<T>),
     _Phantom(std::marker::PhantomData<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> CollectiveAllReduceOpHandle<T> {
@@ -203,6 +206,7 @@ impl<T: Remote> CollectiveAllReduceOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceOpFuture::RofiC(f) => f.block(),
             CollectiveAllReduceOpFuture::Local(f) => f.block(),
+            CollectiveAllReduceOpFuture::Done => already_completed("CollectiveAllReduceOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -230,6 +234,7 @@ impl<T: Remote> CollectiveAllReduceOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceOpFuture::RofiC(f) => f.spawn(),
             CollectiveAllReduceOpFuture::Local(f) => f.spawn(),
+            CollectiveAllReduceOpFuture::Done => already_completed("CollectiveAllReduceOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -239,8 +244,8 @@ impl<T: Remote> Future for CollectiveAllReduceOpHandle<T> {
     type Output = Vec<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -257,8 +262,17 @@ impl<T: Remote> Future for CollectiveAllReduceOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveAllReduceOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveAllReduceOpFutureProj::Done => {
+                already_completed("CollectiveAllReduceOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveAllReduceOpFuture::Done);
         }
+        res
     }
 }
 
@@ -288,6 +302,8 @@ pub(crate) enum CollectiveAllReduceIntoBufferOpFuture<T: Remote, B: AsLamellarBu
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveAllReduceIntoBufferFuture<T, B>),
     _Phantom(std::marker::PhantomData<(T, B)>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceIntoBufferOpHandle<T, B> {
@@ -310,6 +326,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceIntoBufferOpHandle<T,
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceIntoBufferOpFuture::RofiC(f) => f.block(),
             CollectiveAllReduceIntoBufferOpFuture::Local(f) => f.block(),
+            CollectiveAllReduceIntoBufferOpFuture::Done => {
+                already_completed("CollectiveAllReduceIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -337,6 +356,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceIntoBufferOpHandle<T,
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceIntoBufferOpFuture::RofiC(f) => f.spawn(),
             CollectiveAllReduceIntoBufferOpFuture::Local(f) => f.spawn(),
+            CollectiveAllReduceIntoBufferOpFuture::Done => {
+                already_completed("CollectiveAllReduceIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -346,8 +368,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllReduceIntoBuffer
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -364,8 +386,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllReduceIntoBuffer
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveAllReduceIntoBufferOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveAllReduceIntoBufferOpFutureProj::Done => {
+                already_completed("CollectiveAllReduceIntoBufferOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveAllReduceIntoBufferOpFuture::Done);
         }
+        res
     }
 }
 
@@ -395,6 +426,8 @@ pub(crate) enum CollectiveAllReduceInPlaceOpFuture<T: Remote, B: AsLamellarBuffe
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveAllReduceInPlaceFuture<T, B>),
     _Phantom(std::marker::PhantomData<(T, B)>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceInPlaceOpHandle<T, B> {
@@ -417,6 +450,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceInPlaceOpHandle<T, B>
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceInPlaceOpFuture::RofiC(f) => f.block(),
             CollectiveAllReduceInPlaceOpFuture::Local(f) => f.block(),
+            CollectiveAllReduceInPlaceOpFuture::Done => {
+                already_completed("CollectiveAllReduceInPlaceOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -444,6 +480,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllReduceInPlaceOpHandle<T, B>
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceInPlaceOpFuture::RofiC(f) => f.spawn(),
             CollectiveAllReduceInPlaceOpFuture::Local(f) => f.spawn(),
+            CollectiveAllReduceInPlaceOpFuture::Done => {
+                already_completed("CollectiveAllReduceInPlaceOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -453,8 +492,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllReduceInPlaceOpH
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllReduceInPlaceOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -471,8 +510,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllReduceInPlaceOpH
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllReduceInPlaceOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveAllReduceInPlaceOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveAllReduceInPlaceOpFutureProj::Done => {
+                already_completed("CollectiveAllReduceInPlaceOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveAllReduceInPlaceOpFuture::Done);
         }
+        res
     }
 }
 
@@ -502,6 +550,8 @@ pub(crate) enum CollectiveReduceOpFuture<T: Remote> {
     RofiC(#[pin] RofiCCollectiveFuture<Option<Vec<T>>>),
     Local(#[pin] LocalCollectiveReduceFuture<T>),
     _Phantom(std::marker::PhantomData<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> CollectiveReduceOpHandle<T> {
@@ -524,6 +574,7 @@ impl<T: Remote> CollectiveReduceOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceOpFuture::RofiC(f) => f.block(),
             CollectiveReduceOpFuture::Local(f) => f.block(),
+            CollectiveReduceOpFuture::Done => already_completed("CollectiveReduceOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -551,6 +602,7 @@ impl<T: Remote> CollectiveReduceOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceOpFuture::RofiC(f) => f.spawn(),
             CollectiveReduceOpFuture::Local(f) => f.spawn(),
+            CollectiveReduceOpFuture::Done => already_completed("CollectiveReduceOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -560,8 +612,8 @@ impl<T: Remote> Future for CollectiveReduceOpHandle<T> {
     type Output = Option<Vec<T>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -578,8 +630,15 @@ impl<T: Remote> Future for CollectiveReduceOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveReduceOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveReduceOpFutureProj::Done => already_completed("CollectiveReduceOpHandle"),
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveReduceOpFuture::Done);
         }
+        res
     }
 }
 
@@ -609,6 +668,8 @@ pub(crate) enum CollectiveReduceIntoBufferOpFuture<T: Remote, B: AsLamellarBuffe
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveReduceIntoBufferFuture<T, B>),
     _Phantom(std::marker::PhantomData<(T, B)>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceIntoBufferOpHandle<T, B> {
@@ -631,6 +692,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceIntoBufferOpHandle<T, B>
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceIntoBufferOpFuture::RofiC(f) => f.block(),
             CollectiveReduceIntoBufferOpFuture::Local(f) => f.block(),
+            CollectiveReduceIntoBufferOpFuture::Done => {
+                already_completed("CollectiveReduceIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -658,6 +722,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceIntoBufferOpHandle<T, B>
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceIntoBufferOpFuture::RofiC(f) => f.spawn(),
             CollectiveReduceIntoBufferOpFuture::Local(f) => f.spawn(),
+            CollectiveReduceIntoBufferOpFuture::Done => {
+                already_completed("CollectiveReduceIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -667,8 +734,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveReduceIntoBufferOpH
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -685,8 +752,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveReduceIntoBufferOpH
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveReduceIntoBufferOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveReduceIntoBufferOpFutureProj::Done => {
+                already_completed("CollectiveReduceIntoBufferOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveReduceIntoBufferOpFuture::Done);
         }
+        res
     }
 }
 
@@ -716,6 +792,8 @@ pub(crate) enum CollectiveAllGatherOpFuture<T: Remote> {
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
     Local(#[pin] LocalCollectiveAllGatherFuture<T>),
     _Phantom(std::marker::PhantomData<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> CollectiveAllGatherOpHandle<T> {
@@ -738,6 +816,7 @@ impl<T: Remote> CollectiveAllGatherOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherOpFuture::RofiC(f) => f.block(),
             CollectiveAllGatherOpFuture::Local(f) => f.block(),
+            CollectiveAllGatherOpFuture::Done => already_completed("CollectiveAllGatherOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -765,6 +844,7 @@ impl<T: Remote> CollectiveAllGatherOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherOpFuture::RofiC(f) => f.spawn(),
             CollectiveAllGatherOpFuture::Local(f) => f.spawn(),
+            CollectiveAllGatherOpFuture::Done => already_completed("CollectiveAllGatherOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -774,8 +854,8 @@ impl<T: Remote> Future for CollectiveAllGatherOpHandle<T> {
     type Output = Vec<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllGatherOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -792,8 +872,17 @@ impl<T: Remote> Future for CollectiveAllGatherOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveAllGatherOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveAllGatherOpFutureProj::Done => {
+                already_completed("CollectiveAllGatherOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveAllGatherOpFuture::Done);
         }
+        res
     }
 }
 
@@ -823,6 +912,8 @@ pub(crate) enum CollectiveAllGatherIntoBufferOpFuture<T: Remote, B: AsLamellarBu
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveAllGatherIntoBufferFuture<T, B>),
     _Phantom(std::marker::PhantomData<(T, B)>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllGatherIntoBufferOpHandle<T, B> {
@@ -845,6 +936,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllGatherIntoBufferOpHandle<T,
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherIntoBufferOpFuture::RofiC(f) => f.block(),
             CollectiveAllGatherIntoBufferOpFuture::Local(f) => f.block(),
+            CollectiveAllGatherIntoBufferOpFuture::Done => {
+                already_completed("CollectiveAllGatherIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -872,6 +966,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllGatherIntoBufferOpHandle<T,
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherIntoBufferOpFuture::RofiC(f) => f.spawn(),
             CollectiveAllGatherIntoBufferOpFuture::Local(f) => f.spawn(),
+            CollectiveAllGatherIntoBufferOpFuture::Done => {
+                already_completed("CollectiveAllGatherIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -881,8 +978,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllGatherIntoBuffer
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllGatherIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -899,8 +996,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllGatherIntoBuffer
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllGatherIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveAllGatherIntoBufferOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveAllGatherIntoBufferOpFutureProj::Done => {
+                already_completed("CollectiveAllGatherIntoBufferOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveAllGatherIntoBufferOpFuture::Done);
         }
+        res
     }
 }
 
@@ -930,6 +1036,8 @@ pub(crate) enum CollectiveGatherOpFuture<T: Remote> {
     RofiC(#[pin] RofiCCollectiveFuture<Option<Vec<T>>>),
     Local(#[pin] LocalCollectiveGatherFuture<T>),
     _Phantom(std::marker::PhantomData<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> CollectiveGatherOpHandle<T> {
@@ -952,6 +1060,7 @@ impl<T: Remote> CollectiveGatherOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherOpFuture::RofiC(f) => f.block(),
             CollectiveGatherOpFuture::Local(f) => f.block(),
+            CollectiveGatherOpFuture::Done => already_completed("CollectiveGatherOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -979,6 +1088,7 @@ impl<T: Remote> CollectiveGatherOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherOpFuture::RofiC(f) => f.spawn(),
             CollectiveGatherOpFuture::Local(f) => f.spawn(),
+            CollectiveGatherOpFuture::Done => already_completed("CollectiveGatherOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -988,8 +1098,8 @@ impl<T: Remote> Future for CollectiveGatherOpHandle<T> {
     type Output = Option<Vec<T>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveGatherOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -1006,8 +1116,15 @@ impl<T: Remote> Future for CollectiveGatherOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveGatherOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveGatherOpFutureProj::Done => already_completed("CollectiveGatherOpHandle"),
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveGatherOpFuture::Done);
         }
+        res
     }
 }
 
@@ -1037,6 +1154,8 @@ pub(crate) enum CollectiveGatherIntoBufferOpFuture<T: Remote, B: AsLamellarBuffe
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveGatherIntoBufferFuture<T, B>),
     _Phantom(std::marker::PhantomData<(T, B)>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveGatherIntoBufferOpHandle<T, B> {
@@ -1059,6 +1178,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveGatherIntoBufferOpHandle<T, B>
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherIntoBufferOpFuture::RofiC(f) => f.block(),
             CollectiveGatherIntoBufferOpFuture::Local(f) => f.block(),
+            CollectiveGatherIntoBufferOpFuture::Done => {
+                already_completed("CollectiveGatherIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1086,6 +1208,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveGatherIntoBufferOpHandle<T, B>
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherIntoBufferOpFuture::RofiC(f) => f.spawn(),
             CollectiveGatherIntoBufferOpFuture::Local(f) => f.spawn(),
+            CollectiveGatherIntoBufferOpFuture::Done => {
+                already_completed("CollectiveGatherIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1095,8 +1220,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveGatherIntoBufferOpH
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveGatherIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -1113,8 +1238,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveGatherIntoBufferOpH
             #[cfg(feature = "enable-rofi-c")]
             CollectiveGatherIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveGatherIntoBufferOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveGatherIntoBufferOpFutureProj::Done => {
+                already_completed("CollectiveGatherIntoBufferOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveGatherIntoBufferOpFuture::Done);
         }
+        res
     }
 }
 
@@ -1144,6 +1278,8 @@ pub(crate) enum CollectiveAllToAllOpFuture<T: Remote> {
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
     Local(#[pin] LocalCollectiveAllToAllFuture<T>),
     _Phantom(std::marker::PhantomData<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> CollectiveAllToAllOpHandle<T> {
@@ -1166,6 +1302,7 @@ impl<T: Remote> CollectiveAllToAllOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllOpFuture::RofiC(f) => f.block(),
             CollectiveAllToAllOpFuture::Local(f) => f.block(),
+            CollectiveAllToAllOpFuture::Done => already_completed("CollectiveAllToAllOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -1193,6 +1330,7 @@ impl<T: Remote> CollectiveAllToAllOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllOpFuture::RofiC(f) => f.spawn(),
             CollectiveAllToAllOpFuture::Local(f) => f.spawn(),
+            CollectiveAllToAllOpFuture::Done => already_completed("CollectiveAllToAllOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -1202,8 +1340,8 @@ impl<T: Remote> Future for CollectiveAllToAllOpHandle<T> {
     type Output = Vec<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllToAllOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -1220,8 +1358,15 @@ impl<T: Remote> Future for CollectiveAllToAllOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveAllToAllOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveAllToAllOpFutureProj::Done => already_completed("CollectiveAllToAllOpHandle"),
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveAllToAllOpFuture::Done);
         }
+        res
     }
 }
 
@@ -1251,6 +1396,8 @@ pub(crate) enum CollectiveAllToAllIntoBufferOpFuture<T: Remote, B: AsLamellarBuf
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveAllToAllIntoBufferFuture<T, B>),
     _Phantom(std::marker::PhantomData<(T, B)>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllToAllIntoBufferOpHandle<T, B> {
@@ -1273,6 +1420,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllToAllIntoBufferOpHandle<T, 
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllIntoBufferOpFuture::RofiC(f) => f.block(),
             CollectiveAllToAllIntoBufferOpFuture::Local(f) => f.block(),
+            CollectiveAllToAllIntoBufferOpFuture::Done => {
+                already_completed("CollectiveAllToAllIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1300,6 +1450,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveAllToAllIntoBufferOpHandle<T, 
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllIntoBufferOpFuture::RofiC(f) => f.spawn(),
             CollectiveAllToAllIntoBufferOpFuture::Local(f) => f.spawn(),
+            CollectiveAllToAllIntoBufferOpFuture::Done => {
+                already_completed("CollectiveAllToAllIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1309,8 +1462,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllToAllIntoBufferO
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveAllToAllIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -1327,8 +1480,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveAllToAllIntoBufferO
             #[cfg(feature = "enable-rofi-c")]
             CollectiveAllToAllIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveAllToAllIntoBufferOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveAllToAllIntoBufferOpFutureProj::Done => {
+                already_completed("CollectiveAllToAllIntoBufferOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveAllToAllIntoBufferOpFuture::Done);
         }
+        res
     }
 }
 
@@ -1358,6 +1520,8 @@ pub(crate) enum CollectiveBroadcastOpFuture<T: Remote> {
     RofiC(#[pin] RofiCCollectiveFuture<Option<Vec<T>>>),
     Local(#[pin] LocalCollectiveBroadcastFuture<T>),
     _Phantom(std::marker::PhantomData<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> CollectiveBroadcastOpHandle<T> {
@@ -1380,6 +1544,7 @@ impl<T: Remote> CollectiveBroadcastOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastOpFuture::RofiC(f) => f.block(),
             CollectiveBroadcastOpFuture::Local(f) => f.block(),
+            CollectiveBroadcastOpFuture::Done => already_completed("CollectiveBroadcastOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -1407,6 +1572,7 @@ impl<T: Remote> CollectiveBroadcastOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastOpFuture::RofiC(f) => f.spawn(),
             CollectiveBroadcastOpFuture::Local(f) => f.spawn(),
+            CollectiveBroadcastOpFuture::Done => already_completed("CollectiveBroadcastOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -1416,8 +1582,8 @@ impl<T: Remote> Future for CollectiveBroadcastOpHandle<T> {
     type Output = Option<Vec<T>>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveBroadcastOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -1434,8 +1600,17 @@ impl<T: Remote> Future for CollectiveBroadcastOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveBroadcastOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveBroadcastOpFutureProj::Done => {
+                already_completed("CollectiveBroadcastOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveBroadcastOpFuture::Done);
         }
+        res
     }
 }
 
@@ -1465,6 +1640,8 @@ pub(crate) enum CollectiveBroadcastIntoBufferOpFuture<T: Remote, B: AsLamellarBu
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveBroadcastIntoBufferFuture<T, B>),
     _Phantom(std::marker::PhantomData<(T, B)>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveBroadcastIntoBufferOpHandle<T, B> {
@@ -1487,6 +1664,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveBroadcastIntoBufferOpHandle<T,
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastIntoBufferOpFuture::RofiC(f) => f.block(),
             CollectiveBroadcastIntoBufferOpFuture::Local(f) => f.block(),
+            CollectiveBroadcastIntoBufferOpFuture::Done => {
+                already_completed("CollectiveBroadcastIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1514,6 +1694,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveBroadcastIntoBufferOpHandle<T,
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastIntoBufferOpFuture::RofiC(f) => f.spawn(),
             CollectiveBroadcastIntoBufferOpFuture::Local(f) => f.spawn(),
+            CollectiveBroadcastIntoBufferOpFuture::Done => {
+                already_completed("CollectiveBroadcastIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1523,8 +1706,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveBroadcastIntoBuffer
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveBroadcastIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -1541,8 +1724,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveBroadcastIntoBuffer
             #[cfg(feature = "enable-rofi-c")]
             CollectiveBroadcastIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveBroadcastIntoBufferOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveBroadcastIntoBufferOpFutureProj::Done => {
+                already_completed("CollectiveBroadcastIntoBufferOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveBroadcastIntoBufferOpFuture::Done);
         }
+        res
     }
 }
 
@@ -1572,6 +1764,8 @@ pub(crate) enum CollectiveScatterOpFuture<T: Remote> {
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
     Local(#[pin] LocalCollectiveScatterFuture<T>),
     _Phantom(std::marker::PhantomData<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> CollectiveScatterOpHandle<T> {
@@ -1594,6 +1788,7 @@ impl<T: Remote> CollectiveScatterOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterOpFuture::RofiC(f) => f.block(),
             CollectiveScatterOpFuture::Local(f) => f.block(),
+            CollectiveScatterOpFuture::Done => already_completed("CollectiveScatterOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -1621,6 +1816,7 @@ impl<T: Remote> CollectiveScatterOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterOpFuture::RofiC(f) => f.spawn(),
             CollectiveScatterOpFuture::Local(f) => f.spawn(),
+            CollectiveScatterOpFuture::Done => already_completed("CollectiveScatterOpHandle"),
             _ => unreachable!(),
         }
     }
@@ -1630,8 +1826,8 @@ impl<T: Remote> Future for CollectiveScatterOpHandle<T> {
     type Output = Vec<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveScatterOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -1648,8 +1844,15 @@ impl<T: Remote> Future for CollectiveScatterOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveScatterOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveScatterOpFutureProj::Done => already_completed("CollectiveScatterOpHandle"),
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveScatterOpFuture::Done);
         }
+        res
     }
 }
 
@@ -1679,6 +1882,8 @@ pub(crate) enum CollectiveScatterIntoBufferOpFuture<T: Remote, B: AsLamellarBuff
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveScatterIntoBufferFuture<T, B>),
     _Phantom(std::marker::PhantomData<(T, B)>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveScatterIntoBufferOpHandle<T, B> {
@@ -1701,6 +1906,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveScatterIntoBufferOpHandle<T, B
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterIntoBufferOpFuture::RofiC(f) => f.block(),
             CollectiveScatterIntoBufferOpFuture::Local(f) => f.block(),
+            CollectiveScatterIntoBufferOpFuture::Done => {
+                already_completed("CollectiveScatterIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1728,6 +1936,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveScatterIntoBufferOpHandle<T, B
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterIntoBufferOpFuture::RofiC(f) => f.spawn(),
             CollectiveScatterIntoBufferOpFuture::Local(f) => f.spawn(),
+            CollectiveScatterIntoBufferOpFuture::Done => {
+                already_completed("CollectiveScatterIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1737,8 +1948,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveScatterIntoBufferOp
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveScatterIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -1755,8 +1966,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveScatterIntoBufferOp
             #[cfg(feature = "enable-rofi-c")]
             CollectiveScatterIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveScatterIntoBufferOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveScatterIntoBufferOpFutureProj::Done => {
+                already_completed("CollectiveScatterIntoBufferOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveScatterIntoBufferOpFuture::Done);
         }
+        res
     }
 }
 
@@ -1786,6 +2006,8 @@ pub(crate) enum CollectiveReduceScatterOpFuture<T: Remote> {
     RofiC(#[pin] RofiCCollectiveFuture<Vec<T>>),
     Local(#[pin] LocalCollectiveReduceScatterFuture<T>),
     _Phantom(std::marker::PhantomData<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> CollectiveReduceScatterOpHandle<T> {
@@ -1808,6 +2030,9 @@ impl<T: Remote> CollectiveReduceScatterOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterOpFuture::RofiC(f) => f.block(),
             CollectiveReduceScatterOpFuture::Local(f) => f.block(),
+            CollectiveReduceScatterOpFuture::Done => {
+                already_completed("CollectiveReduceScatterOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1835,6 +2060,9 @@ impl<T: Remote> CollectiveReduceScatterOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterOpFuture::RofiC(f) => f.spawn(),
             CollectiveReduceScatterOpFuture::Local(f) => f.spawn(),
+            CollectiveReduceScatterOpFuture::Done => {
+                already_completed("CollectiveReduceScatterOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1844,8 +2072,8 @@ impl<T: Remote> Future for CollectiveReduceScatterOpHandle<T> {
     type Output = Vec<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceScatterOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -1862,8 +2090,17 @@ impl<T: Remote> Future for CollectiveReduceScatterOpHandle<T> {
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveReduceScatterOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveReduceScatterOpFutureProj::Done => {
+                already_completed("CollectiveReduceScatterOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(CollectiveReduceScatterOpFuture::Done);
         }
+        res
     }
 }
 
@@ -1893,6 +2130,8 @@ pub(crate) enum CollectiveReduceScatterIntoBufferOpFuture<T: Remote, B: AsLamell
     RofiC(#[pin] RofiCCollectiveFuture<()>),
     Local(#[pin] LocalCollectiveReduceScatterIntoBufferFuture<T, B>),
     _Phantom(std::marker::PhantomData<(T, B)>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
@@ -1915,6 +2154,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceScatterIntoBufferOpHandl
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterIntoBufferOpFuture::RofiC(f) => f.block(),
             CollectiveReduceScatterIntoBufferOpFuture::Local(f) => f.block(),
+            CollectiveReduceScatterIntoBufferOpFuture::Done => {
+                already_completed("CollectiveReduceScatterIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1942,6 +2184,9 @@ impl<T: Remote, B: AsLamellarBuffer<T>> CollectiveReduceScatterIntoBufferOpHandl
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterIntoBufferOpFuture::RofiC(f) => f.spawn(),
             CollectiveReduceScatterIntoBufferOpFuture::Local(f) => f.spawn(),
+            CollectiveReduceScatterIntoBufferOpFuture::Done => {
+                already_completed("CollectiveReduceScatterIntoBufferOpHandle")
+            }
             _ => unreachable!(),
         }
     }
@@ -1951,8 +2196,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveReduceScatterIntoBu
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             CollectiveReduceScatterIntoBufferOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -1969,8 +2214,18 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for CollectiveReduceScatterIntoBu
             #[cfg(feature = "enable-rofi-c")]
             CollectiveReduceScatterIntoBufferOpFutureProj::RofiC(f) => f.poll(cx),
             CollectiveReduceScatterIntoBufferOpFutureProj::Local(f) => f.poll(cx),
+            CollectiveReduceScatterIntoBufferOpFutureProj::Done => {
+                already_completed("CollectiveReduceScatterIntoBufferOpHandle")
+            }
             _ => unreachable!(),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future
+                .set(CollectiveReduceScatterIntoBufferOpFuture::Done);
         }
+        res
     }
 }
 

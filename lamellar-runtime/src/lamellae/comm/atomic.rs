@@ -1,3 +1,4 @@
+use super::already_completed;
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::atomic::{
     LibfabricBasicAtomicCompareExchangeFuture, LibfabricBasicAtomicFetchFuture,
@@ -155,6 +156,8 @@ pub(crate) enum AtomicOpFuture<T> {
     ShmemDistEmu(#[pin] ShmemDistEmuAtomicFuture<T>),
     Shmem(#[pin] ShmemAtomicFuture<T>),
     Local(#[pin] LocalAtomicFuture<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> AtomicOpHandle<T> {
@@ -176,6 +179,7 @@ impl<T: Remote> AtomicOpHandle<T> {
             AtomicOpFuture::ShmemDistEmu(f) => f.block(),
             AtomicOpFuture::Shmem(f) => f.block(),
             AtomicOpFuture::Local(f) => f.block(),
+            AtomicOpFuture::Done => already_completed("AtomicOpHandle"),
         }
     }
 
@@ -201,6 +205,7 @@ impl<T: Remote> AtomicOpHandle<T> {
             AtomicOpFuture::ShmemDistEmu(f) => f.spawn(),
             AtomicOpFuture::Shmem(f) => f.spawn(),
             AtomicOpFuture::Local(f) => f.spawn(),
+            AtomicOpFuture::Done => already_completed("AtomicOpHandle"),
         }
     }
 }
@@ -209,8 +214,8 @@ impl<T: Remote> Future for AtomicOpHandle<T> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             AtomicOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -226,7 +231,14 @@ impl<T: Remote> Future for AtomicOpHandle<T> {
             AtomicOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             AtomicOpFutureProj::Shmem(f) => f.poll(cx),
             AtomicOpFutureProj::Local(f) => f.poll(cx),
+            AtomicOpFutureProj::Done => already_completed("AtomicOpHandle"),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(AtomicOpFuture::Done);
         }
+        res
     }
 }
 
@@ -259,6 +271,8 @@ pub(crate) enum AtomicFetchOpFuture<T> {
     ShmemDistEmu(#[pin] ShmemDistEmuAtomicFetchFuture<T>),
     Shmem(#[pin] ShmemAtomicFetchFuture<T>),
     Local(#[pin] LocalAtomicFetchFuture<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> AtomicFetchOpHandle<T> {
@@ -280,6 +294,7 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
             AtomicFetchOpFuture::ShmemDistEmu(f) => f.block(),
             AtomicFetchOpFuture::Shmem(f) => f.block(),
             AtomicFetchOpFuture::Local(f) => f.block(),
+            AtomicFetchOpFuture::Done => already_completed("AtomicFetchOpHandle"),
         }
     }
 
@@ -305,6 +320,7 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
             AtomicFetchOpFuture::ShmemDistEmu(f) => f.spawn(),
             AtomicFetchOpFuture::Shmem(f) => f.spawn(),
             AtomicFetchOpFuture::Local(f) => f.spawn(),
+            AtomicFetchOpFuture::Done => already_completed("AtomicFetchOpHandle"),
         }
     }
 }
@@ -313,8 +329,8 @@ impl<T: Remote> Future for AtomicFetchOpHandle<T> {
     type Output = T;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             AtomicFetchOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -330,7 +346,14 @@ impl<T: Remote> Future for AtomicFetchOpHandle<T> {
             AtomicFetchOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             AtomicFetchOpFutureProj::Shmem(f) => f.poll(cx),
             AtomicFetchOpFutureProj::Local(f) => f.poll(cx),
+            AtomicFetchOpFutureProj::Done => already_completed("AtomicFetchOpHandle"),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(AtomicFetchOpFuture::Done);
         }
+        res
     }
 }
 
@@ -365,6 +388,8 @@ pub(crate) enum AtomicCompareExchangeFuture<T> {
     ShmemDistEmu(#[pin] ShmemDistEmuAtomicCompareExchangeFuture<T>),
     Shmem(#[pin] ShmemAtomicCompareExchangeFuture<T>),
     Local(#[pin] LocalAtomicCompareExchangeFuture<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
@@ -388,6 +413,7 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFuture::ShmemDistEmu(f) => f.block(),
             AtomicCompareExchangeFuture::Shmem(f) => f.block(),
             AtomicCompareExchangeFuture::Local(f) => f.block(),
+            AtomicCompareExchangeFuture::Done => already_completed("AtomicCompareExchangeOpHandle"),
         }
     }
 
@@ -414,6 +440,7 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFuture::ShmemDistEmu(f) => f.spawn(),
             AtomicCompareExchangeFuture::Shmem(f) => f.spawn(),
             AtomicCompareExchangeFuture::Local(f) => f.spawn(),
+            AtomicCompareExchangeFuture::Done => already_completed("AtomicCompareExchangeOpHandle"),
         }
     }
 }
@@ -422,8 +449,8 @@ impl<T: Remote + PartialEq> Future for AtomicCompareExchangeOpHandle<T> {
     type Output = Result<T, T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             AtomicCompareExchangeFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -439,7 +466,16 @@ impl<T: Remote + PartialEq> Future for AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFutureProj::ShmemDistEmu(f) => f.poll(cx),
             AtomicCompareExchangeFutureProj::Shmem(f) => f.poll(cx),
             AtomicCompareExchangeFutureProj::Local(f) => f.poll(cx),
+            AtomicCompareExchangeFutureProj::Done => {
+                already_completed("AtomicCompareExchangeOpHandle")
+            }
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(AtomicCompareExchangeFuture::Done);
         }
+        res
     }
 }
 
