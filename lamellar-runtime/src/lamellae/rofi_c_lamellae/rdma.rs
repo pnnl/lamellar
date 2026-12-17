@@ -79,6 +79,10 @@ impl<T: Remote> RofiCPutFuture<T> {
     }
 
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &self.op {
             AllocOp::Put(pe, src) => self.exec_put_val(*pe, src),
             AllocOp::PutBuf(pe, src) => self.exec_put_buf(*pe, src),
@@ -161,6 +165,10 @@ pub(crate) struct RofiCGetFuture<T: Remote> {
 
 impl<T: Remote> RofiCGetFuture<T> {
     fn exec_at(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!("rofi_c get at: {:?} {:?}", self.pe, self.offset);
         let src = (self.addr.0 + self.offset * std::mem::size_of::<T>()) as usize;
         if self.pe == self.my_pe {
@@ -276,6 +284,10 @@ pub(crate) struct RofiCGetBufferFuture<T: Remote> {
 
 impl<T: Remote> RofiCGetBufferFuture<T> {
     fn exec_at(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!("rofi_c get buffer at: {:?} {:?}", self.pe, self.offset);
         let src = (self.addr.0 + self.offset * std::mem::size_of::<T>()) as usize;
         if self.pe == self.my_pe {
@@ -394,6 +406,10 @@ pub(crate) struct RofiCGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
 
 impl<T: Remote, B: AsLamellarBuffer<T>> RofiCGetIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = (self.addr.0 + self.offset * std::mem::size_of::<T>()) as usize;
         if self.pe == self.my_pe {
             unsafe {
@@ -480,6 +496,28 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for RofiCGetIntoBufferFuture<T, B
 // from `CommAllocInner::Raw`. That change lives in shared modules; here we
 // only provide the backend futures and conversions.
 
+/// L3: whether C ROFI injects a put of `bytes` (`rofi_transport_put`: `len < inject_size` goes to `fi_inject_write`). An
+/// unmanaged put (no handle; completion is only promised by a later `wait_all`, barrier or `wait`, see the
+/// `CommAllocRdma` contract) need not wait for an injected put before returning:
+/// - Buffer reuse: `fi_inject_write` copies the payload before it returns ("the data buffer may be reused immediately"),
+///   so the by-value source on this stack frame may be dropped as soon as `rofi_c_put` returns. That was the only reason
+///   for the wait. A put that is not injected still reads the source after `rofi_put` returns, and still waits.
+/// - Completion accounting: an injected put is still counted (`pending_put_cntr`, and the put counter it is bound to),
+///   so the next `wait_all`/`wait`/barrier covers it exactly as before; errors are reported there.
+/// - Ordering: the old per-put wait was never an ordering guarantee between the puts a caller had in flight (those were
+///   always unordered), only "this put has landed before the next operation of this thread is issued". The callers of
+///   the unmanaged by-value forms do not need that: the command queues write a slot only after its owner has released
+///   it (the Free acknowledgement, which the owner sends only after it consumed the command), the owner checks each
+///   command with a hash, and a sender's next action on the command's data waits for that acknowledgement (the
+///   pool-allocation handshake sends its Clear only after the collective pool allocation, which a peer enters only
+///   once it has seen this PE's Alloc command); the barrier,
+///   Darc state, team drop and panic paths call `wait_rma`/`thread_wait`/`wait_all` after their puts. The libfabric
+///   backend has used this rule for its unmanaged puts (`put_unmanaged`: wait only when `size >= inject_size`) all
+///   along.
+fn put_is_injected(bytes: usize) -> bool {
+    bytes < rofi_c_inject_size()
+}
+
 impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
     unsafe fn put<T: Remote>(
         &self,
@@ -516,8 +554,13 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
                 self.start()
             );
             unsafe { rofi_c_put(std::slice::from_ref(&src), dst, pe).expect("rofi_c_put failed") }
-            // `src` is a stack local that rofi does not copy, so it must complete before we return.
-            self.wait().expect("rofi_c_wait failed");
+            // L3: wait here only when the put was not injected. This is the path of the active-message command and
+            // acknowledgement words (command queues), the barrier and Darc flag words and the team-drop words.
+            if !put_is_injected(std::mem::size_of::<T>()) {
+                // `src` is a stack local that a non-injected put reads after rofi_put returns, so it must complete
+                // before we return.
+                self.wait().expect("rofi_c_wait failed");
+            }
         } else {
             trace!("rofi_c put unmanaged val locally addr: {:x?}", self.start());
             unsafe { std::ptr::copy(&raw const src, dst as *mut T, 1) }
@@ -646,8 +689,11 @@ impl CommAllocRdma for crate::lamellae::rofi_c_lamellae::fabric::RofiCAlloc {
                 unsafe { std::ptr::copy(&raw const src, dst as *mut T, 1) }
             }
         }
-        // `src` is a stack local that rofi does not copy, so every put must complete before we return.
-        self.wait().expect("rofi_c_wait failed");
+        // L3: as in `put_unmanaged`: only a put that was not injected still reads the stack local `src` after rofi_put
+        // returns, so only then must every put complete before we return.
+        if !put_is_injected(std::mem::size_of::<T>()) {
+            self.wait().expect("rofi_c_wait failed");
+        }
     }
 
     unsafe fn put_all_buffer<T: Remote>(

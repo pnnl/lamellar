@@ -55,6 +55,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveAllReduceFuture<T: Remote> {
 
 impl<T: Remote> LibfabricSafeBasicCollectiveAllReduceFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
         //     self.op,
@@ -154,6 +158,10 @@ impl<T: Remote, B: AsLamellarBuffer<T>>
     LibfabricSafeBasicCollectiveAllReduceIntoBufferFuture<T, B>
 {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
         //     self.op,
@@ -255,6 +263,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveAllReduceInPlaceFuture<
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSafeBasicCollectiveAllReduceInPlaceFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // println!(
         //     "performing collective reduce op: {:?} in place ",
         //     self.op,
@@ -350,6 +362,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveReduceFuture<T: Remote> {
 
 impl<T: Remote> LibfabricSafeBasicCollectiveReduceFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
         LibfabricSafeBasicAlloc::reduce_inner(
@@ -451,6 +467,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveReduceIntoBufferFuture<
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSafeBasicCollectiveReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
         LibfabricSafeBasicAlloc::reduce_inner(
@@ -760,6 +780,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveAllGatherFuture<T: Remote> {
 
 impl<T: Remote> LibfabricSafeBasicCollectiveAllGatherFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         //println!(
         //     "performing collective gather result ptr: {:?} ",
@@ -850,6 +874,10 @@ impl<T: Remote, B: AsLamellarBuffer<T>>
     LibfabricSafeBasicCollectiveAllGatherIntoBufferFuture<T, B>
 {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
@@ -946,6 +974,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveGatherFuture<T: Remote> {
 
 impl<T: Remote> LibfabricSafeBasicCollectiveGatherFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
         LibfabricSafeBasicAlloc::gather_inner(&self.alloc, src, self.target.as_mut_slice(), false)
@@ -1040,6 +1072,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveGatherIntoBufferFuture<
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSafeBasicCollectiveGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
         LibfabricSafeBasicAlloc::gather_inner(&self.alloc, src, self.target.as_mut_slice(), false)
@@ -1126,6 +1162,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveAllToAllFuture<T: Remote> {
 
 impl<T: Remote> LibfabricSafeBasicCollectiveAllToAllFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // let result_ptr = self.result.as_mut_ptr();
         // println!(
         //     "performing collective gather result ptr: {:?} ",
@@ -1214,6 +1254,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveAllToAllIntoBufferFuture<
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSafeBasicCollectiveAllToAllIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
         //     self.op,
@@ -1306,6 +1350,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveBroadcastFuture<T: Remote> {
 
 impl<T: Remote> LibfabricSafeBasicCollectiveBroadcastFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_mut_slice() };
         // let result_ptr = self.result.as_mut_ptr();
         // println!(
@@ -1410,6 +1458,10 @@ impl<T: Remote, B: AsLamellarBuffer<T>>
     LibfabricSafeBasicCollectiveBroadcastIntoBufferFuture<T, B>
 {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_mut_slice() };
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
@@ -1504,6 +1556,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveScatterFuture<T: Remote> {
 
 impl<T: Remote> LibfabricSafeBasicCollectiveScatterFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_slice() };
         // let result_ptr = self.result.as_mut_ptr();
         // println!(
@@ -1598,6 +1654,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveScatterIntoBufferFuture<
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricSafeBasicCollectiveScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_slice() };
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
@@ -1693,6 +1753,10 @@ pub(crate) struct LibfabricSafeBasicCollectiveReduceScatterFuture<T: Remote> {
 
 impl<T: Remote> LibfabricSafeBasicCollectiveReduceScatterFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_slice() };
         let src = &alloc_slice[self.index..self.index + self.len];
         // let result_ptr = self.result.as_mut_ptr();
@@ -1797,6 +1861,10 @@ impl<T: Remote, B: AsLamellarBuffer<T>>
     LibfabricSafeBasicCollectiveReduceScatterIntoBufferFuture<T, B>
 {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_slice() };
         let src = &alloc_slice[self.index..self.index + self.len];
         // println!(

@@ -1,3 +1,4 @@
+use super::already_completed;
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::atomic::{
     LibfabricBasicAtomicCompareExchangeFuture, LibfabricBasicAtomicFetchFuture,
@@ -155,6 +156,8 @@ pub(crate) enum AtomicOpFuture<T> {
     ShmemDistEmu(#[pin] ShmemDistEmuAtomicFuture<T>),
     Shmem(#[pin] ShmemAtomicFuture<T>),
     Local(#[pin] LocalAtomicFuture<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> AtomicOpHandle<T> {
@@ -176,6 +179,7 @@ impl<T: Remote> AtomicOpHandle<T> {
             AtomicOpFuture::ShmemDistEmu(f) => f.block(),
             AtomicOpFuture::Shmem(f) => f.block(),
             AtomicOpFuture::Local(f) => f.block(),
+            AtomicOpFuture::Done => already_completed("AtomicOpHandle"),
         }
     }
 
@@ -201,6 +205,7 @@ impl<T: Remote> AtomicOpHandle<T> {
             AtomicOpFuture::ShmemDistEmu(f) => f.spawn(),
             AtomicOpFuture::Shmem(f) => f.spawn(),
             AtomicOpFuture::Local(f) => f.spawn(),
+            AtomicOpFuture::Done => already_completed("AtomicOpHandle"),
         }
     }
 }
@@ -209,8 +214,8 @@ impl<T: Remote> Future for AtomicOpHandle<T> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             AtomicOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -226,7 +231,14 @@ impl<T: Remote> Future for AtomicOpHandle<T> {
             AtomicOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             AtomicOpFutureProj::Shmem(f) => f.poll(cx),
             AtomicOpFutureProj::Local(f) => f.poll(cx),
+            AtomicOpFutureProj::Done => already_completed("AtomicOpHandle"),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(AtomicOpFuture::Done);
         }
+        res
     }
 }
 
@@ -259,6 +271,8 @@ pub(crate) enum AtomicFetchOpFuture<T> {
     ShmemDistEmu(#[pin] ShmemDistEmuAtomicFetchFuture<T>),
     Shmem(#[pin] ShmemAtomicFetchFuture<T>),
     Local(#[pin] LocalAtomicFetchFuture<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> AtomicFetchOpHandle<T> {
@@ -280,6 +294,7 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
             AtomicFetchOpFuture::ShmemDistEmu(f) => f.block(),
             AtomicFetchOpFuture::Shmem(f) => f.block(),
             AtomicFetchOpFuture::Local(f) => f.block(),
+            AtomicFetchOpFuture::Done => already_completed("AtomicFetchOpHandle"),
         }
     }
 
@@ -305,6 +320,7 @@ impl<T: Remote> AtomicFetchOpHandle<T> {
             AtomicFetchOpFuture::ShmemDistEmu(f) => f.spawn(),
             AtomicFetchOpFuture::Shmem(f) => f.spawn(),
             AtomicFetchOpFuture::Local(f) => f.spawn(),
+            AtomicFetchOpFuture::Done => already_completed("AtomicFetchOpHandle"),
         }
     }
 }
@@ -313,8 +329,8 @@ impl<T: Remote> Future for AtomicFetchOpHandle<T> {
     type Output = T;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             AtomicFetchOpFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -330,7 +346,14 @@ impl<T: Remote> Future for AtomicFetchOpHandle<T> {
             AtomicFetchOpFutureProj::ShmemDistEmu(f) => f.poll(cx),
             AtomicFetchOpFutureProj::Shmem(f) => f.poll(cx),
             AtomicFetchOpFutureProj::Local(f) => f.poll(cx),
+            AtomicFetchOpFutureProj::Done => already_completed("AtomicFetchOpHandle"),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(AtomicFetchOpFuture::Done);
         }
+        res
     }
 }
 
@@ -365,6 +388,8 @@ pub(crate) enum AtomicCompareExchangeFuture<T> {
     ShmemDistEmu(#[pin] ShmemDistEmuAtomicCompareExchangeFuture<T>),
     Shmem(#[pin] ShmemAtomicCompareExchangeFuture<T>),
     Local(#[pin] LocalAtomicCompareExchangeFuture<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
@@ -388,6 +413,7 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFuture::ShmemDistEmu(f) => f.block(),
             AtomicCompareExchangeFuture::Shmem(f) => f.block(),
             AtomicCompareExchangeFuture::Local(f) => f.block(),
+            AtomicCompareExchangeFuture::Done => already_completed("AtomicCompareExchangeOpHandle"),
         }
     }
 
@@ -414,6 +440,7 @@ impl<T: Remote + PartialEq> AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFuture::ShmemDistEmu(f) => f.spawn(),
             AtomicCompareExchangeFuture::Shmem(f) => f.spawn(),
             AtomicCompareExchangeFuture::Local(f) => f.spawn(),
+            AtomicCompareExchangeFuture::Done => already_completed("AtomicCompareExchangeOpHandle"),
         }
     }
 }
@@ -422,8 +449,8 @@ impl<T: Remote + PartialEq> Future for AtomicCompareExchangeOpHandle<T> {
     type Output = Result<T, T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             AtomicCompareExchangeFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -439,11 +466,28 @@ impl<T: Remote + PartialEq> Future for AtomicCompareExchangeOpHandle<T> {
             AtomicCompareExchangeFutureProj::ShmemDistEmu(f) => f.poll(cx),
             AtomicCompareExchangeFutureProj::Shmem(f) => f.poll(cx),
             AtomicCompareExchangeFutureProj::Local(f) => f.poll(cx),
+            AtomicCompareExchangeFutureProj::Done => {
+                already_completed("AtomicCompareExchangeOpHandle")
+            }
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(AtomicCompareExchangeFuture::Done);
         }
+        res
     }
 }
 
 // we need to pin box the values in the AtomicOp because these will be passed as input to the remote operation, and their address need to remain stable for the duration of the operation,
+//
+// LF-ATOMOP1: this is what makes a network atomic's operand outlive every move of the future that owns it. The
+// ticketed libfabric atomics post `src()`, a pointer into this box, without FI_INJECT, so the provider may read it at
+// any time until the op's completion is seen. `block()` moves its future into the
+// `block_in_place` closure after posting, and an `Unpin` handle can be moved by its owner between polls; neither
+// moves the box's contents. The box is freed with the future, after completion (or in its `Drop`, which waits for
+// the op first, LF-COLLDROP1). Keep every operand boxed: an inline `T` here would give the provider a stale pointer
+// after such a move. A compile-time assertion below and the `operand_address_survives_moves` test check this.
 // #[allow(dead_code)]
 pub(crate) enum AtomicOp<T> {
     // Non-fetch operations
@@ -479,6 +523,11 @@ pub(crate) enum AtomicOp<T> {
     // Compare-and-swap  we have a CAS variant to report if the backend supports native CAS, but the actual old and new values will be passed directly to the CommAllocAtomic::atomic_compare_exchange method rather than being stored in the AtomicOp variant
     Cas,
 }
+
+// LF-ATOMOP1: an `AtomicOp` holds its operand behind a pointer, never inline (see the comment on the type), so its
+// size does not grow with the operand's.
+const _: () =
+    assert!(std::mem::size_of::<AtomicOp<[u64; 8]>>() == std::mem::size_of::<AtomicOp<u8>>());
 
 /// The operation of an [`AtomicOp`] without its operand: what the capability checks (`CommInfo::atomic_op_avail`) take,
 /// so asking whether a backend supports an op for `T` needs no `T` value. There is no `Sub`: every backend implements
@@ -1093,6 +1142,7 @@ unsafe fn typed_atomic_compare_exchange<A: AsAtomic, T: Copy>(
 mod tests {
     use super::AtomicOp;
     use std::num::NonZeroU64;
+    use std::pin::Pin;
 
     fn assert_zero_filled<T>() {
         let AtomicOp::Read(zero) = AtomicOp::<T>::read() else {
@@ -1168,5 +1218,66 @@ mod tests {
         struct Pair(u8, u8);
         let op = AtomicOp::Sub(Box::pin(Pair(1, 2))).sub_as_sum();
         assert!(matches!(op, AtomicOp::Sub(_)), "{op:?}");
+    }
+
+    /// LF-ATOMOP1: the address a backend posts (`src()`) stays the same, and still holds the operand, when the op is
+    /// moved the ways a future that owns it is moved after posting (into a closure, a `Vec` that reallocates, a box),
+    /// for every variant that has an operand, and after `sub_as_sum`, with poison memory allocated in between.
+    // `AtomicOp::src()` exists only with a libfabric backend
+    #[cfg(any(
+        feature = "enable-libfabric-safe-basic",
+        feature = "enable-libfabric-basic",
+        feature = "enable-libfabric",
+    ))]
+    #[test]
+    fn operand_address_survives_moves() {
+        fn check(op: AtomicOp<u64>, want: u64) {
+            let posted = op.src();
+            // move it into a closure (as `block()` moves its future into `block_in_place`)
+            let op = (move || op)();
+            assert_eq!(op.src(), posted);
+            // into a Vec that then reallocates (freeing the storage it moved out of), with a poison allocation between
+            let mut v = vec![op];
+            let poison = vec![u64::MAX; 64];
+            v.reserve(1024);
+            assert_eq!(v[0].src(), posted);
+            drop(poison);
+            // into a box and out again
+            let op = *Box::new(v.pop().unwrap());
+            assert_eq!(op.src(), posted);
+            // SAFETY: `posted` points into the op's live operand box, which holds an initialised `u64` (or, for
+            // `Read`, the zero-filled placeholder).
+            assert_eq!(unsafe { *posted }, want);
+        }
+        let ops: Vec<fn(Pin<Box<u64>>) -> AtomicOp<u64>> = vec![
+            AtomicOp::Min,
+            AtomicOp::Max,
+            AtomicOp::Sum,
+            AtomicOp::Prod,
+            AtomicOp::BitOr,
+            AtomicOp::BitXor,
+            AtomicOp::BitAnd,
+            AtomicOp::Write,
+            AtomicOp::FetchMin,
+            AtomicOp::FetchMax,
+            AtomicOp::FetchSum,
+            AtomicOp::FetchProd,
+            AtomicOp::FetchBitOr,
+            AtomicOp::FetchBitXor,
+            AtomicOp::FetchBitAnd,
+        ];
+        for (i, make) in ops.into_iter().enumerate() {
+            let v = 0x1234_5678_0000 + i as u64;
+            check(make(Box::pin(v)), v);
+        }
+        check(
+            AtomicOp::Sub(Box::pin(5u64)).sub_as_sum(),
+            5u64.wrapping_neg(),
+        );
+        check(
+            AtomicOp::FetchSub(Box::pin(5u64)).sub_as_sum(),
+            5u64.wrapping_neg(),
+        );
+        check(AtomicOp::read(), 0);
     }
 }

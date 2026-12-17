@@ -1,3 +1,35 @@
+//! The communication layer shared by every backend: allocations, and the handles of one-sided (RDMA), atomic and
+//! collective operations.
+//!
+//! # Each op is posted once (OP-REPOST1)
+//!
+//! **Invariant: an operation is posted exactly once per handle.** A handle (`AtomicOpHandle`, `RdmaGetHandle`,
+//! `Collective*OpHandle`, ...) wraps one backend future, and that future posts its operation (the put, get, atomic or
+//! collective) the first time any of `poll`, `block` or `spawn` reaches it, and never again. Whatever reaches it later
+//! waits for the operation already in flight.
+//!
+//! Before this rule, a handle polled once (the op posted, `Pending`) and then blocked on, or spawned, posted the op a
+//! second time: atomics were applied twice, a put's first staging buffer was freed while the provider still read it,
+//! a get read twice into the same buffer, and a collective posted twice on one PE mismatched (or hung) every later
+//! collective of the team.
+//!
+//! How it holds:
+//! - Every backend future posts only from its posting function (`exec_op`, `exec_at`, `start`, or for the ucx staged
+//!   gets `issue`). That function returns at once when the future's `spawned` (`started`, `issued`) flag is set, and
+//!   sets it when it posts. `poll`, `block` and `spawn` all call it, so the second call of any combination is a
+//!   no-op. The flag is only ever set by the posting function, or right after it by its caller.
+//! - The wait after the post is the same either way: the future keeps what the post produced (tickets, requests, the
+//!   collective's in-flight state) until it has observed completion, so `block` after a `Pending` poll waits on that
+//!   (on libfabric, a collective that `poll` posted is waited for through its `CollInFlight` ticket, or by the
+//!   blocking `quiesce` in the default `fence` mode; see `CollInFlight::block_ticket`).
+//! - A handle whose `poll` returned `Ready` has handed out its output and becomes `Done`: its backend future is
+//!   dropped (it has completed, so nothing is still in flight), and a later `block`, `spawn` or `poll` panics with
+//!   [`already_completed`]'s message instead of reaching a backend future whose output, or whose op, is gone. Before,
+//!   such a call ran the op again on some backends, or returned an empty `Vec`.
+//! - `block` and `spawn` take the handle by value, so neither can be followed by anything.
+//!
+//! The array operation handles (`array::operations::handle`) follow the same rule on top of these.
+
 pub(crate) mod alloc;
 pub(crate) mod atomic;
 #[cfg(any(
@@ -374,4 +406,15 @@ pub(crate) trait CommInfo {
         AtomicDomain::Cpu
     }
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool;
+}
+
+/// OP-REPOST1: the panic of a handle used after its `poll` returned `Ready` (see the module docs, "Each op is posted
+/// once"). The output was handed out by that poll; the op is never run a second time to produce another.
+#[cold]
+#[track_caller]
+pub(crate) fn already_completed(handle: &str) -> ! {
+    panic!(
+        "{handle}: handle already completed and its output was taken (it was polled or awaited to completion before \
+         this call); an operation runs once per handle, so use the value that poll returned"
+    )
 }

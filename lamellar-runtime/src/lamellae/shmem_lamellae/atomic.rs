@@ -265,6 +265,10 @@ pub(crate) struct ShmemAtomicFuture<T> {
 
 impl<T: Remote> ShmemAtomicFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &self.dst {
             // SAFETY: every constructor asserted `offset + size_of::<T>() <= num_bytes()` for each `dst`.
             AtomicDst::One(dst) => unsafe { shm_atomic_op(&self.op, dst) },
@@ -327,6 +331,10 @@ pub(crate) struct ShmemAtomicFetchFuture<T> {
 
 impl<T: Remote> ShmemAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // SAFETY: the constructor asserted `offset + size_of::<T>() <= num_bytes()` for `dst`.
         self.result = MaybeUninit::new(unsafe { shm_atomic_fetch_op(&self.op, &self.dst) });
         self.spawned = true;
@@ -388,6 +396,10 @@ pub(crate) struct ShmemAtomicCompareExchangeFuture<T> {
 
 impl<T: Remote> ShmemAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // SAFETY: the constructor asserted `offset + size_of::<T>() <= num_bytes()` for `dst`.
         self.result =
             Some(unsafe { shm_atomic_compare_exchange(self.current, self.new, &self.dst) });

@@ -618,6 +618,14 @@ name = "network_atomic_ops_test"
 path = "tests/array/atomic_ops/network_atomic_ops_test.rs"
 
 [[example]]
+name = "network_atomic_move_test"
+path = "tests/array/atomic_ops/network_atomic_move_test.rs"
+
+[[example]]
+name = "op_repost_test"
+path = "tests/array/atomic_ops/op_repost_test.rs"
+
+[[example]]
 name = "single_thread_serve_check"
 path = "examples/misc/single_thread_serve_check.rs"
 
@@ -733,6 +741,10 @@ path = "tests/array/collective/sum_scatter_test.rs"
 [[example]]
 name = "collective_drop_test"
 path = "tests/array/collective/collective_drop_test.rs"
+
+[[example]]
+name = "coll_inflight_drop_test"
+path = "tests/memregion/collective/coll_inflight_drop_test.rs"
 
 [[example]]
 name = "prod_scatter_test"

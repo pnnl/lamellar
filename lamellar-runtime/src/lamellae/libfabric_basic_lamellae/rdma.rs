@@ -69,6 +69,10 @@ impl<T: Remote> LibfabricBasicPutFuture<T> {
     }
 
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let (src, registered): (&[T], bool) = match &self.op {
             AllocOp::Put(_, src) | AllocOp::PutAll(_, src) => (std::slice::from_ref(src), false),
             AllocOp::PutBuf(_, src) | AllocOp::PutAllBuf(_, src) => {
@@ -223,6 +227,10 @@ impl<T: Remote> LibfabricBasicGetFuture<T> {
 
     #[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!("getting at: {:?} {:?} ", self.pe, self.offset);
         unsafe {
             // Uninitialised destination: the staging block (registered scratch holding stale bytes) or `result`.
@@ -380,6 +388,10 @@ impl<T: Remote> LibfabricBasicGetBufferFuture<T> {
 
     #[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!("getting at: {:?} {:?} ", self.pe, self.offset);
         unsafe {
             // Uninitialised destination: the staging block (registered scratch holding stale bytes) or the spare
@@ -540,6 +552,10 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricBasicGetIntoBufferFuture<T, B> 
     }
 
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         unsafe {
             // The staging block is registered scratch holding stale bytes: the get writes it through a
             // `MaybeUninit<T>` view, and `copy_out` reads it as `[T]` only after completion.

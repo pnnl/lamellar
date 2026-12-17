@@ -1,3 +1,4 @@
+use super::already_completed;
 #[cfg(feature = "enable-libfabric-basic")]
 use crate::lamellae::libfabric_basic_lamellae::rdma::{
     LibfabricBasicGetBufferFuture, LibfabricBasicGetFuture, LibfabricBasicGetIntoBufferFuture,
@@ -122,6 +123,8 @@ pub(crate) enum RdmaPutFuture<T: Remote> {
     Shmem(#[pin] ShmemFuture<T>),
     // Local(#[pin] LocalFuture<T>),
     Local(#[pin] LocalFuture<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> RdmaHandle<T> {
@@ -143,6 +146,7 @@ impl<T: Remote> RdmaHandle<T> {
             RdmaPutFuture::ShmemDistEmu(f) => f.block(),
             RdmaPutFuture::Shmem(f) => f.block(),
             RdmaPutFuture::Local(f) => f.block(),
+            RdmaPutFuture::Done => already_completed("RdmaHandle"),
         }
     }
 
@@ -168,6 +172,7 @@ impl<T: Remote> RdmaHandle<T> {
             RdmaPutFuture::ShmemDistEmu(f) => f.spawn(),
             RdmaPutFuture::Shmem(f) => f.spawn(),
             RdmaPutFuture::Local(f) => f.spawn(),
+            RdmaPutFuture::Done => already_completed("RdmaHandle"),
         }
     }
 }
@@ -176,8 +181,8 @@ impl<T: Remote> Future for RdmaHandle<T> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaPutFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -193,7 +198,14 @@ impl<T: Remote> Future for RdmaHandle<T> {
             RdmaPutFutureProj::ShmemDistEmu(f) => f.poll(cx),
             RdmaPutFutureProj::Shmem(f) => f.poll(cx),
             RdmaPutFutureProj::Local(f) => f.poll(cx),
+            RdmaPutFutureProj::Done => already_completed("RdmaHandle"),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(RdmaPutFuture::Done);
         }
+        res
     }
 }
 
@@ -225,6 +237,8 @@ pub(crate) enum RdmaGetFuture<T: Remote> {
     ShmemDistEmu(#[pin] ShmemDistEmuGetFuture<T>),
     Shmem(#[pin] ShmemGetFuture<T>),
     Local(#[pin] LocalGetFuture<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> RdmaGetHandle<T> {
@@ -246,6 +260,7 @@ impl<T: Remote> RdmaGetHandle<T> {
             RdmaGetFuture::ShmemDistEmu(f) => f.block(),
             RdmaGetFuture::Shmem(f) => f.block(),
             RdmaGetFuture::Local(f) => f.block(),
+            RdmaGetFuture::Done => already_completed("RdmaGetHandle"),
         }
     }
 
@@ -271,6 +286,7 @@ impl<T: Remote> RdmaGetHandle<T> {
             RdmaGetFuture::ShmemDistEmu(f) => f.spawn(),
             RdmaGetFuture::Shmem(f) => f.spawn(),
             RdmaGetFuture::Local(f) => f.spawn(),
+            RdmaGetFuture::Done => already_completed("RdmaGetHandle"),
         }
     }
 }
@@ -279,8 +295,8 @@ impl<T: Remote> Future for RdmaGetHandle<T> {
     type Output = T;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -296,7 +312,14 @@ impl<T: Remote> Future for RdmaGetHandle<T> {
             RdmaGetFutureProj::ShmemDistEmu(f) => f.poll(cx),
             RdmaGetFutureProj::Shmem(f) => f.poll(cx),
             RdmaGetFutureProj::Local(f) => f.poll(cx),
+            RdmaGetFutureProj::Done => already_completed("RdmaGetHandle"),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(RdmaGetFuture::Done);
         }
+        res
     }
 }
 
@@ -328,6 +351,8 @@ pub(crate) enum RdmaGetBufferFuture<T: Remote> {
     ShmemDistEmu(#[pin] ShmemDistEmuGetBufferFuture<T>),
     Shmem(#[pin] ShmemGetBufferFuture<T>),
     Local(#[pin] LocalGetBufferFuture<T>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote> RdmaGetBufferHandle<T> {
@@ -349,6 +374,7 @@ impl<T: Remote> RdmaGetBufferHandle<T> {
             RdmaGetBufferFuture::ShmemDistEmu(f) => f.block(),
             RdmaGetBufferFuture::Shmem(f) => f.block(),
             RdmaGetBufferFuture::Local(f) => f.block(),
+            RdmaGetBufferFuture::Done => already_completed("RdmaGetBufferHandle"),
         }
     }
 
@@ -374,6 +400,7 @@ impl<T: Remote> RdmaGetBufferHandle<T> {
             RdmaGetBufferFuture::ShmemDistEmu(f) => f.spawn(),
             RdmaGetBufferFuture::Shmem(f) => f.spawn(),
             RdmaGetBufferFuture::Local(f) => f.spawn(),
+            RdmaGetBufferFuture::Done => already_completed("RdmaGetBufferHandle"),
         }
     }
 }
@@ -382,8 +409,8 @@ impl<T: Remote> Future for RdmaGetBufferHandle<T> {
     type Output = Vec<T>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetBufFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -399,7 +426,14 @@ impl<T: Remote> Future for RdmaGetBufferHandle<T> {
             RdmaGetBufFutureProj::ShmemDistEmu(f) => f.poll(cx),
             RdmaGetBufFutureProj::Shmem(f) => f.poll(cx),
             RdmaGetBufFutureProj::Local(f) => f.poll(cx),
+            RdmaGetBufFutureProj::Done => already_completed("RdmaGetBufferHandle"),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(RdmaGetBufferFuture::Done);
         }
+        res
     }
 }
 
@@ -432,6 +466,8 @@ pub(crate) enum RdmaGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
     Shmem(#[pin] ShmemGetIntoBufferFuture<T, B>),
     // Local(#[pin] LocalFuture<T>),
     Local(#[pin] LocalGetIntoBufferFuture<T, B>),
+    /// OP-REPOST1: `poll` returned the output (and the backend future was dropped); see `already_completed`.
+    Done,
 }
 
 impl<T: Remote, B: AsLamellarBuffer<T>> RdmaGetIntoBufferHandle<T, B> {
@@ -453,6 +489,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RdmaGetIntoBufferHandle<T, B> {
             RdmaGetIntoBufferFuture::ShmemDistEmu(f) => f.block(),
             RdmaGetIntoBufferFuture::Shmem(f) => f.block(),
             RdmaGetIntoBufferFuture::Local(f) => f.block(),
+            RdmaGetIntoBufferFuture::Done => already_completed("RdmaGetIntoBufferHandle"),
         }
     }
 
@@ -478,6 +515,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> RdmaGetIntoBufferHandle<T, B> {
             RdmaGetIntoBufferFuture::ShmemDistEmu(f) => f.spawn(),
             RdmaGetIntoBufferFuture::Shmem(f) => f.spawn(),
             RdmaGetIntoBufferFuture::Local(f) => f.spawn(),
+            RdmaGetIntoBufferFuture::Done => already_completed("RdmaGetIntoBufferHandle"),
         }
     }
 }
@@ -486,8 +524,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for RdmaGetIntoBufferHandle<T, B>
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.future.project() {
+        let mut this = self.project();
+        let res = match this.future.as_mut().project() {
             #[cfg(feature = "enable-libfabric-basic")]
             RdmaGetIntoBufferFutureProj::LibfabricBasic(f) => f.poll(cx),
             #[cfg(feature = "enable-libfabric")]
@@ -503,7 +541,14 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for RdmaGetIntoBufferHandle<T, B>
             RdmaGetIntoBufferFutureProj::ShmemDistEmu(f) => f.poll(cx),
             RdmaGetIntoBufferFutureProj::Shmem(f) => f.poll(cx),
             RdmaGetIntoBufferFutureProj::Local(f) => f.poll(cx),
+            RdmaGetIntoBufferFutureProj::Done => already_completed("RdmaGetIntoBufferHandle"),
+        };
+        // OP-REPOST1: the output is handed out once; a later `block`, `spawn` or `poll` panics instead of
+        // reaching the backend future, whose op must not run again
+        if res.is_ready() {
+            this.future.set(RdmaGetIntoBufferFuture::Done);
         }
+        res
     }
 }
 

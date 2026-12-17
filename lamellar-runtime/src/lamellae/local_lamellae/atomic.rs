@@ -36,6 +36,10 @@ pub(crate) struct LocalAtomicFuture<T> {
 
 impl<T: 'static> LocalAtomicFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let dst = self.alloc.atomic_addr::<T>(self.offset);
         net_atomic_op(&self.op, &dst);
         self.spawned = true;
@@ -90,6 +94,10 @@ pub(crate) struct LocalAtomicFetchFuture<T> {
 
 impl<T: Remote> LocalAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let dst = self.alloc.atomic_addr::<T>(self.offset);
         net_atomic_fetch_op(&self.op, &dst, self.result.as_mut_ptr());
 
@@ -154,6 +162,10 @@ pub(crate) struct LocalAtomicCompareExchangeFuture<T> {
 
 impl<T: Remote> LocalAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let dst = self.alloc.atomic_addr::<T>(self.offset);
         self.result = Some(net_atomic_compare_exchange(self.current, self.new, &dst));
         self.spawned = true;

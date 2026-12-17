@@ -5,7 +5,7 @@ use std::{
     ops::{Range, RangeFrom, RangeFull, RangeTo},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Poll, Waker},
 };
@@ -71,7 +71,65 @@ enum BarrierImpl {
     Pmi(Arc<dyn Pmi>),
 }
 
+/// C4: a provider capability query, a column of [`OptOfi::cap_cache`] (the element type is the row).
 #[derive(Clone, Copy)]
+enum CapQuery {
+    /// `atomic_avail`: the sum, read and compare-swap atomics together
+    Atomic,
+    /// `atomic_op_avail` of one operation
+    AtomicOp(AtomicOpKind),
+    /// `collective_avail`: the collective (index of its `CollectiveOpKind` variant, below [`CAP_COLL_OPS`]) and, for
+    /// the reductions, `1 +` the index of its `ReduceOp` (0 for the others; below [`CAP_REDUCE_OPS`])
+    Collective { op: usize, reduce: usize },
+}
+
+/// C4: `CollectiveOpKind` variants and `ReduceOp` variants + 1 (for "none") the cache has columns for.
+const CAP_COLL_OPS: usize = 9;
+const CAP_REDUCE_OPS: usize = 8;
+/// C4: columns of the capability cache: `Atomic`, one per `AtomicOpKind`, one per (collective, reduce op).
+const CAP_QUERIES: usize = 1 + AtomicOpKind::COUNT + CAP_COLL_OPS * CAP_REDUCE_OPS;
+/// C4: rows of the capability cache: the element types [`cap_type_index`] numbers, which are those
+/// `rust_type_to_fi_type` maps (any other type has no libfabric datatype, so every query is false without asking).
+const CAP_TYPES: usize = 14;
+
+impl CapQuery {
+    fn column(self) -> usize {
+        match self {
+            CapQuery::Atomic => 0,
+            CapQuery::AtomicOp(kind) => 1 + kind as usize,
+            CapQuery::Collective { op, reduce } => {
+                debug_assert!(op < CAP_COLL_OPS && reduce < CAP_REDUCE_OPS);
+                1 + AtomicOpKind::COUNT + op * CAP_REDUCE_OPS + reduce
+            }
+        }
+    }
+}
+
+/// C4: the row of `T` in the capability cache, `None` for a type `rust_type_to_fi_type` does not map. A chain of
+/// `TypeId` comparisons, which the compiler folds to a constant for each `T`.
+fn cap_type_index<T: 'static>() -> Option<usize> {
+    use std::any::TypeId;
+    let tid = TypeId::of::<T>();
+    let rows: [TypeId; CAP_TYPES] = [
+        TypeId::of::<u8>(),
+        TypeId::of::<u16>(),
+        TypeId::of::<u32>(),
+        TypeId::of::<u64>(),
+        TypeId::of::<usize>(),
+        TypeId::of::<u128>(),
+        TypeId::of::<i8>(),
+        TypeId::of::<i16>(),
+        TypeId::of::<i32>(),
+        TypeId::of::<i64>(),
+        TypeId::of::<isize>(),
+        TypeId::of::<i128>(),
+        TypeId::of::<f32>(),
+        TypeId::of::<f64>(),
+    ];
+    rows.iter().position(|t| *t == tid)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum AtomicOpKind {
     Min,
     Max,
@@ -85,6 +143,11 @@ enum AtomicOpKind {
     Cas,
 }
 
+impl AtomicOpKind {
+    /// number of variants (C4: columns of the capability cache)
+    const COUNT: usize = 10;
+}
+
 /// Per-op completion signal for the ticket-based (Stage 2) completion model. One `Ticket` is
 /// created per libfabric RMA/atomic op that requests `FI_COMPLETION`; its address is leaked
 /// (via [`TicketCtx`]) into that op's context so the CQ drain path can reclaim it and mark it
@@ -93,13 +156,19 @@ enum AtomicOpKind {
 pub(crate) struct Ticket {
     done: AtomicBool,
     waker: Mutex<Option<Waker>>,
+    /// LF-COLLDROP1: the buffers of a collective whose future was dropped before its completion was observed (see
+    /// `CollInFlight` in collective.rs). Set only while `done` is false, and `done` is set under this lock, so the
+    /// buffers are either dropped by the future itself (the collective had already completed) or taken by the
+    /// `progress()` call that completes the ticket, never both and never before the completion.
+    parked: Mutex<Option<Box<dyn Send>>>,
 }
 
 impl Ticket {
-    fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Ticket {
             done: AtomicBool::new(false),
             waker: Mutex::new(None),
+            parked: Mutex::new(None),
         })
     }
 
@@ -110,6 +179,7 @@ impl Ticket {
         Arc::new(Ticket {
             done: AtomicBool::new(true),
             waker: Mutex::new(None),
+            parked: Mutex::new(None),
         })
     }
 
@@ -142,6 +212,40 @@ impl Ticket {
             waker.wake();
         }
     }
+
+    /// LF-COLLDROP1: [`Self::complete`] for a collective's ticket. Returns the buffers its dropped future parked
+    /// ([`Self::park_until_done`]), which the provider no longer touches now. `progress()` holds the CQ lock, so it
+    /// hands them to `CommGroup::defer_drop` instead of dropping them there (their drop can wait for puts and gets,
+    /// which takes that lock).
+    fn complete_coll(&self) -> Option<Box<dyn Send>> {
+        let parked = {
+            let mut parked = self.parked.lock();
+            self.done.store(true, Ordering::Release);
+            parked.take()
+        };
+        if let Some(waker) = self.waker.lock().take() {
+            waker.wake();
+        }
+        parked
+    }
+
+    /// LF-COLLDROP1: keeps `keep` (the buffers a collective's provider may still read or write) alive until this
+    /// collective ticket is completed. If it already is, `keep` is dropped here, on the caller's thread; otherwise the
+    /// `progress()` call that completes the ticket takes it ([`Self::complete_coll`]). Never waits, so it is safe in a
+    /// `Drop`, during unwinding, and on a thread that must drive progress. Must not be called with the CQ lock held.
+    pub(crate) fn park_until_done(&self, keep: Box<dyn Send>) {
+        let mut parked = self.parked.lock();
+        if self.done.load(Ordering::Acquire) {
+            drop(parked);
+            drop(keep);
+        } else {
+            debug_assert!(
+                parked.is_none(),
+                "a collective ticket parks its buffers once"
+            );
+            *parked = Some(keep);
+        }
+    }
 }
 
 /// Wraps a leaked `Arc<Ticket>` pointer together with the `fi_context` storage the provider
@@ -157,6 +261,9 @@ struct TicketCtx {
     // would otherwise overrun this small heap box into `ticket` / the next chunk.
     fi_ctx: libfabric_sys::fi_context2,
     ticket: *const Ticket,
+    // C1: the op is a collective (`post_collective_ctx`), so its completion also counts in `coll_cnt_completed`, which
+    // `wait_for_collectives`/`poll_wait_for_collectives`/`collective_in_flight` compare with `coll_cnt_issued`
+    coll: bool,
 }
 
 impl TicketCtx {
@@ -164,24 +271,34 @@ impl TicketCtx {
     /// argument. Must be paired with exactly one [`Self::reclaim`] call (done by the CQ drain
     /// path) or the `Ticket` (and the small `TicketCtx` box) leaks forever.
     fn leak(ticket: Arc<Ticket>) -> *mut std::ffi::c_void {
+        Self::leak_kind(ticket, false)
+    }
+
+    /// [`Self::leak`] for a collective's context (C1, see the `coll` field).
+    fn leak_coll(ticket: Arc<Ticket>) -> *mut std::ffi::c_void {
+        Self::leak_kind(ticket, true)
+    }
+
+    fn leak_kind(ticket: Arc<Ticket>, coll: bool) -> *mut std::ffi::c_void {
         let boxed = Box::new(TicketCtx {
             fi_ctx: libfabric_sys::fi_context2 {
                 internal: [std::ptr::null_mut(); 8],
             },
             ticket: Arc::into_raw(ticket),
+            coll,
         });
         crate::lamellae::comm::TRACKED_INFLIGHT.fetch_add(1, Ordering::Relaxed);
         Box::into_raw(boxed).cast::<std::ffi::c_void>()
     }
 
-    /// Reverses [`Self::leak`]: reclaims the `Box<TicketCtx>` and the `Arc<Ticket>` it carried.
-    /// `ctx` must be a pointer produced by `leak` and not already reclaimed.
-    unsafe fn reclaim(ctx: *mut std::ffi::c_void) -> Arc<Ticket> {
+    /// Reverses [`Self::leak`]/[`Self::leak_coll`]: reclaims the `Box<TicketCtx>` and the `Arc<Ticket>` it carried, and
+    /// whether it was a collective's. `ctx` must be a pointer produced by `leak`/`leak_coll` and not already reclaimed.
+    unsafe fn reclaim(ctx: *mut std::ffi::c_void) -> (Arc<Ticket>, bool) {
         // SAFETY: `ctx` was produced by `leak` via `Box::into_raw` of a `TicketCtx` and has not been reclaimed yet (contract of `reclaim`).
         let boxed = unsafe { Box::from_raw(ctx.cast::<TicketCtx>()) };
         crate::lamellae::comm::TRACKED_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
         // SAFETY: `boxed.ticket` came from `Arc::into_raw` in `leak` and this is the single reclamation of that strong count.
-        unsafe { Arc::from_raw(boxed.ticket) }
+        (unsafe { Arc::from_raw(boxed.ticket) }, boxed.coll)
     }
 }
 
@@ -214,6 +331,13 @@ pub(crate) struct CommGroup {
     // FI_JOIN_COMPLETE contexts read by a waiter they didn't belong to. Belt-and-braces
     // with `join_lock`; checked before each EQ read.
     pending_join_events: Mutex<Vec<usize>>,
+    // LF-COLLDROP1: buffers of dropped collective futures whose collective has completed, taken from the ticket by
+    // `progress()` (which holds `lock`, so must not drop them itself) and dropped by `drain_deferred`, which runs with
+    // no CommGroup lock held. `deferred_len` is their number, so the drain is one atomic load when there are none. They
+    // can hold an `Arc<OptOfi>` (a `LibfabricAlloc`), so they must be drained before teardown: `OptOfi::quiesce`, which
+    // the team drop and `LibfabricComm::drop` both call, drains after waiting for every collective.
+    deferred: Mutex<Vec<Box<dyn Send>>>,
+    deferred_len: AtomicUsize,
 }
 
 unsafe impl Send for CommGroup {}
@@ -298,12 +422,40 @@ impl CommGroup {
             if entry.op_context.is_null() {
                 self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
             } else {
-                let ticket = unsafe { TicketCtx::reclaim(entry.op_context) };
-                ticket.complete();
+                let (ticket, coll) = unsafe { TicketCtx::reclaim(entry.op_context) };
+                if coll {
+                    // a ticketed collective (C1) still counts like every other collective, before its own waiter is
+                    // released
+                    self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
+                    // LF-COLLDROP1: the buffers of its dropped future, if any, can go now, but not under `self.lock`
+                    if let Some(parked) = ticket.complete_coll() {
+                        self.defer_drop(parked);
+                    }
+                } else {
+                    ticket.complete();
+                }
             }
         } else if ret != -(libfabric_sys::FI_EAGAIN as isize) {
             panic!("Error reading CQ: {} ({})", ret, self.decode_cq_error());
         }
+    }
+
+    /// LF-COLLDROP1: queue `parked` for [`Self::drain_deferred`]. Called from `progress()`, under `self.lock`.
+    fn defer_drop(&self, parked: Box<dyn Send>) {
+        self.deferred.lock().push(parked);
+        self.deferred_len.fetch_add(1, Ordering::Release);
+    }
+
+    /// LF-COLLDROP1: drops the buffers of completed collectives whose futures were dropped early. Must be called with
+    /// neither `self.lock` nor `self.coll_lock` held: the drops can free a `LibfabricAlloc` (which waits for puts and
+    /// gets) or a user buffer.
+    fn drain_deferred(&self) {
+        if self.deferred_len.load(Ordering::Acquire) == 0 {
+            return;
+        }
+        let parked = std::mem::take(&mut *self.deferred.lock());
+        self.deferred_len.fetch_sub(parked.len(), Ordering::AcqRel);
+        drop(parked);
     }
 
     /// Drains and decodes a pending CQ error entry via `fi_cq_readerr`/`fi_cq_strerror`,
@@ -495,6 +647,22 @@ impl CommGroup {
     where
         F: FnMut() -> isize,
     {
+        self.post_collective_ctx(blocking, None, |_| fun())
+    }
+
+    /// [`Self::post_collective`], where `fun` posts with the context it is given. Without a ticket that is null, as
+    /// `post_collective` has always posted. With one (C1), it is a [`TicketCtx`] for `ticket`, which `progress()`
+    /// completes from this collective's own successful CQ entry (an error entry panics there instead), and still counts
+    /// in `coll_cnt_completed` like every collective.
+    fn post_collective_ctx<F>(&self, blocking: bool, ticket: Option<Arc<Ticket>>, mut fun: F)
+    where
+        F: FnMut(*mut std::ffi::c_void) -> isize,
+    {
+        // The context is created once: a post that returns FI_EAGAIN was not accepted, so the retry reuses it.
+        let ctx = match ticket {
+            Some(ticket) => TicketCtx::leak_coll(ticket),
+            None => std::ptr::null_mut(),
+        };
         // Non-blocking issues take it too (released right after issue) so no new
         // collective can slip in while a blocking waiter holds it; `issued == cnt` for the
         // whole wait, making `completed >= cnt` exact.
@@ -503,7 +671,7 @@ impl CommGroup {
         loop {
             let ret = {
                 let _lock = self.lock.lock();
-                let ret = fun();
+                let ret = fun(ctx);
                 if ret == -(libfabric_sys::FI_EAGAIN as isize) {
                     self.progress();
                 }
@@ -729,6 +897,41 @@ struct ParkedStaging {
     copy_out: Option<Box<dyn FnOnce(&Staging) + Send>>,
 }
 
+/// The libfabric provider family the backend asked `fi_getinfo` for, which only picks the hints (see `OptOfi::new`).
+/// What the backend does with the selected provider is decided from its fi_info at run time, never from the family
+/// name, so a provider that reports the same modes behaves the same:
+/// - `mr_mode & FI_MR_ENDPOINT`: every memory region is bound to the endpoint and enabled after registration
+///   (`bind_and_enable_mr_if_required`; CXI needs it, verbs does not).
+/// - `mr_mode & (FI_MR_VIRT_ADDR | FI_MR_BASIC)`: RMA and atomics name the remote virtual address (verbs); without it
+///   they name the byte offset into the remote memory region (CXI; `RemoteMemAddressInfo::rma_base`).
+/// - `caps & FI_COLLECTIVE`: the libfabric collectives (multicast groups, `fi_allgather` memory-region exchange, native
+///   barrier and collectives) are used; without it the PMI exchange, the RMA barrier and the put/get collectives are.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum ProviderFamily {
+    Verbs,
+    /// HPE Slingshot (`cxi`). UNTESTED on CXI hardware; collaborators to validate.
+    Cxi,
+}
+
+impl ProviderFamily {
+    /// `Cxi` when the requested provider list names `cxi`, otherwise `Verbs` (the backend's only family before).
+    fn requested(provider: Option<&str>) -> Self {
+        if provider.is_some_and(|p| p.split(';').any(|n| n.trim().eq_ignore_ascii_case("cxi"))) {
+            ProviderFamily::Cxi
+        } else {
+            ProviderFamily::Verbs
+        }
+    }
+
+    /// The provider name `fi_getinfo` entries are matched against.
+    fn name(self) -> &'static str {
+        match self {
+            ProviderFamily::Verbs => "verbs",
+            ProviderFamily::Cxi => "cxi",
+        }
+    }
+}
+
 pub(crate) struct OptOfi {
     pub(crate) num_pes: usize,
     pub(crate) my_pe: usize,
@@ -780,6 +983,19 @@ pub(crate) struct OptOfi {
     /// and Drop::drop below calls it too as a fallback for any other path that
     /// drops the last Arc<OptOfi> without going through comm.rs first.
     teardown_done: AtomicBool,
+    /// C4: answers of the provider capability queries (`atomic_avail`, `atomic_op_avail`, `collective_avail`) by element
+    /// type and query. They depend only on the domain and endpoint opened at start-up, so each is asked of the provider
+    /// once instead of before every atomic or collective (rofi_c caches its answers the same way).
+    /// One byte per (element type, query), `CAP_TYPES * CAP_QUERIES` of them: 0 = not asked yet, 1 = no, 2 = yes. Read
+    /// lock-free: `UnsafeArray` asks a dozen of these each time an array handle is rebuilt from its byte form, which
+    /// happens for every array active message, so a lookup must cost no more than the provider call it replaces.
+    cap_cache: Box<[AtomicU8]>,
+    /// The selected provider's `mr_mode` has FI_MR_VIRT_ADDR (or FI_MR_BASIC): RMA and atomics name the remote virtual
+    /// address (verbs). Otherwise they name the offset into the remote region (CXI). See `ProviderFamily`.
+    virt_addr: bool,
+    /// The selected provider has FI_COLLECTIVE: multicast groups, the `fi_allgather` memory-region exchange and the
+    /// native barrier and collectives are used. Otherwise none of them is (CXI). See `ProviderFamily`.
+    collectives: bool,
     /// Vestigial: was a contention signal for an earlier `Ticket::block()` design (now
     /// self-driven unconditionally, see `Ticket::block()`). Declared/initialized but no
     /// longer read anywhere.
@@ -828,29 +1044,74 @@ impl OptOfi {
         #[cfg(feature = "enable-on-node-shmem")]
         let job_id = my_pmi.job_id();
 
+        // The provider family is chosen at run time (C ROFI compiles it in with `__OFI_PROV_CXI__`): a requested
+        // provider (`LAMELLAR_ROFI_PROVIDER`) naming `cxi` gets the CXI hints, anything else the verbs hints, unchanged.
+        // Everything the backend does differently afterwards (endpoint-bound MRs, offset or virtual-address RMA targets,
+        // whether the libfabric collectives are used) is decided from the selected fi_info, see `ProviderFamily`.
+        let family = ProviderFamily::requested(provider);
         let info = unsafe {
             let hints = libfabric_sys::inlined_fi_allocinfo();
-            (*hints).caps = (libfabric_sys::FI_RMA
-                | libfabric_sys::FI_ATOMIC
-                | libfabric_sys::FI_COLLECTIVE) as u64;
-            (*hints).mode = libfabric_sys::FI_CONTEXT;
-            (*(*hints).ep_attr).type_ = libfabric_sys::fi_ep_type_FI_EP_RDM;
-            (*(*hints).domain_attr).threading = libfabric_sys::fi_threading_FI_THREAD_SAFE;
-            // (*(*hints).domain_attr).control_progress = libfabric_sys::fi_progress_FI_PROGRESS_AUTO as u8;
-            libfabric_sys::compat::set_domain_data_progress(
-                (*hints).domain_attr,
-                libfabric_sys::fi_progress_FI_PROGRESS_MANUAL,
-            );
-            // verbs doesn't need FI_MR_ENDPOINT (that's for rxd/shm-style providers);
-            // bind_and_enable_mr_if_required() below stays as a no-op guard regardless.
-            (*(*hints).domain_attr).mr_mode = (libfabric_sys::FI_MR_PROV_KEY
-                | libfabric_sys::FI_MR_VIRT_ADDR
-                | libfabric_sys::FI_MR_ALLOCATED)
-                as i32;
-            (*(*hints).domain_attr).resource_mgmt = libfabric_sys::fi_resource_mgmt_FI_RM_ENABLED;
-            (*(*hints).tx_attr).tclass = libfabric_sys::FI_TC_LOW_LATENCY;
-            (*(*hints).tx_attr).op_flags = (libfabric_sys::FI_DELIVERY_COMPLETE) as u64;
-            (*hints).addr_format = libfabric_sys::FI_FORMAT_UNSPEC;
+            match family {
+                ProviderFamily::Verbs => {
+                    (*hints).caps = (libfabric_sys::FI_RMA
+                        | libfabric_sys::FI_ATOMIC
+                        | libfabric_sys::FI_COLLECTIVE) as u64;
+                    (*hints).mode = libfabric_sys::FI_CONTEXT;
+                    (*(*hints).ep_attr).type_ = libfabric_sys::fi_ep_type_FI_EP_RDM;
+                    (*(*hints).domain_attr).threading = libfabric_sys::fi_threading_FI_THREAD_SAFE;
+                    // (*(*hints).domain_attr).control_progress = libfabric_sys::fi_progress_FI_PROGRESS_AUTO as u8;
+                    libfabric_sys::compat::set_domain_data_progress(
+                        (*hints).domain_attr,
+                        libfabric_sys::fi_progress_FI_PROGRESS_MANUAL,
+                    );
+                    // verbs doesn't need FI_MR_ENDPOINT (CXI does, see below);
+                    // bind_and_enable_mr_if_required() stays a no-op guard for verbs.
+                    (*(*hints).domain_attr).mr_mode = (libfabric_sys::FI_MR_PROV_KEY
+                        | libfabric_sys::FI_MR_VIRT_ADDR
+                        | libfabric_sys::FI_MR_ALLOCATED)
+                        as i32;
+                    (*(*hints).domain_attr).resource_mgmt =
+                        libfabric_sys::fi_resource_mgmt_FI_RM_ENABLED;
+                    (*(*hints).tx_attr).tclass = libfabric_sys::FI_TC_LOW_LATENCY;
+                    (*(*hints).tx_attr).op_flags = (libfabric_sys::FI_DELIVERY_COMPLETE) as u64;
+                    (*hints).addr_format = libfabric_sys::FI_FORMAT_UNSPEC;
+                }
+                ProviderFamily::Cxi => {
+                    // UNTESTED on CXI hardware. The hints of C ROFI's `__OFI_PROV_CXI__` build (core.c), except:
+                    // - caps: RMA and atomics, which is all this backend needs (C ROFI leaves caps unset and gets every
+                    //   capability). FI_COLLECTIVE is not requested: CXI's hardware collectives need fabric-manager
+                    //   set-up, and without it the backend runs the put/get collectives, the PMI memory-region
+                    //   exchange and the RMA barrier (it checks `caps & FI_COLLECTIVE` of the selected info).
+                    // - FI_THREAD_SAFE and an RDM endpoint, as for verbs: the backend issues from many threads without
+                    //   a global lock (C ROFI keeps the provider default, FI_THREAD_DOMAIN behind its own lock).
+                    // - op_flags FI_DELIVERY_COMPLETE, as for verbs. C ROFI keeps CXI's default (FI_TRANSMIT_COMPLETE,
+                    //   lower latency; its notes ask whether that breaks Lamellar). This backend's blocking puts and
+                    //   atomics promise that the target has applied the operation when they return (see
+                    //   `post_put_inject`), which is delivery completion.
+                    // The rest as C ROFI: prov_name "cxi" (freed by fi_freeinfo, so malloc'd), endpoint-bound,
+                    // provider-keyed, allocated MRs with no FI_MR_VIRT_ADDR (so RMA targets are offsets into the
+                    // remote region, see `RemoteMemAddressInfo::rma_base`), manual data and control progress, and a
+                    // 4096-entry transmit queue (a hard cap on CXI). Mode 0, as C ROFI's CXI hints (no FI_CONTEXT).
+                    (*(*hints).fabric_attr).prov_name = libc::strdup(c"cxi".as_ptr());
+                    (*hints).caps = (libfabric_sys::FI_RMA | libfabric_sys::FI_ATOMIC) as u64;
+                    (*hints).mode = 0;
+                    (*(*hints).ep_attr).type_ = libfabric_sys::fi_ep_type_FI_EP_RDM;
+                    (*(*hints).domain_attr).threading = libfabric_sys::fi_threading_FI_THREAD_SAFE;
+                    (*(*hints).domain_attr).control_progress =
+                        libfabric_sys::fi_progress_FI_PROGRESS_MANUAL;
+                    libfabric_sys::compat::set_domain_data_progress(
+                        (*hints).domain_attr,
+                        libfabric_sys::fi_progress_FI_PROGRESS_MANUAL,
+                    );
+                    (*(*hints).domain_attr).mr_mode = (libfabric_sys::FI_MR_ENDPOINT
+                        | libfabric_sys::FI_MR_ALLOCATED
+                        | libfabric_sys::FI_MR_PROV_KEY)
+                        .cast_signed();
+                    (*(*hints).tx_attr).size = 4096;
+                    (*(*hints).tx_attr).op_flags = (libfabric_sys::FI_DELIVERY_COMPLETE) as u64;
+                    (*hints).addr_format = libfabric_sys::FI_FORMAT_UNSPEC;
+                }
+            }
             let version = (2 << 16) | 7; // FI_VERSION(2, 7): the release vendored by libfabric-src
             let mut c_info = MaybeUninit::<*mut libfabric_sys::fi_info>::uninit();
             let ret = libfabric_sys::fi_getinfo(
@@ -867,15 +1128,15 @@ impl OptOfi {
                 Err(FabricError::InitError(-ret as u32))?;
             }
             let info = c_info.assume_init();
-            // verbs-only backend: no provider-fallback ceremony, always require "verbs".
-            let _ = provider;
+            // No provider-fallback ceremony: the first entry of the requested family ("verbs" unless `cxi` was asked
+            // for), in the requested domain if one was given.
             let mut curr_info = info;
             while !curr_info.is_null() {
                 if !std::ffi::CStr::from_ptr((*curr_info).fabric_attr.as_ref().unwrap().prov_name)
                     .to_str()
                     .unwrap()
                     .split(';')
-                    .any(|p| p == "verbs")
+                    .any(|p| p == family.name())
                 {
                     curr_info = (*curr_info).next;
                     continue;
@@ -895,7 +1156,10 @@ impl OptOfi {
             if curr_info.is_null() {
                 libfabric_sys::fi_freeinfo(hints);
                 libfabric_sys::fi_freeinfo(info);
-                eprintln!("No libfabric \"verbs\" provider available (domain={domain:?})");
+                eprintln!(
+                    "No libfabric \"{}\" provider available (domain={domain:?})",
+                    family.name()
+                );
                 Err(FabricError::InitError(libfabric_sys::FI_ENODATA))?;
             }
             // `curr_info` is a non-null entry of the list returned by `fi_getinfo`, whose provider name is a valid C string.
@@ -911,21 +1175,38 @@ impl OptOfi {
                 Err(FabricError::InitError(libfabric_sys::FI_ENOMEM))?;
             }
 
-            let base_caps = (libfabric_sys::FI_RMA
-                | libfabric_sys::FI_WRITE
-                | libfabric_sys::FI_READ
-                | libfabric_sys::FI_REMOTE_WRITE
-                | libfabric_sys::FI_REMOTE_READ
-                | libfabric_sys::FI_ATOMIC
-                | libfabric_sys::FI_COLLECTIVE) as u64;
-            (*ret).caps = base_caps;
-            (*ret).mode = 0;
-            (*(*ret).tx_attr).mode = 0;
-            (*(*ret).tx_attr).size = 1024;
-            (*(*ret).tx_attr).caps = base_caps;
-            (*(*ret).rx_attr).mode = 0;
-            (*(*ret).rx_attr).size = 1024;
-            (*(*ret).rx_attr).caps = (libfabric_sys::FI_RECV | libfabric_sys::FI_COLLECTIVE) as u64;
+            match family {
+                ProviderFamily::Verbs => {
+                    let base_caps = (libfabric_sys::FI_RMA
+                        | libfabric_sys::FI_WRITE
+                        | libfabric_sys::FI_READ
+                        | libfabric_sys::FI_REMOTE_WRITE
+                        | libfabric_sys::FI_REMOTE_READ
+                        | libfabric_sys::FI_ATOMIC
+                        | libfabric_sys::FI_COLLECTIVE) as u64;
+                    (*ret).caps = base_caps;
+                    (*ret).mode = 0;
+                    (*(*ret).tx_attr).mode = 0;
+                    (*(*ret).tx_attr).size = 1024;
+                    (*(*ret).tx_attr).caps = base_caps;
+                    (*(*ret).rx_attr).mode = 0;
+                    (*(*ret).rx_attr).size = 1024;
+                    (*(*ret).rx_attr).caps =
+                        (libfabric_sys::FI_RECV | libfabric_sys::FI_COLLECTIVE) as u64;
+                }
+                ProviderFamily::Cxi => {
+                    // UNTESTED on CXI hardware. C ROFI uses the CXI entry as returned, with only the endpoint's
+                    // context counts taken from the domain (transport.c, as libfabric's own CXI tests do); so here.
+                    (*(*ret).ep_attr).tx_ctx_cnt = (*(*ret).domain_attr).tx_ctx_cnt;
+                    (*(*ret).ep_attr).rx_ctx_cnt = (*(*ret).domain_attr).rx_ctx_cnt;
+                    // Not requested (see the hints); dropped too if the provider adds it, so the endpoint is never
+                    // opened for hardware collectives that the job did not set up.
+                    let coll = libfabric_sys::FI_COLLECTIVE as u64;
+                    (*ret).caps &= !coll;
+                    (*(*ret).tx_attr).caps &= !coll;
+                    (*(*ret).rx_attr).caps &= !coll;
+                }
+            }
 
             ret
         };
@@ -1210,6 +1491,31 @@ impl OptOfi {
             mapped_addresses
         };
 
+        // See `ProviderFamily`: what the selected provider needs, read from its fi_info.
+        // SAFETY: `info` is the fi_info selected above (non-null, with valid attr sub-structs), owned by the comm group.
+        let (virt_addr, collectives) = unsafe {
+            let mr_mode = (*(*info).domain_attr).mr_mode.cast_unsigned();
+            (
+                mr_mode & (libfabric_sys::FI_MR_VIRT_ADDR | libfabric_sys::compat::FI_MR_BASIC)
+                    != 0,
+                (*info).caps & libfabric_sys::FI_COLLECTIVE as u64 != 0,
+            )
+        };
+        if family != ProviderFamily::Verbs && my_pmi.rank() == 0 {
+            // printed once per job, for the testers of the CXI path (nothing changes or prints on verbs)
+            eprintln!(
+                "[LAMELLAR WARNING] libfabric backend on provider family {:?} (untested on this hardware): RMA targets \
+                 are {}, libfabric collectives {}",
+                family,
+                if virt_addr {
+                    "virtual addresses"
+                } else {
+                    "region offsets"
+                },
+                if collectives { "on" } else { "off" }
+            );
+        }
+
         let comm_group = CommGroup {
             mapped_addresses,
             ep,
@@ -1227,6 +1533,8 @@ impl OptOfi {
             coll_lock: Mutex::new(()),
             join_lock: Mutex::new(()),
             pending_join_events: Mutex::new(Vec::new()),
+            deferred: Mutex::new(Vec::new()),
+            deferred_len: AtomicUsize::new(0),
             barrier_impl: RwLock::new(BarrierImpl::Pmi(my_pmi.clone())),
         };
 
@@ -1237,7 +1545,7 @@ impl OptOfi {
         // join/allgather without `comm_group.lock` (the coll provider's work queues are
         // unlocked, see `post_collective`) and from joining a new group per allocation (see
         // `mr_exchange_groups`), both fixed.
-        let mr_exchange_via_collective = {
+        let mr_exchange_via_collective = collectives && {
             let data_type = rust_type_to_fi_type::<u64>().expect("u64 must map to an fi_datatype");
             let mut attr = libfabric_sys::fi_collective_attr {
                 op: 0,
@@ -1278,10 +1586,32 @@ impl OptOfi {
             staging: OnceLock::new(),
             staging_parked: Mutex::new(Vec::new()),
             teardown_done: AtomicBool::new(false),
+            cap_cache: (0..CAP_TYPES * CAP_QUERIES)
+                .map(|_| AtomicU8::new(0))
+                .collect(),
+            virt_addr,
+            collectives,
             blocked_count: AtomicUsize::new(0),
         });
 
         Ok(ofi)
+    }
+
+    /// C4: the cached answer of `query` for element type `T`, asking the provider (`ask`) only the first time. Two threads
+    /// asking at once may both call `ask`; they get the same answer.
+    fn cached_cap<T: 'static>(&self, query: CapQuery, ask: impl FnOnce() -> bool) -> bool {
+        let Some(row) = cap_type_index::<T>() else {
+            return ask();
+        };
+        let slot = &self.cap_cache[row * CAP_QUERIES + query.column()];
+        match slot.load(Ordering::Relaxed) {
+            0 => {
+                let avail = ask();
+                slot.store(if avail { 2 } else { 1 }, Ordering::Relaxed);
+                avail
+            }
+            v => v == 2,
+        }
     }
 
     fn atomic_avail_inner<T: 'static>(&self) -> bool {
@@ -1368,6 +1698,10 @@ impl OptOfi {
     }
 
     pub(crate) fn atomic_avail<T: 'static>(&self) -> bool {
+        self.cached_cap::<T>(CapQuery::Atomic, || self.atomic_avail_uncached::<T>())
+    }
+
+    fn atomic_avail_uncached<T: 'static>(&self) -> bool {
         let id = std::any::TypeId::of::<T>();
         if id == std::any::TypeId::of::<u8>() {
             self.atomic_avail_inner::<u8>()
@@ -1407,7 +1741,12 @@ impl OptOfi {
             AtomicOpType::Write => AtomicOpKind::Write,
             AtomicOpType::Cas => AtomicOpKind::Cas,
         };
+        self.cached_cap::<T>(CapQuery::AtomicOp(op_kind), || {
+            self.atomic_op_avail_uncached::<T>(op_kind)
+        })
+    }
 
+    fn atomic_op_avail_uncached<T: 'static>(&self, op_kind: AtomicOpKind) -> bool {
         let id = std::any::TypeId::of::<T>();
         if id == std::any::TypeId::of::<u8>() {
             self.atomic_op_avail_inner::<u8>(op_kind)
@@ -1435,6 +1774,21 @@ impl OptOfi {
     }
 
     pub(crate) fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool {
+        // no multicast groups without FI_COLLECTIVE (see `alloc_mc_group`)
+        if !self.collectives {
+            return false;
+        }
+        let op_index = match op {
+            CollectiveOpKind::Barrier => 0,
+            CollectiveOpKind::Broadcast => 1,
+            CollectiveOpKind::AllToAll => 2,
+            CollectiveOpKind::AllReduce(_) => 3,
+            CollectiveOpKind::AllGather => 4,
+            CollectiveOpKind::ReduceScatter(_) => 5,
+            CollectiveOpKind::Reduce(_) => 6,
+            CollectiveOpKind::Scatter => 7,
+            CollectiveOpKind::Gather => 8,
+        };
         let (fi_op, reduce_op) = match op {
             CollectiveOpKind::Barrier => (libfabric_sys::fi_collective_op_FI_BARRIER, None),
             CollectiveOpKind::Broadcast => (libfabric_sys::fi_collective_op_FI_BROADCAST, None),
@@ -1466,6 +1820,16 @@ impl OptOfi {
             mode: 0,
         };
 
+        let reduce_index = match &reduce_op {
+            None => 0,
+            Some(ReduceOp::Min) => 1,
+            Some(ReduceOp::Max) => 2,
+            Some(ReduceOp::Sum) => 3,
+            Some(ReduceOp::Prod) => 4,
+            Some(ReduceOp::BitAnd) => 5,
+            Some(ReduceOp::BitOr) => 6,
+            Some(ReduceOp::BitXor) => 7,
+        };
         if let Some(reduce_op) = reduce_op {
             let reduce_fi_op = match reduce_op {
                 ReduceOp::Min => libfabric_sys::fi_op_FI_MIN,
@@ -1478,13 +1842,28 @@ impl OptOfi {
             };
             attr.op = reduce_fi_op;
         }
-        return unsafe {
-            libfabric_sys::inlined_fi_query_collective(self.domain, fi_op, &raw mut attr, 0)
-        } == 0;
+        let query = CapQuery::Collective {
+            op: op_index,
+            reduce: reduce_index,
+        };
+        self.cached_cap::<T>(query, || {
+            // SAFETY: `self.domain` is the domain opened at start-up, live until teardown, and `attr` is an initialised
+            // local the provider may write during the call.
+            (unsafe {
+                libfabric_sys::inlined_fi_query_collective(self.domain, fi_op, &raw mut attr, 0)
+            }) == 0
+        })
     }
 
     /// Returns the cached multicast group for `pes`, joining it on first use. Allocations must
     /// go through this rather than `create_mc_group`: see `mr_exchange_groups` (cid exhaustion).
+    /// The multicast group an allocation over `pes` runs its native collectives on: [`Self::cached_mc_group`], or none
+    /// when the provider has no libfabric collectives (CXI, see `ProviderFamily`). Without one, `collective_avail` is
+    /// false, so the allocation's collectives take the put/get path and never reach a native collective.
+    fn alloc_mc_group(&self, pes: &[usize]) -> Option<Arc<RawMcGroup>> {
+        self.collectives.then(|| self.cached_mc_group(pes))
+    }
+
     fn cached_mc_group(&self, pes: &[usize]) -> Arc<RawMcGroup> {
         self.mr_exchange_groups
             .lock()
@@ -1577,14 +1956,11 @@ impl OptOfi {
         mr: *mut libfabric_sys::fid_mr,
         token: u64,
     ) -> Vec<u8> {
-        let addr = if unsafe { (*(*self.comm_group.info_entry).domain_attr).mr_mode }
-            & (libfabric_sys::FI_MR_VIRT_ADDR | libfabric_sys::compat::FI_MR_BASIC) as i32
-            != 0
-        {
-            mem.as_ptr() as u64
-        } else {
-            0u64
-        };
+        // The region's virtual address, whatever the addressing mode: peers translate addresses between PEs with it
+        // (`AllocInfoManager::local_addr`/`remote_addr`), which needs one distinct range per region. With
+        // FI_MR_VIRT_ADDR (verbs) it is also what RMA names; without it (CXI) RMA names an offset from it, see
+        // `RemoteMemAddressInfo::rma_base`. (It was 0 without FI_MR_VIRT_ADDR, which no provider used here.)
+        let addr = mem.as_ptr() as u64;
 
         let addr_size = std::mem::size_of_val(mem);
 
@@ -1694,6 +2070,8 @@ impl OptOfi {
             }
             RemoteMemAddressInfo {
                 mem_address: key_addr as *const u8,
+                mr_base: key_addr as *const u8,
+                virt_addr: self.virt_addr,
                 key: mapped_key,
                 len: addr_len as usize,
             }
@@ -1705,6 +2083,8 @@ impl OptOfi {
             };
             RemoteMemAddressInfo {
                 mem_address: key_addr as *const u8,
+                mr_base: key_addr as *const u8,
+                virt_addr: self.virt_addr,
                 key: key_mapped,
                 len: addr_len as usize,
             }
@@ -1833,13 +2213,18 @@ impl OptOfi {
             mode: 0,
         };
 
-        let err = unsafe {
-            libfabric_sys::inlined_fi_query_collective(
-                self.domain,
-                libfabric_sys::fi_collective_op_FI_BARRIER,
-                &raw mut coll_attr,
-                0,
-            )
+        // Without FI_COLLECTIVE (CXI, see `ProviderFamily`) the RMA barrier, without asking the provider.
+        let err = if self.collectives {
+            unsafe {
+                libfabric_sys::inlined_fi_query_collective(
+                    self.domain,
+                    libfabric_sys::fi_collective_op_FI_BARRIER,
+                    &raw mut coll_attr,
+                    0,
+                )
+            }
+        } else {
+            -(libfabric_sys::FI_ENOSYS.cast_signed())
         };
 
         if err != 0 {
@@ -2112,7 +2497,7 @@ impl OptOfi {
             ref_cnts: [AtomicUsize::new(0), AtomicUsize::new(0)],
         }));
         // registration is collective over every PE, so the world group serves the collectives of this range too
-        let mcast_group = self.cached_mc_group(&(0..self.num_pes).collect::<Vec<_>>());
+        let mcast_group = self.alloc_mc_group(&(0..self.num_pes).collect::<Vec<_>>());
         let alloc = LibfabricAlloc::new(
             self.clone(),
             mem,
@@ -2125,7 +2510,7 @@ impl OptOfi {
             len,
             0, // no padding: the ref count is not stored in this memory
             self.alloc_manager.clone(),
-            Some(mcast_group),
+            mcast_group,
         )
         .map_err(|e| AllocError::FabricAllocationError(e))?;
         self.alloc_manager.insert(alloc.clone());
@@ -2287,7 +2672,7 @@ impl OptOfi {
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let _ = tokens;
 
-        let mcast_group = self.cached_mc_group(&(0..self.num_pes).collect::<Vec<_>>());
+        let mcast_group = self.alloc_mc_group(&(0..self.num_pes).collect::<Vec<_>>());
 
         let alloc = LibfabricAlloc::new(
             self.clone(),
@@ -2301,7 +2686,7 @@ impl OptOfi {
             data_size,
             padding,
             self.alloc_manager.clone(),
-            Some(mcast_group),
+            mcast_group,
         )
         .map_err(|e| AllocError::FabricAllocationError(e))?;
         self.alloc_manager.insert(alloc.clone());
@@ -2384,7 +2769,7 @@ impl OptOfi {
 
         let (remote_alloc_infos, _) = self.exchange_mr_info(pes, mem_slice, mr, mr_key, 0);
 
-        let mcast_group = self.cached_mc_group(pes);
+        let mcast_group = self.alloc_mc_group(pes);
 
         let alloc = LibfabricAlloc::new(
             self.clone(),
@@ -2398,7 +2783,7 @@ impl OptOfi {
             data_size,
             padding,
             self.alloc_manager.clone(),
-            Some(mcast_group),
+            mcast_group,
         )
         .map_err(|e| AllocError::FabricAllocationError(e))?;
         self.alloc_manager.insert(alloc.clone());
@@ -2529,6 +2914,7 @@ impl OptOfi {
     pub(crate) fn wait_all(&self) {
         self.comm_group.wait_rma();
         self.release_parked();
+        self.comm_group.drain_deferred();
     }
 
     pub(crate) fn thread_wait(&self) {
@@ -2540,10 +2926,48 @@ impl OptOfi {
     pub(crate) fn quiesce(&self) {
         self.comm_group.wait_all();
         self.release_parked();
+        // LF-COLLDROP1: every collective has completed, so this drops every parked collective buffer (and the
+        // `Arc<OptOfi>` they may hold) before a team drop or the backend teardown goes on
+        self.comm_group.drain_deferred();
+    }
+
+    /// C1: the completion ticket for a blocking collective, when `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own`; `None` (the
+    /// default, `fence`) keeps the collective on the null context it has always been posted with.
+    pub(crate) fn blocking_collective_ticket(&self) -> Option<Arc<Ticket>> {
+        crate::env_var::libfabric_collective_wait_own().then(Ticket::new)
+    }
+
+    /// C1: the wait of a blocking collective, given the ticket it was posted with (from
+    /// [`Self::blocking_collective_ticket`]).
+    /// - `None` (default, `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=fence`): [`Self::quiesce`], which waits for every
+    ///   collective issued so far, this one included, and also for every put and get the PE has issued: a blocking
+    ///   collective has always also been a fence for earlier one-sided operations on this backend.
+    /// - `Some` (`own`): only this collective. Its ticket is completed by `progress()` from the collective's own
+    ///   successful CQ entry, so its result buffer is written once this returns. Earlier puts and gets may still be in
+    ///   flight; `wait_all` is the documented fence. Progress is made under `try_lock` (another waiter may hold the
+    ///   lock), and between tries the thread serves incoming messages or yields, as rofi_c's collective wait does.
+    pub(crate) fn wait_blocking_collective(&self, ticket: Option<&Ticket>) {
+        let Some(ticket) = ticket else {
+            self.quiesce();
+            return;
+        };
+        while !ticket.is_done() {
+            if let Some(_lock) = self.comm_group.lock.try_lock() {
+                self.comm_group.progress();
+            }
+            if ticket.is_done() {
+                break;
+            }
+            crate::lamellae::comm::serve_or_yield();
+        }
+        self.comm_group.drain_deferred();
     }
 
     pub(crate) fn poll_wait_for_collectives(&self) -> Poll<()> {
-        self.comm_group.poll_wait_for_collectives()
+        let ready = self.comm_group.poll_wait_for_collectives();
+        // LF-COLLDROP1: the CQ lock taken in there has been released
+        self.comm_group.drain_deferred();
+        ready
     }
 
     pub(crate) fn progress_all(&self) {
@@ -2863,7 +3287,13 @@ impl MemoryRange for RangeTo<usize> {
 
 #[derive(Clone)]
 pub(crate) struct RemoteMemAddressInfo {
+    /// The remote PE's virtual address of this (sub-)region.
     mem_address: *const u8,
+    /// The remote PE's virtual address of the start of the registered memory region this one lies in (kept through
+    /// `sub_region`).
+    mr_base: *const u8,
+    /// `OptOfi::virt_addr`: RMA names `mem_address` itself, else the offset `mem_address - mr_base`.
+    virt_addr: bool,
     len: usize,
     key: u64,
 }
@@ -2871,6 +3301,19 @@ pub(crate) struct RemoteMemAddressInfo {
 impl RemoteMemAddressInfo {
     pub(crate) fn mem_address(&self) -> *const u8 {
         self.mem_address
+    }
+
+    /// The target address an RMA or atomic on the start of this region passes to libfabric (add the byte offset into
+    /// the region to it). With FI_MR_VIRT_ADDR (verbs) that is the remote virtual address, `mem_address`, as always.
+    /// Without it (CXI; the R5/R6 fixes of C ROFI) the provider expects the offset from the start of the registered
+    /// region, which is the same on every PE only as an offset: so `mem_address - mr_base`, never a local address.
+    /// Not dereferenced locally.
+    pub(crate) fn rma_base(&self) -> *const u8 {
+        if self.virt_addr {
+            self.mem_address
+        } else {
+            (self.mem_address as usize - self.mr_base as usize) as *const u8
+        }
     }
 
     pub(crate) fn key(&self) -> u64 {
@@ -2914,6 +3357,8 @@ impl RemoteMemAddressInfo {
 
         Self {
             mem_address: unsafe { self.mem_address.add(start) },
+            mr_base: self.mr_base,
+            virt_addr: self.virt_addr,
             len,
             key: self.key.clone(),
         }
@@ -3568,7 +4013,7 @@ impl LibfabricAlloc {
         ));
 
         // SAFETY: `remote_dst`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
-        let mut remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let mut remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         debug!(
             "Inner Put: Remote destination address for PE {}: base_addr {:?} offset<T> {} size_of<T> {} len {} {:?}-{:?} {} bytes",
             pe,
@@ -3684,7 +4129,7 @@ impl LibfabricAlloc {
         ));
 
         // SAFETY: `remote_src`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
-        let mut remote_src_addr = unsafe { remote_alloc_info.mem_address.add(offset) };
+        let mut remote_src_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key;
         // trace!(
         //     "Inner Get: Remote destination address for PE {}: base_addr {:?} offset<T> {} size_of<T> {} len {} {:?}-{:?} {} bytes",
@@ -3807,7 +4252,7 @@ impl LibfabricAlloc {
         ));
 
         // SAFETY: `remote_src`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
-        let remote_src_addr = unsafe { remote_alloc_info.mem_address.add(offset) };
+        let remote_src_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key;
         let cg = &self.ofi.comm_group;
         let local_desc = self
@@ -3879,7 +4324,7 @@ impl LibfabricAlloc {
             pe
         ));
         // SAFETY: `remote_dst`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
-        let remote_dst_base = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_base = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
         let cg = &self.ofi.comm_group;
 
@@ -4000,7 +4445,7 @@ impl LibfabricAlloc {
             pe
         ));
         // SAFETY: `remote_src`-style pointer is only an address in the peer's registered region, never dereferenced locally; the assert on `offset + len <= num_bytes()` keeps the result inside that region.
-        let remote_src_base = unsafe { remote_alloc_info.mem_address.add(offset) };
+        let remote_src_base = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key;
         let cg = &self.ofi.comm_group;
 
@@ -4075,7 +4520,12 @@ impl LibfabricAlloc {
         offset: usize,
         op: &AtomicOp<T>,
         // fi_inject_atomic (below) generates no CQ entry, but the put counter still counts it, so a blocking
-        // atomic waits on that counter -- see post_put_inject's doc comment.
+        // atomic waits on that counter -- see post_put_inject's doc comment. LF-ATOMOP1: the counter invariant
+        // (every op counted in `put_cnt` bumps the write counter exactly once, on success) holds for an injected
+        // atomic on both providers we run: rxm (libfabric 2.7 `rxm_handle_atomic_resp`) bumps the tx counter on the
+        // target's response for every atomic, injected or not; cxi counts a non-fetch AMO on the write counter
+        // (`event_ct_ack`) on its IDC and DMA paths alike. The operand is copied at post (that is FI_INJECT's
+        // contract), so `op` may be a stack temporary of the caller.
         blocking: bool,
     ) {
         #[cfg(feature = "enable-on-node-shmem")]
@@ -4092,7 +4542,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
 
         match op {
@@ -4157,7 +4607,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
 
         let cg = &self.ofi.comm_group;
@@ -4231,7 +4681,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
 
         // let new = *(&new as *const T as *const OFI);
@@ -4263,6 +4713,16 @@ impl LibfabricAlloc {
     /// paths, skips `fi_inject_atomic` (no context, no completion) and always issues via
     /// `fi_atomicmsg` with `FI_COMPLETION`. Atomics operate on a single element, so exactly one
     /// `Ticket` is produced (already-done for the same-node-shmem fast path).
+    ///
+    /// LF-ATOMOP1: no `FI_INJECT` here, unlike the small ticketed puts. The operand need not be copied at post: it
+    /// is in the `AtomicOp`'s box, which the future keeps until the ticket is done (see the comment at the top of
+    /// atomic.rs). And `FI_INJECT | FI_COMPLETION` would break the ticket on rxm: libfabric 2.7's
+    /// `rxm_handle_atomic_resp` writes no CQ entry for an atomic posted with `FI_INJECT`, even with `FI_COMPLETION`
+    /// set (its RMA path does write one), so the ticket would never complete and `block`/`poll`/`Drop` would wait
+    /// forever, although the write counter still counts the op. cxi does report it, but copies the operand into an
+    /// internal buffer for `FI_INJECT` on its DMA path, and already copies it into the command on its IDC path, so
+    /// it gains nothing there either. Counters: the op is counted in `put_cnt` and bumps the write counter once on
+    /// completion on both providers, so `wait_all`/`quiesce` cover it as well.
     pub(crate) fn atomic_op_ticketed<T: 'static>(
         &self,
         pe: usize,
@@ -4283,7 +4743,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
 
         match op {
@@ -4369,7 +4829,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
 
         let cg = &self.ofi.comm_group;
@@ -4470,7 +4930,7 @@ impl LibfabricAlloc {
             "PE {} is not part of the sub allocation group",
             pe
         ));
-        let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
+        let remote_dst_addr = unsafe { remote_alloc_info.rma_base().add(offset) };
         let remote_key = remote_alloc_info.key();
         let cg = &self.ofi.comm_group;
 
@@ -4529,11 +4989,12 @@ impl LibfabricAlloc {
         op: &AllReduceOp,
         src_and_result: &mut [T],
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let dst = unsafe {
             std::slice::from_raw_parts_mut(src_and_result.as_mut_ptr(), src_and_result.len())
         };
-        self.allreduce_inner(op, src_and_result, dst, blocking)
+        self.allreduce_inner(op, src_and_result, dst, blocking, ticket)
     }
 
     pub(crate) fn allreduce_inner<T: 'static>(
@@ -4542,6 +5003,36 @@ impl LibfabricAlloc {
         src: &[T],
         result: &mut [T],
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
+    ) {
+        debug_assert!(result.len() >= src.len());
+        self.allreduce_raw(op, src, result.as_mut_ptr(), blocking, ticket)
+    }
+
+    /// [`Self::allreduce_inner`] into uninitialised storage (C2: the result of a blocking all-reduce is the spare
+    /// capacity of its `Vec`, not a zero-filled copy). The provider stores `src.len()` reduced `T`s into `result`;
+    /// nothing reads it before the collective completes, after which the caller may treat those elements as initialised.
+    pub(crate) fn allreduce_uninit<T: 'static>(
+        &self,
+        op: &AllReduceOp,
+        src: &[T],
+        result: &mut [MaybeUninit<T>],
+        blocking: bool,
+        ticket: Option<Arc<Ticket>>,
+    ) {
+        assert!(result.len() >= src.len());
+        self.allreduce_raw(op, src, result.as_mut_ptr().cast::<T>(), blocking, ticket)
+    }
+
+    /// `result` must be valid for `src.len()` writes of `T` until the collective completes; it is only handed to the
+    /// provider, never read here.
+    fn allreduce_raw<T: 'static>(
+        &self,
+        op: &AllReduceOp,
+        src: &[T],
+        result: *mut T,
+        blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         // let res = unsafe {&mut *(result as *mut [T] as *mut [OFI])};
         // let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
@@ -4550,19 +5041,19 @@ impl LibfabricAlloc {
             .mcast_group
             .as_ref()
             .expect("No multicast group for allreduce");
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_allreduce(
                 cg.ep,
                 src.as_ptr().cast(),
                 src.len(),
                 std::ptr::null_mut(),
-                result.as_mut_ptr().cast(),
+                result.cast(),
                 std::ptr::null_mut(),
                 mcast_group.coll_addr,
                 rust_type_to_fi_type::<T>().expect("Unsupported type for allreduce operation"),
                 op.into(),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
@@ -4583,7 +5074,39 @@ impl LibfabricAlloc {
     //     self.reduce_inner(op, slice_or_pe, blocking)
     // }
 
-    pub(crate) fn allgather_inner<T: 'static>(&self, src: &[T], result: &mut [T], blocking: bool) {
+    pub(crate) fn allgather_inner<T: 'static>(
+        &self,
+        src: &[T],
+        result: &mut [T],
+        blocking: bool,
+        ticket: Option<Arc<Ticket>>,
+    ) {
+        debug_assert!(result.len() >= src.len() * self.num_pes());
+        self.allgather_raw(src, result.as_mut_ptr(), blocking, ticket)
+    }
+
+    /// [`Self::allgather_inner`] into uninitialised storage (C2, see [`Self::allreduce_uninit`]): the provider stores
+    /// `src.len() * num_pes` gathered `T`s into `result`.
+    pub(crate) fn allgather_uninit<T: 'static>(
+        &self,
+        src: &[T],
+        result: &mut [MaybeUninit<T>],
+        blocking: bool,
+        ticket: Option<Arc<Ticket>>,
+    ) {
+        assert!(result.len() >= src.len() * self.num_pes());
+        self.allgather_raw(src, result.as_mut_ptr().cast::<T>(), blocking, ticket)
+    }
+
+    /// `result` must be valid for `src.len() * num_pes` writes of `T` until the collective completes; it is only handed
+    /// to the provider, never read here.
+    fn allgather_raw<T: 'static>(
+        &self,
+        src: &[T],
+        result: *mut T,
+        blocking: bool,
+        ticket: Option<Arc<Ticket>>,
+    ) {
         // let res = unsafe {&mut *(result as *mut [T] as *mut [OFI])};
         // let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
         let cg = &self.ofi.comm_group;
@@ -4591,23 +5114,29 @@ impl LibfabricAlloc {
             .mcast_group
             .as_ref()
             .expect("No multicast group for allgather");
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_allgather(
                 cg.ep,
                 src.as_ptr().cast(),
                 src.len(),
                 std::ptr::null_mut(),
-                result.as_mut_ptr().cast(),
+                result.cast(),
                 std::ptr::null_mut(),
                 mcast_group.coll_addr,
                 rust_type_to_fi_type::<T>().expect("Unsupported type for allgather operation"),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
 
-    pub(crate) fn alltoall_inner<T: 'static>(&self, src: &[T], result: &mut [T], blocking: bool) {
+    pub(crate) fn alltoall_inner<T: 'static>(
+        &self,
+        src: &[T],
+        result: &mut [T],
+        blocking: bool,
+        ticket: Option<Arc<Ticket>>,
+    ) {
         // let res = unsafe {&mut *(result as *mut [T] as *mut [OFI])};
         // let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
         let cg = &self.ofi.comm_group;
@@ -4615,7 +5144,7 @@ impl LibfabricAlloc {
             .mcast_group
             .as_ref()
             .expect("No multicast group for alltoall");
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_alltoall(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4626,7 +5155,7 @@ impl LibfabricAlloc {
                 mcast_group.coll_addr,
                 rust_type_to_fi_type::<T>().expect("Unsupported type for alltoall operation"),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
@@ -4637,6 +5166,7 @@ impl LibfabricAlloc {
         src: &[T],
         slice_or_pe: RootOrSliceMut<T>,
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let cg = &self.ofi.comm_group;
         let mcast_group = self
@@ -4657,7 +5187,7 @@ impl LibfabricAlloc {
                 res_buf
             }
         };
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_reduce(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4670,7 +5200,7 @@ impl LibfabricAlloc {
                 rust_type_to_fi_type::<T>().expect("Unsupported type for reduce operation"),
                 op.into(),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
@@ -4680,6 +5210,7 @@ impl LibfabricAlloc {
         src: &[T],
         slice_or_pe: RootOrSliceMut<T>,
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let cg = &self.ofi.comm_group;
         let mcast_group = self
@@ -4698,7 +5229,7 @@ impl LibfabricAlloc {
                 res_buf
             }
         };
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_gather(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4710,7 +5241,7 @@ impl LibfabricAlloc {
                 cg.mapped_addresses[root_pe],
                 rust_type_to_fi_type::<T>().expect("Unsupported type for gather operation"),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
@@ -4719,6 +5250,7 @@ impl LibfabricAlloc {
         &self,
         root_src: RootSrcOrSliceMut<T>,
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let cg = &self.ofi.comm_group;
         let mcast_group = self
@@ -4737,7 +5269,7 @@ impl LibfabricAlloc {
             is_root,
             blocking,
             |buf, blocking| {
-                cg.post_collective(blocking, || unsafe {
+                cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
                     libfabric_sys::inlined_fi_broadcast(
                         cg.ep,
                         buf.as_mut_ptr().cast(),
@@ -4748,7 +5280,7 @@ impl LibfabricAlloc {
                         rust_type_to_fi_type::<T>()
                             .expect("Unsupported type for broadcast operation"),
                         0,
-                        std::ptr::null_mut(),
+                        ctx,
                     )
                 })
             },
@@ -4760,6 +5292,7 @@ impl LibfabricAlloc {
         res: &mut [T],
         src_or_root_pe: RootSrcSliceOrNone<'_, T>,
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let cg = &self.ofi.comm_group;
         let mcast_group = self
@@ -4775,7 +5308,7 @@ impl LibfabricAlloc {
             ),
         };
 
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_scatter(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4787,7 +5320,7 @@ impl LibfabricAlloc {
                 cg.mapped_addresses[root_pe],
                 rust_type_to_fi_type::<T>().expect("Unsupported type for scatter operation"),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }
@@ -4798,13 +5331,14 @@ impl LibfabricAlloc {
         src: &[T],
         result: &mut [T],
         blocking: bool,
+        ticket: Option<Arc<Ticket>>,
     ) {
         let cg = &self.ofi.comm_group;
         let mcast_group = self
             .mcast_group
             .as_ref()
             .expect("No multicast group for allreduce");
-        cg.post_collective(blocking, || unsafe {
+        cg.post_collective_ctx(blocking, ticket, |ctx| unsafe {
             libfabric_sys::inlined_fi_reduce_scatter(
                 cg.ep,
                 src.as_ptr().cast(),
@@ -4816,7 +5350,7 @@ impl LibfabricAlloc {
                 rust_type_to_fi_type::<T>().expect("Unsupported type for reduce_scatter operation"),
                 op.into(),
                 0,
-                std::ptr::null_mut(),
+                ctx,
             )
         });
     }

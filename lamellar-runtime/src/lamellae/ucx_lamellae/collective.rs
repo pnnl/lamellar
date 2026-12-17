@@ -60,6 +60,10 @@ pub(crate) struct UcxCollectiveAllReduceFuture<T: Remote> {
 
 impl<T: Remote> UcxCollectiveAllReduceFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         let req = self
             .alloc
@@ -131,6 +135,10 @@ pub(crate) struct UcxCollectiveAllReduceIntoBufferFuture<T: Remote, B: AsLamella
 
 impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         let req = self
             .alloc
@@ -197,6 +205,10 @@ pub(crate) struct UcxCollectiveAllReduceInPlaceFuture<T: Remote, B: AsLamellarBu
 
 impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllReduceInPlaceFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let req = self
             .alloc
             .allreduce_inplace_inner(&self.op, self.result.as_mut_slice(), false)
@@ -262,6 +274,10 @@ pub(crate) struct UcxCollectiveReduceFuture<T: Remote> {
 
 impl<T: Remote> UcxCollectiveReduceFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         let req = self
             .alloc
@@ -343,6 +359,10 @@ pub(crate) struct UcxCollectiveReduceIntoBufferFuture<T: Remote, B: AsLamellarBu
 
 impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         let req = self
             .alloc
@@ -449,6 +469,10 @@ pub(crate) struct UcxCollectiveAllGatherFuture<T: Remote> {
 
 impl<T: Remote> UcxCollectiveAllGatherFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         let req = self
             .alloc
@@ -519,6 +543,10 @@ pub(crate) struct UcxCollectiveAllGatherIntoBufferFuture<T: Remote, B: AsLamella
 
 impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         let req = self
             .alloc
@@ -586,6 +614,10 @@ pub(crate) struct UcxCollectiveGatherFuture<T: Remote> {
 
 impl<T: Remote> UcxCollectiveGatherFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         let req = self
             .alloc
@@ -666,6 +698,10 @@ pub(crate) struct UcxCollectiveGatherIntoBufferFuture<T: Remote, B: AsLamellarBu
 
 impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         let req = self
             .alloc
@@ -731,6 +767,10 @@ pub(crate) struct UcxCollectiveAllToAllFuture<T: Remote> {
 
 impl<T: Remote> UcxCollectiveAllToAllFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         let req = self
             .alloc
@@ -801,6 +841,10 @@ pub(crate) struct UcxCollectiveAllToAllIntoBufferFuture<T: Remote, B: AsLamellar
 
 impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllToAllIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         let req = self
             .alloc
@@ -865,6 +909,10 @@ pub(crate) struct UcxCollectiveBroadcastFuture<T: Remote> {
 
 impl<T: Remote> UcxCollectiveBroadcastFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_mut_slice() };
         let req = self
             .alloc
@@ -944,6 +992,10 @@ pub(crate) struct UcxCollectiveBroadcastIntoBufferFuture<T: Remote, B: AsLamella
 
 impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveBroadcastIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_mut_slice() };
         let req = self
             .alloc
@@ -1011,6 +1063,10 @@ pub(crate) struct UcxCollectiveScatterFuture<T: Remote> {
 
 impl<T: Remote> UcxCollectiveScatterFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_slice() };
         let req = self
             .alloc
@@ -1085,6 +1141,10 @@ pub(crate) struct UcxCollectiveScatterIntoBufferFuture<T: Remote, B: AsLamellarB
 
 impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_slice() };
         let req = self
             .alloc
@@ -1155,6 +1215,10 @@ pub(crate) struct UcxCollectiveReduceScatterFuture<T: Remote> {
 
 impl<T: Remote> UcxCollectiveReduceScatterFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_slice() };
         let src = &alloc_slice[self.index..self.index + self.len];
         let req = self
@@ -1227,6 +1291,10 @@ pub(crate) struct UcxCollectiveReduceScatterIntoBufferFuture<T: Remote, B: AsLam
 
 impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveReduceScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let alloc_slice = unsafe { self.alloc.as_slice() };
         let src = &alloc_slice[self.index..self.index + self.len];
         let req = self

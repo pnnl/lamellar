@@ -39,6 +39,10 @@ pub(crate) struct LocalFuture<T: Remote> {
 
 impl<T: Remote> LocalFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &mut self.op {
             AllocOp::Put(src) => {
                 // SAFETY: the memregion RDMA contract makes the caller exclude other accesses to the destination elements.
@@ -106,6 +110,10 @@ pub(crate) struct LocalGetFuture<T> {
 impl<T: Remote> LocalGetFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = self.alloc.elem_ptr::<T>(self.index, 1);
         // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s. `elem_ptr` checked the bounds; the read is unaligned-safe.
         self.result = MaybeUninit::new(unsafe { src.read_unaligned() });
@@ -172,6 +180,10 @@ pub(crate) struct LocalGetBufferFuture<T> {
 impl<T: Remote> LocalGetBufferFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s.
         self.result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
 
@@ -231,6 +243,10 @@ pub(crate) struct LocalGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalGetIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // SAFETY: the memregion RDMA contract makes the caller exclude writes to the source elements, which hold valid `T`s.
         unsafe {
             self.alloc

@@ -42,6 +42,11 @@ pub(crate) struct UcxAtomicFuture<T> {
 
 impl<T: Remote + Send + 'static> UcxAtomicFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
+        self.spawned = true;
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
             self.op, self.offset
@@ -133,6 +138,10 @@ pub(crate) struct UcxAtomicFetchFuture<T> {
 
 impl<T: Remote + Send + 'static> UcxAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
             self.op, self.offset
@@ -166,8 +175,16 @@ impl<T: Remote + Send + 'static> UcxAtomicFetchFuture<T> {
 #[pinned_drop]
 impl<T> PinnedDrop for UcxAtomicFetchFuture<T> {
     fn drop(self: Pin<&mut Self>) {
-        if !self.spawned {
+        let this = self.project();
+        if !*this.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
+        } else if let Some(request) = this.request.take() {
+            // UCX-DROP1: UCX writes the old value into `result` when the op completes, so a future dropped in flight
+            // (after a Pending poll: a `select!`, a timeout, an aborted task) waits for it before `result` is freed
+            // (the operand and compare values were copied when the op was posted). The wait is local: a fetch or
+            // compare-and-swap completes without the target PE posting anything, so it cannot deadlock. A request
+            // that `poll` already saw complete is resolved and returns at once; `block` took its request.
+            let _ = request.wait();
         }
     }
 }
@@ -229,6 +246,10 @@ pub(crate) struct UcxAtomicCompareExchangeFuture<T> {
 
 impl<T: Remote + Send + PartialEq + 'static> UcxAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // Pre-initialize result with `new` (UCX CSWAP uses reply_buf as both Z input and result output)
         *self.result = self.new;
         self.request = UcxAlloc::inner_atomic_compare_exchange_op(
@@ -261,8 +282,16 @@ impl<T: Remote + Send + PartialEq + 'static> UcxAtomicCompareExchangeFuture<T> {
 #[pinned_drop]
 impl<T> PinnedDrop for UcxAtomicCompareExchangeFuture<T> {
     fn drop(self: Pin<&mut Self>) {
-        if !self.spawned {
+        let this = self.project();
+        if !*this.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
+        } else if let Some(request) = this.request.take() {
+            // UCX-DROP1: UCX writes the old value into `result` when the op completes, so a future dropped in flight
+            // (after a Pending poll: a `select!`, a timeout, an aborted task) waits for it before `result` is freed
+            // (the operand and compare values were copied when the op was posted). The wait is local: a fetch or
+            // compare-and-swap completes without the target PE posting anything, so it cannot deadlock. A request
+            // that `poll` already saw complete is resolved and returns at once; `block` took its request.
+            let _ = request.wait();
         }
     }
 }

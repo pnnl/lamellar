@@ -34,17 +34,21 @@ pub(crate) struct ShmemDistEmuAtomicFuture<T> {
 }
 
 impl<T: 'static> ShmemDistEmuAtomicFuture<T> {
-    pub(crate) fn block(mut self) {
+    fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         for dst in &self.dst {
             net_atomic_op(&self.op, dst);
         }
         self.spawned = true;
     }
+    pub(crate) fn block(mut self) {
+        self.exec_op();
+    }
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
-        for dst in &self.dst {
-            net_atomic_op(&self.op, dst);
-        }
-        self.spawned = true;
+        self.exec_op();
         let counters = self.counters.clone();
         self.scheduler.spawn_task(async {}, counters)
     }
@@ -69,14 +73,8 @@ impl<T> From<ShmemDistEmuAtomicFuture<T>> for AtomicOpHandle<T> {
 
 impl<T: 'static> Future for ShmemDistEmuAtomicFuture<T> {
     type Output = ();
-    fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if !self.spawned {
-            for dst in &self.dst {
-                net_atomic_op(&self.op, dst);
-            }
-            *self.project().spawned = true;
-        } else {
-        }
+    fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.exec_op();
         Poll::Ready(())
     }
 }
@@ -92,17 +90,24 @@ pub(crate) struct ShmemDistEmuAtomicFetchFuture<T> {
 }
 
 impl<T: Remote> ShmemDistEmuAtomicFetchFuture<T> {
-    pub(crate) fn block(mut self) -> T {
+    fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         net_atomic_fetch_op(&self.op, &self.dst, self.result.as_mut_ptr());
         self.spawned = true;
-        // SAFETY: `net_atomic_fetch_op` writes the old value to `result` (or panics).
+    }
+
+    pub(crate) fn block(mut self) -> T {
+        self.exec_op();
+        // SAFETY: `net_atomic_fetch_op` wrote the old value to `result` (or panicked), now or in an earlier poll.
         unsafe { self.result.assume_init() }
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<T> {
-        net_atomic_fetch_op(&self.op, &self.dst, self.result.as_mut_ptr());
-        self.spawned = true;
-        // SAFETY: `net_atomic_fetch_op` writes the old value to `result` (or panics).
+        self.exec_op();
+        // SAFETY: `net_atomic_fetch_op` wrote the old value to `result` (or panicked), now or in an earlier poll.
         let result = unsafe { self.result.assume_init() };
         let counters = self.counters.clone();
         self.scheduler
@@ -131,11 +136,7 @@ impl<T> From<ShmemDistEmuAtomicFetchFuture<T>> for AtomicFetchOpHandle<T> {
 impl<T: Remote> Future for ShmemDistEmuAtomicFetchFuture<T> {
     type Output = T;
     fn poll(mut self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if !self.spawned {
-            let res_ptr = self.result.as_mut_ptr();
-            net_atomic_fetch_op(&self.op, &self.dst, res_ptr);
-            *self.as_mut().project().spawned = true;
-        }
+        self.exec_op();
         // SAFETY: `result` was written by `net_atomic_fetch_op`: just now, or by the call that set `spawned`.
         Poll::Ready(unsafe { self.result.assume_init() })
     }
@@ -154,6 +155,10 @@ pub(crate) struct ShmemDistEmuAtomicCompareExchangeFuture<T> {
 
 impl<T: Remote> ShmemDistEmuAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.result = Some(net_atomic_compare_exchange(
             self.current,
             self.new,

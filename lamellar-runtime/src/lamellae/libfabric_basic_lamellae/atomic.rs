@@ -41,6 +41,10 @@ pub(crate) struct LibfabricBasicAtomicFuture<T> {
 
 impl<T: Send + 'static> LibfabricBasicAtomicFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
             self.op, self.offset
@@ -106,10 +110,16 @@ pub(crate) struct LibfabricBasicAtomicFetchFuture<T> {
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
     pub(crate) wait_cnt: Option<usize>,
+    /// LF-BASICDROP1: `block` or `poll` saw this op complete, so `Drop` need not wait for it
+    pub(crate) completed: bool,
 }
 
 impl<T: Remote> LibfabricBasicAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let result_ptr = std::ptr::from_mut::<T>(self.result.as_mut());
         trace!(
             "performing atomic op: {:?} offset: {:?} result ptr: {:?} ",
@@ -130,6 +140,7 @@ impl<T: Remote> LibfabricBasicAtomicFetchFuture<T> {
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
             self.alloc.ofi.wait_all();
+            self.completed = true;
             *self.result
         })
     }
@@ -145,6 +156,13 @@ impl<T> PinnedDrop for LibfabricBasicAtomicFetchFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
+        }
+        // LF-BASICDROP1: dropped in flight (a `select!`, a timeout, an aborted task), the provider may still write
+        // `result`, freed right after this returns. Wait for it: this backend has no per-op completion to park the
+        // boxes on, and the wait is for this PE's one-sided ops only (the tx/rx counters), which complete without any
+        // other PE posting anything, so it cannot deadlock. Not reached after `block`, or a `Ready` poll.
+        if self.spawned && !self.completed {
+            self.alloc.ofi.wait_all();
         }
     }
 }
@@ -171,6 +189,7 @@ impl<T: Remote> Future for LibfabricBasicAtomicFetchFuture<T> {
             return Poll::Pending;
         }
 
+        self.completed = true;
         Poll::Ready(*self.result)
     }
 }
@@ -187,9 +206,15 @@ pub(crate) struct LibfabricBasicAtomicCompareExchangeFuture<T> {
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
     pub(crate) wait_cnt: Option<usize>,
+    /// LF-BASICDROP1: `block` or `poll` saw this op complete, so `Drop` need not wait for it
+    pub(crate) completed: bool,
 }
 impl<T: Remote + PartialEq> LibfabricBasicAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         LibfabricBasicAlloc::atomic_compare_exchange_op_inner(
             &self.alloc,
             self.remote_pe,
@@ -207,6 +232,7 @@ impl<T: Remote + PartialEq> LibfabricBasicAtomicCompareExchangeFuture<T> {
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
             self.alloc.ofi.wait_all();
+            self.completed = true;
             compare_exchange_result(*self.result, *self.current)
         })
     }
@@ -222,6 +248,13 @@ impl<T> PinnedDrop for LibfabricBasicAtomicCompareExchangeFuture<T> {
     fn drop(self: Pin<&mut Self>) {
         if !self.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
+        }
+        // LF-BASICDROP1: dropped in flight (a `select!`, a timeout, an aborted task), the provider may still write
+        // `current`, `new` and `result`, freed right after this returns. Wait for it: this backend has no per-op completion to park the
+        // boxes on, and the wait is for this PE's one-sided ops only (the tx/rx counters), which complete without any
+        // other PE posting anything, so it cannot deadlock. Not reached after `block`, or a `Ready` poll.
+        if self.spawned && !self.completed {
+            self.alloc.ofi.wait_all();
         }
     }
 }
@@ -248,6 +281,7 @@ impl<T: Remote + PartialEq> Future for LibfabricBasicAtomicCompareExchangeFuture
             cx.waker().wake_by_ref();
             return Poll::Pending;
         }
+        self.completed = true;
         Poll::Ready(compare_exchange_result(*self.result, *self.current))
     }
 }
@@ -325,6 +359,7 @@ impl CommAllocAtomic for LibfabricBasicAlloc {
             result: Box::new(unsafe { std::mem::zeroed() }),
             spawned: false,
             wait_cnt: None,
+            completed: false,
             scheduler: scheduler.clone(),
             counters,
         }
@@ -363,6 +398,7 @@ impl CommAllocAtomic for LibfabricBasicAlloc {
             counters,
             spawned: false,
             wait_cnt: None,
+            completed: false,
         }
         .into()
     }
@@ -470,6 +506,7 @@ impl CommAllocAtomic for OneSidedLibfabricBasicAlloc {
             result: Box::new(unsafe { std::mem::zeroed() }),
             spawned: false,
             wait_cnt: None,
+            completed: false,
             scheduler: scheduler.clone(),
             counters,
         }
@@ -524,6 +561,7 @@ impl CommAllocAtomic for OneSidedLibfabricBasicAlloc {
             counters,
             spawned: false,
             wait_cnt: None,
+            completed: false,
         }
         .into()
     }

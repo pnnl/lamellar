@@ -339,6 +339,10 @@ pub(crate) struct ShmemCollectiveAllReduceFuture<T: Remote> {
 
 impl<T: Remote> ShmemCollectiveAllReduceFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         all_reduce(
             &self.alloc,
             self.index,
@@ -406,6 +410,10 @@ pub(crate) struct ShmemCollectiveAllReduceIntoBufferFuture<T: Remote, B: AsLamel
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveAllReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         all_reduce(
             &self.alloc,
             self.index,
@@ -473,6 +481,10 @@ pub(crate) struct ShmemCollectiveAllReduceInPlaceFuture<T: Remote, B: AsLamellar
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveAllReduceInPlaceFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let len = self.result.len();
         assert!(
             len * std::mem::size_of::<T>() <= self.alloc.num_bytes(),
@@ -552,6 +564,10 @@ pub(crate) struct ShmemCollectiveReduceFuture<T: Remote> {
 
 impl<T: Remote> ShmemCollectiveReduceFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &mut self.target {
             RootOrBuffer::Root(result) => {
                 let root = self.alloc.my_alloc_pe;
@@ -640,6 +656,10 @@ pub(crate) struct ShmemCollectiveReduceIntoBufferFuture<T: Remote, B: AsLamellar
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &mut self.target {
             RootOrLamellarBuffer::Root(result) => {
                 let root = self.alloc.my_alloc_pe;
@@ -754,6 +774,10 @@ pub(crate) struct ShmemCollectiveAllGatherFuture<T: Remote> {
 
 impl<T: Remote> ShmemCollectiveAllGatherFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         gather(
             0,
             &self.alloc,
@@ -824,6 +848,10 @@ pub(crate) struct ShmemCollectiveAllGatherIntoBufferFuture<T: Remote, B: AsLamel
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveAllGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         gather(
             0,
             &self.alloc,
@@ -894,6 +922,10 @@ pub(crate) struct ShmemCollectiveGatherFuture<T: Remote> {
 
 impl<T: Remote> ShmemCollectiveGatherFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &mut self.target {
             RootOrBuffer::Root(result) => {
                 gather(
@@ -980,6 +1012,10 @@ pub(crate) struct ShmemCollectiveGatherIntoBufferFuture<T: Remote, B: AsLamellar
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &mut self.target {
             RootOrLamellarBuffer::Root(result) => {
                 gather(
@@ -1055,6 +1091,10 @@ pub(crate) struct ShmemCollectiveAllToAllFuture<T: Remote> {
 
 impl<T: Remote> ShmemCollectiveAllToAllFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         gather(
             0,
             &self.alloc,
@@ -1124,6 +1164,10 @@ pub(crate) struct ShmemCollectiveAllToAllIntoBufferFuture<T: Remote, B: AsLamell
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveAllToAllIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         gather(
             0,
             &self.alloc,
@@ -1230,6 +1274,10 @@ fn broadcast_non_root_side<T: Remote>(
 
 impl<T: Remote> ShmemCollectiveBroadcastFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match self.target {
             RootSrcOrBuffer::Root(index) => {
                 broadcast_root_side::<T>(&self.alloc, index, self.len);
@@ -1308,6 +1356,10 @@ pub(crate) struct ShmemCollectiveBroadcastIntoBufferFuture<T: Remote, B: AsLamel
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveBroadcastIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match self.target {
             RootSrcOrLamellarBufferInner::Root(index) => {
                 broadcast_root_side::<T>(&self.alloc, index, self.len);
@@ -1423,6 +1475,10 @@ pub(crate) struct ShmemCollectiveScatterFuture<T: Remote> {
 
 impl<T: Remote> ShmemCollectiveScatterFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match self.src_or_root_pe {
             ScatterInputInner::Root(index) => {
                 scatter_root_side(&self.alloc, index, self.len, &mut self.result);
@@ -1492,6 +1548,10 @@ pub(crate) struct ShmemCollectiveScatterIntoBufferFuture<T: Remote, B: AsLamella
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match self.src_or_root_pe {
             ScatterInputInner::Root(index) => {
                 scatter_root_side(&self.alloc, index, self.len, self.result.as_mut_slice());
@@ -1563,6 +1623,10 @@ pub(crate) struct ShmemCollectiveReduceScatterFuture<T: Remote> {
 
 impl<T: Remote> ShmemCollectiveReduceScatterFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         reduce_scatter(
             &self.alloc,
             self.index,
@@ -1632,6 +1696,10 @@ pub(crate) struct ShmemCollectiveReduceScatterIntoBufferFuture<T: Remote, B: AsL
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemCollectiveReduceScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         reduce_scatter(
             &self.alloc,
             self.index,

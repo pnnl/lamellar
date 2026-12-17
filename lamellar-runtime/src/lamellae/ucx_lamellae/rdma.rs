@@ -119,6 +119,11 @@ impl<T: Remote> UcxPutFuture<T> {
     }
 
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
+        self.spawned = true;
         match &self.op {
             AllocOp::Put(pe, src) => {
                 let pe = *pe;
@@ -236,6 +241,10 @@ pub(crate) struct UcxGetFuture<T> {
 impl<T: Remote> UcxGetFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         unsafe {
             self.request = self.alloc.inner_get(
                 self.pe,
@@ -347,6 +356,10 @@ impl<T: Remote> UcxGetBufferFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     /// Issue the get; `false` if it could not be issued yet (the staging pool was empty and `wait` said not to fall back).
     fn issue(&mut self, wait: GetWait<'_, '_>) -> bool {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.issued {
+            return true;
+        }
         // `result` is a fresh `Vec`: never registered memory, so it may be staged. The get writes its spare capacity
         // (uninitialised); the length is set only after completion.
         let issued = unsafe {
@@ -487,6 +500,10 @@ pub(crate) struct UcxGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
 impl<T: Remote, B: AsLamellarBuffer<T>> UcxGetIntoBufferFuture<T, B> {
     /// Issue the get; `false` if it could not be issued yet (the staging pool was empty and `wait` said not to fall back).
     fn issue(&mut self, wait: GetWait<'_, '_>) -> bool {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.issued {
+            return true;
+        }
         let registered = self.dst.is_registered();
         let issued = unsafe {
             UcxAlloc::inner_get_staged(
