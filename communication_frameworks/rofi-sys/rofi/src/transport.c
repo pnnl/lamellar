@@ -38,6 +38,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <time.h>
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -593,6 +594,74 @@ int rofi_transport_init_av(rofi_transport_t *rofi) {
     return 0;
 }
 
+/* ROFI-B2: the wait deadline. ROFI's blocking waits (counter waits, the CQ and event-queue waits of the collective MR
+ * exchange and joins, the barriers, the -FI_EAGAIN retry loops of the posts) had no exit when an operation never
+ * completes, which is what a get or fetch-atomic in flight to a dead peer does on verbs: the survivors hung. With
+ * ROFI_WAIT_TIMEOUT_MS set, a wait that makes no progress for that long gives up with -FI_ETIMEDOUT and marks the
+ * transport failed (rofi_transport_timed_out). "Progress" is per wait: a count that grows whenever the wait gets closer
+ * to its end (operations completed on the counter, events or completions read, the barrier token arriving). The
+ * deadline restarts each time the count moves, so a slow but live peer is never cut off while its operations keep
+ * completing; only a wait that sees nothing at all for the whole interval times out. Unset or 0 (the default): no
+ * deadline, and no clock is read, so the waits behave exactly as before. */
+uint64_t rofi_transport_parse_wait_timeout(void) {
+    const char *v = getenv("ROFI_WAIT_TIMEOUT_MS");
+    if (v == NULL || *v == '\0') {
+        return 0;
+    }
+    char *end = NULL;
+    errno = 0;
+    unsigned long long ms = strtoull(v, &end, 10);
+    if (errno != 0 || end == v || *end != '\0' || v[0] == '-' || v[0] == '+') {
+        WARN_MSG("ROFI_WAIT_TIMEOUT_MS=\"%s\" is not a number of milliseconds; ignored (waits have no deadline)", v);
+        return 0;
+    }
+    if (ms > UINT64_MAX / 1000000ULL) {
+        ms = UINT64_MAX / 1000000ULL;
+    }
+    return (uint64_t)ms * 1000000ULL;
+}
+
+static uint64_t rofi_transport_now_ns(void) {
+    struct timespec ts;
+    (void)clock_gettime(CLOCK_MONOTONIC, &ts); // ROFI-H3: CLOCK_MONOTONIC cannot fail on Linux
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+
+/* ROFI-B2: 1 when the wait owning `dl` has seen `progress` unchanged for the whole deadline, 0 otherwise. The first call
+ * arms the deadline; a call that sees `progress` changed restarts it. Always 0, without reading the clock, when no
+ * deadline is set. */
+int rofi_transport_deadline_expired(rofi_transport_t *rofi, rofi_deadline_t *dl, uint64_t progress) {
+    uint64_t timeout = rofi->wait_timeout_ns;
+    if (timeout == 0) {
+        return 0;
+    }
+    uint64_t now = rofi_transport_now_ns();
+    if (!dl->armed || progress != dl->seen) {
+        dl->armed = 1;
+        dl->seen = progress;
+        dl->expires_ns = now + timeout;
+        return 0;
+    }
+    return now >= dl->expires_ns;
+}
+
+/* ROFI-B2: a wait (`what`) ran out of its deadline. Marks the transport failed for good and returns -FI_ETIMEDOUT for the
+ * wait to return. The operations it waited for are still outstanding and may never complete; the NIC can still write
+ * into the destination of a get that does complete late, so the PE must not reuse those buffers: it should only tear
+ * down (rofi_finit, or exit). The first timeout on the PE prints the explanation; later ones print one line. */
+int rofi_transport_timed_out(rofi_transport_t *rofi, const char *what) {
+    if (atomic_exchange_explicit(&rofi->wait_failed, 1, memory_order_relaxed) == 0) {
+        ERR_MSG("%s made no progress for %" PRIu64 " ms (ROFI_WAIT_TIMEOUT_MS): a peer has probably failed. ROFI is now "
+                "failed on this PE: every later call that communicates returns -FI_ETIMEDOUT (%d) and rofi_barrier aborts. "
+                "Treat the job as failed.",
+                what, rofi->wait_timeout_ns / (uint64_t)1000000, -FI_ETIMEDOUT);
+    }
+    else {
+        ERR_MSG("%s gave up: ROFI has failed on this PE (wait deadline)", what);
+    }
+    return -FI_ETIMEDOUT;
+}
+
 // Marks the in-flight collective whose completion carries `context` as finished (`err` is 0 or a positive errno-style code).
 // Returns 1 when `context` belongs to a collective issued through rofi_collective_post, 0 otherwise. Called with rofi->lock held.
 static int rofi_transport_coll_complete(rofi_transport_t *rofi, void *context, int err) ROFI_REQUIRES(rofi->lock) {
@@ -699,8 +768,13 @@ int rofi_transport_ctx_check_err(rofi_transport_t *rofi, int err) {
 
 // checks the rma return status, and aborts if not -FI_EAGAIN
 // otherwise tries to make progress
-int rofi_transport_check_rma_err(rofi_transport_t *rofi, int err) {
+int rofi_transport_check_rma_err(rofi_transport_t *rofi, int err, rofi_deadline_t *dl) {
     if (err == -FI_EAGAIN) {
+        /* ROFI-B2: a post that keeps returning -FI_EAGAIN waits for room in the provider's queues, which operations to a
+         * dead peer may never give back. The retry loop counts as a wait without progress (a post that succeeds ends it). */
+        if (dl != NULL && (rofi_transport_has_failed(rofi) || rofi_transport_deadline_expired(rofi, dl, 0))) {
+            return rofi_transport_timed_out(rofi, "a post retried on -FI_EAGAIN");
+        }
         /* ROFI-R4: no fi_cq_readerr here any more. It consumed one pending error entry and, because `ebuf.err` (positive)
          * was compared with -FI_EACCES, dropped it unreported. Progress now reads, prints and returns every entry. */
         int ret = rofi_transport_progress(rofi);
@@ -765,13 +839,28 @@ static int rofi_transport_cntr_wait_locked(rofi_transport_t *rofi, _Atomic uint6
     uint64_t *err_seen = rofi_transport_cntr_err_seen(rofi, cntr);
     uint64_t target = atomic_load_explicit(pending_cntr, memory_order_relaxed);
     uint64_t errs;
+    rofi_deadline_t dl = {0}; // ROFI-B2
 
+    /* ROFI-B2: once a wait has timed out, the operations it waited for are lost, so every later wait would only run out
+     * its deadline again; fail at once instead. */
+    if (rofi_transport_has_failed(rofi)) {
+        return -FI_ETIMEDOUT;
+    }
     DEBUG_MSG("Waiting on cntr %p for %" PRIu64 " completions", (void *)cntr, target);
     for (;;) {
         uint64_t succ = fi_cntr_read(cntr);
         errs = fi_cntr_readerr(cntr);
         if (succ + errs >= target) {
             break;
+        }
+        /* ROFI-B2: progress is the number of operations completed on this counter, successfully or not. rofi->lock is
+         * held for the whole wait, so nothing is posted meanwhile: a count that stays put for the whole deadline means
+         * the remaining operations (target - succ - errs of them) are not completing at all. `done` is not raised on
+         * this path (ROFI-R19), so no later wait can skip over the lost operations. */
+        if (rofi_transport_deadline_expired(rofi, &dl, succ + errs)) {
+            ERR_MSG("counter wait: %" PRIu64 " of %" PRIu64 " operation(s) completed (%" PRIu64 " in error)", succ + errs,
+                    target, errs);
+            return rofi_transport_timed_out(rofi, "a counter wait (rofi_wait, a blocking put/get or send/recv)");
         }
 #ifdef __OFI_PROV_CXI__
         /* ROFI-R18: CXI keeps the bounded sleeping wait unchanged (compile-only here; not measured). */
@@ -865,13 +954,19 @@ static int rofi_transport_take_join(rofi_transport_t *rofi, void *context) ROFI_
 int rofi_transport_wait_on_event(rofi_transport_t *rofi, uint32_t event, void *context) {
     uint32_t ev;
     struct fi_eq_entry entry;
+    rofi_deadline_t dl = {0}; // ROFI-B2
+    uint64_t events = 0;      // ROFI-B2: progress, the number of events read
 
     while (true) {
         if (event == FI_JOIN_COMPLETE && context && rofi_transport_take_join(rofi, context)) {
             return 0;
         }
+        if (rofi_transport_has_failed(rofi) || rofi_transport_deadline_expired(rofi, &dl, events)) { // ROFI-B2
+            return rofi_transport_timed_out(rofi, "an event-queue wait (collective join)");
+        }
         int ret = (int)fi_eq_read(rofi->eq, &ev, &entry, sizeof(entry), 0); // ROFI-H5: ssize_t, an errno or a count
         if (ret >= 0) { // we got an event
+            events++;
             if (ev == event) {
                 if (!context || (context == entry.context)) {
                     return 0;
@@ -897,10 +992,18 @@ int rofi_transport_wait_on_event(rofi_transport_t *rofi, uint32_t event, void *c
 
 int rofi_transport_wait_on_context_comp(rofi_transport_t *rofi, void *context) {
     DEBUG_MSG("Waiting on context comp %p", context);
+    rofi_deadline_t dl = {0}; // ROFI-B2
+    uint64_t entries = 0;     // ROFI-B2: progress, the number of CQ entries (completions or errors) read
 
     while (true) {
+        if (rofi_transport_has_failed(rofi) || rofi_transport_deadline_expired(rofi, &dl, entries)) { // ROFI-B2
+            return rofi_transport_timed_out(rofi, "a completion-queue wait (collective MR exchange)");
+        }
         struct fi_cq_entry buf = {0}; // ROFI-L5: cleared before every read; a stale op_context used to be handled again
         int ret = (int)fi_cq_read(rofi->cq, &buf, 1); // ROFI-H5: ssize_t, an errno or a count
+        if (ret > 0 || ret == -FI_EAVAIL) {
+            entries++;
+        }
         if (ret < 0 && ret != -FI_EAGAIN) {
             if (ret == -FI_EAVAIL) {
                 struct fi_cq_err_entry err_entry = {0};
@@ -947,8 +1050,9 @@ int rofi_transport_put_inject(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov
 
     DEBUG_MSG("fi_inject_write %p %p %zu %" PRIu64 " 0x%" PRIx64 " 0x%" PRIx64 " pending_put_cntr=%" PRIu64, (void *)rofi->ep, src_addr, len, (uint64_t)pe, (uint64_t)rma_iov->addr, (uint64_t)rma_iov->key, (uint64_t)rofi->pending_put_cntr); // ROFI-H1: format matches the argument type
     int ret = (int)fi_inject_write(rofi->ep, src_addr, len, pe, rma_iov->addr, rma_iov->key); // ROFI-H5: ssize_t, an errno or a count
+    rofi_deadline_t eagain_dl = {0}; // ROFI-B2
     while (ret) { // retry while FI_EAGAIN
-        ret = rofi_transport_check_rma_err(rofi, ret);
+        ret = rofi_transport_check_rma_err(rofi, ret, &eagain_dl);
         if (ret) {
             rofi_mutex_unlock(&rofi->lock);
             return ret;
@@ -976,8 +1080,9 @@ int rofi_transport_put_large(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
 
         int ret = (int)fi_write(rofi->ep, src_cur_addr, cur_len, desc, pe, dst_cur_addr, rma_iov->key, context); // ROFI-H5
 
+        rofi_deadline_t eagain_dl = {0}; // ROFI-B2
         while (ret) { // retry while FI_EAGAIN
-            ret = rofi_transport_check_rma_err(rofi, ret);
+            ret = rofi_transport_check_rma_err(rofi, ret, &eagain_dl);
             if (ret) {
                 rofi_mutex_unlock(&rofi->lock);
                 return ret;
@@ -1012,8 +1117,9 @@ int rofi_transport_get_small(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
     rofi_mutex_lock(&rofi->lock);
     atomic_max_u64(&rofi->pending_get_cntr, fi_cntr_read(rofi->get_cntr));
     int ret = (int)fi_read(rofi->ep, dst_addr, len, desc, pe, rma_iov->addr, rma_iov->key, context); // ROFI-H5
+    rofi_deadline_t eagain_dl = {0}; // ROFI-B2
     while (ret) { // retry while FI_EAGAIN
-        ret = rofi_transport_check_rma_err(rofi, ret);
+        ret = rofi_transport_check_rma_err(rofi, ret, &eagain_dl);
         if (ret) {
             rofi_mutex_unlock(&rofi->lock); // ROFI-R1: this error return used to leave rofi->lock held, deadlocking every later ROFI call on the PE
             return ret;
@@ -1035,8 +1141,9 @@ int rofi_transport_get_large(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov,
     while (dst_cur_addr < dst_end_addr) {
         uint64_t cur_len = MIN((uint64_t)(dst_end_addr - dst_cur_addr), rofi->desc.max_message_size); // ROFI-H5
         int ret = (int)fi_read(rofi->ep, dst_cur_addr, cur_len, desc, pe, src_cur_addr, rma_iov->key, context); // ROFI-H5
+        rofi_deadline_t eagain_dl = {0}; // ROFI-B2
         while (ret) { // retry while FI_EAGAIN
-            ret = rofi_transport_check_rma_err(rofi, ret);
+            ret = rofi_transport_check_rma_err(rofi, ret, &eagain_dl);
             if (ret) {
                 rofi_mutex_unlock(&rofi->lock); // ROFI-R1: this error return used to leave rofi->lock held, deadlocking every later ROFI call on the PE
                 return ret;
@@ -1072,8 +1179,9 @@ int rofi_transport_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma_iov, ui
 
     int ret = (int)fi_atomic(rofi->ep, value, count, value_desc, rofi->remote_addrs[pe], rma_iov->addr, rma_iov->key, // ROFI-H5
                         datatype, op, context);
+    rofi_deadline_t eagain_dl = {0}; // ROFI-B2
     while (ret) {
-        ret = rofi_transport_check_rma_err(rofi, ret);
+        ret = rofi_transport_check_rma_err(rofi, ret, &eagain_dl);
         if (ret) {
             rofi_mutex_unlock(&rofi->lock);
             return ret;
@@ -1094,8 +1202,9 @@ int rofi_transport_atomic_fetch(rofi_transport_t *rofi, struct fi_rma_iov *rma_i
 
     int ret = (int)fi_fetch_atomic(rofi->ep, value, count, value_desc, result, result_desc, rofi->remote_addrs[pe], // ROFI-H5
                               rma_iov->addr, rma_iov->key, datatype, op, context);
+    rofi_deadline_t eagain_dl = {0}; // ROFI-B2
     while (ret) {
-        ret = rofi_transport_check_rma_err(rofi, ret);
+        ret = rofi_transport_check_rma_err(rofi, ret, &eagain_dl);
         if (ret) {
             rofi_mutex_unlock(&rofi->lock);
             return ret;
@@ -1116,8 +1225,9 @@ int rofi_transport_compare_atomic(rofi_transport_t *rofi, struct fi_rma_iov *rma
 
     int ret = (int)fi_compare_atomic(rofi->ep, value, count, value_desc, compare, compare_desc, result, result_desc, // ROFI-H5
                                 rofi->remote_addrs[pe], rma_iov->addr, rma_iov->key, datatype, op, context);
+    rofi_deadline_t eagain_dl = {0}; // ROFI-B2
     while (ret) {
-        ret = rofi_transport_check_rma_err(rofi, ret);
+        ret = rofi_transport_check_rma_err(rofi, ret, &eagain_dl);
         if (ret) {
             rofi_mutex_unlock(&rofi->lock);
             return ret;
@@ -1134,8 +1244,9 @@ int rofi_transport_send(rofi_transport_t *rofi, void *buf, size_t len, uint64_t 
     rofi_mutex_lock(&rofi->lock);
     uint64_t finish_flag = 0;
     int ret = (int)fi_send(rofi->ep, buf, len, NULL, rofi->remote_addrs[pe], &finish_flag); // ROFI-H5: ssize_t, an errno or a count
+    rofi_deadline_t eagain_dl = {0}; // ROFI-B2
     while (ret) { // retry while FI_EAGAIN
-        ret = rofi_transport_check_rma_err(rofi, ret);
+        ret = rofi_transport_check_rma_err(rofi, ret, &eagain_dl);
         if (ret) {
             rofi_mutex_unlock(&rofi->lock);
             return ret;
@@ -1156,8 +1267,9 @@ int rofi_transport_recv(rofi_transport_t *rofi, void *buf, size_t len) {
     rofi_mutex_lock(&rofi->lock);
     uint64_t finish_flag = 0;
     int ret = (int)fi_recv(rofi->ep, buf, len, NULL, 0, &finish_flag); // ROFI-H5: ssize_t, an errno or a count
+    rofi_deadline_t eagain_dl = {0}; // ROFI-B2
     while (ret) { // retry while FI_EAGAIN
-        ret = rofi_transport_check_rma_err(rofi, ret);
+        ret = rofi_transport_check_rma_err(rofi, ret, &eagain_dl);
         if (ret) {
             rofi_mutex_unlock(&rofi->lock);
             return ret;
@@ -1679,6 +1791,8 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
     rofi_mutex_unlock(&rofi->lock);
 
     joined = 0;
+    rofi_deadline_t join_dl = {0}; // ROFI-B2
+    uint64_t join_events = 0;      // ROFI-B2: progress, the number of events read
     while (!joined) {
         uint32_t ev;
         struct fi_eq_entry entry;
@@ -1688,8 +1802,14 @@ static int rofi_transport_get_user_coll_group(rofi_transport_t *rofi, const uint
             rofi_mutex_unlock(&rofi->lock);
             break;
         }
+        if (rofi_transport_has_failed(rofi) || rofi_transport_deadline_expired(rofi, &join_dl, join_events)) { // ROFI-B2
+            rofi_mutex_unlock(&rofi->lock);
+            rofi_mutex_unlock(&rofi->coll_join_lock);
+            return rofi_transport_timed_out(rofi, "a collective join"); // ROFI-L4: done_flag, av_set and mc leaked on purpose
+        }
         ret = (int)fi_eq_read(rofi->eq, &ev, &entry, sizeof(entry), 0); // ROFI-H5: ssize_t, an errno or a count
         if (ret >= 0) {
+            join_events++;
             if (ev == FI_JOIN_COMPLETE) {
                 if (entry.context == done_flag) {
                     joined = 1;
@@ -1891,10 +2011,12 @@ int rofi_transport_collective_post(rofi_transport_t *rofi, rofi_collective_op_t 
         count = padded;
     }
 
+    req->posted_ns = rofi->wait_timeout_ns != 0 ? rofi_transport_now_ns() : 0; // ROFI-B2: see rofi_transport_collective_progress
     rofi_mutex_lock(&rofi->lock);
     req->next = rofi->coll_pending;
     rofi->coll_pending = req;
     fi_addr_t coll_addr = fi_mc_addr(mc);
+    rofi_deadline_t post_dl = {0}; // ROFI-B2: the -FI_EAGAIN retries below, as in the RMA posts
     do {
         switch (op) {
             case ROFI_COLLECTIVE_BARRIER:
@@ -1929,6 +2051,10 @@ int rofi_transport_collective_post(rofi_transport_t *rofi, rofi_collective_op_t 
                 break;
         }
         if (ret == -FI_EAGAIN) {
+            if (rofi_transport_has_failed(rofi) || rofi_transport_deadline_expired(rofi, &post_dl, 0)) { // ROFI-B2
+                ret = rofi_transport_timed_out(rofi, "a collective post retried on -FI_EAGAIN");
+                break;
+            }
             ret = rofi_transport_progress(rofi);
             if (ret == 0) {
                 rofi_mutex_unlock(&rofi->lock);
@@ -1990,6 +2116,14 @@ int rofi_transport_collective_join(rofi_transport_t *rofi, const uint64_t *pes, 
 int rofi_transport_collective_progress(rofi_transport_t *rofi, void *req_ptr) {
     struct rofi_coll_req *req = (struct rofi_coll_req *)req_ptr;
     if (!atomic_load_explicit(&req->done, memory_order_acquire)) {
+        /* ROFI-B2: the caller polls this, so the deadline runs from the post (a collective shows no progress before it
+         * completes). A timed-out request is not released: libfabric may still complete it into `req`. */
+        if (rofi_transport_has_failed(rofi)) {
+            return -FI_ETIMEDOUT;
+        }
+        if (req->posted_ns != 0 && rofi_transport_now_ns() - req->posted_ns >= rofi->wait_timeout_ns) {
+            return rofi_transport_timed_out(rofi, "a collective (rofi_collective_progress)");
+        }
         if (rofi_mutex_trylock(&rofi->lock) != 0) {
             return 0;
         }
@@ -2096,7 +2230,15 @@ static int rofi_transport_dissemination_barrier(rofi_transport_t *rofi, uint64_t
             uint64_t expected = seq_recvd != NULL ? seq_recvd[recv_pe] + 1 : *barrier_id;
             DEBUG_MSG("%" PRIu64 " Receiving barrier token %" PRIu64 " from PE %" PRIu64 " at remote addr 0x%" PRIx64 " with key 0x%" PRIx64, me, expected, recv_pe, (uint64_t)rofi->mr->iov[recv_pe].addr, (uint64_t)rofi->mr->iov[recv_pe].key);
 
+            rofi_deadline_t dl = {0}; // ROFI-B2
             while (barrier_buf[recv_pe] < expected) {
+                /* ROFI-B2: no intermediate progress exists here (the partner's token arrives or it does not), so the
+                 * deadline runs from the start of this wait: a partner that reaches the barrier more than the deadline
+                 * after this PE is taken for failed. */
+                if (rofi_transport_has_failed(rofi) || rofi_transport_deadline_expired(rofi, &dl, 0)) {
+                    ERR_MSG("barrier: no token from PE %" PRIu64 " (round %d)", recv_pe, round);
+                    return rofi_transport_timed_out(rofi, "a barrier");
+                }
                 rofi_mutex_lock(&rofi->lock);
                 ret = rofi_transport_progress(rofi);
                 if (ret < 0) { // ROFI-R17: as above, an unrelated operation's error entry (ret > 0) does not fail the barrier
@@ -2194,7 +2336,11 @@ static int rofi_transport_barrier_msg_post(rofi_transport_t *rofi, struct fi_msg
 
 /* ROFI-R13: waits until `*completed` reaches `target` receive completions. */
 static int rofi_transport_barrier_msg_wait(rofi_transport_t *rofi, int *completed, int target) {
+  rofi_deadline_t dl = {0}; // ROFI-B2: progress is the number of completions counted
   while (*completed < target) {
+    if (rofi_transport_deadline_expired(rofi, &dl, (uint64_t)*completed)) {
+      return rofi_transport_timed_out(rofi, "the init barrier (CXI message barrier)");
+    }
     int ret = rofi_transport_barrier_msg_poll(rofi->cq, completed);
     if (ret) {
       return ret;

@@ -76,6 +76,18 @@ static inline uint64_t rofi_transport_rma_addr(const void *addr, const void *loc
 #endif
 }
 
+/* ROFI-B2: the progress deadline of one blocking wait (see rofi_transport_deadline_expired). Zero-initialise it before the
+ * wait: `rofi_deadline_t dl = {0};`. */
+typedef struct {
+    uint64_t expires_ns; /* CLOCK_MONOTONIC time after which the wait has made no progress for too long */
+    uint64_t seen;       /* the progress count when the deadline was last (re)started */
+    int armed;
+} rofi_deadline_t;
+
+int rofi_transport_deadline_expired(rofi_transport_t *rofi, rofi_deadline_t *dl, uint64_t progress);
+int rofi_transport_timed_out(rofi_transport_t *rofi, const char *what);
+uint64_t rofi_transport_parse_wait_timeout(void);
+
 int rofi_transport_fini(rofi_transport_t *rofi) ROFI_REQUIRES(rofi->lock);
 int rofi_transport_init(struct fi_info *hints, rofi_transport_t *rofi, rofi_names_t *prov_names, rofi_names_t *domain_names);
 int rofi_transport_init_fabric_resources(rofi_transport_t *rofi);
@@ -84,7 +96,7 @@ int rofi_transport_init_av(rofi_transport_t *rofi);
 
 int rofi_transport_progress(rofi_transport_t *rofi) ROFI_REQUIRES(rofi->lock);
 int rofi_transport_ctx_check_err(rofi_transport_t *rofi, int err) ROFI_EXCLUDES(rofi->lock);
-int rofi_transport_check_rma_err(rofi_transport_t *rofi, int ret) ROFI_REQUIRES(rofi->lock);
+int rofi_transport_check_rma_err(rofi_transport_t *rofi, int ret, rofi_deadline_t *dl) ROFI_REQUIRES(rofi->lock);
 int rofi_transport_wait_on_cntr(rofi_transport_t *rofi, _Atomic uint64_t *pending_cntr, struct fid_cntr *cntr) ROFI_EXCLUDES(rofi->lock);
 int rofi_transport_wait_on_context_comp(rofi_transport_t *rofi, void *context) ROFI_REQUIRES(rofi->lock);
 int rofi_transport_wait_on_event(rofi_transport_t *rofi, uint32_t event, void *context) ROFI_REQUIRES(rofi->lock);

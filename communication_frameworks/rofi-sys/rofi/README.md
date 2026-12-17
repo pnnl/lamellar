@@ -268,6 +268,43 @@ launches two ROFI processes on the same compute node, while the command:
 
 In the case no option is specified with `rofi_init()`, ROFI selects the first provider that satisfies its requirements. This is usually the best one, though libfabric does not _guarantee_ that. If a **specific** provider is requested that is not available in the system, ROFI warns the user the provider is not available and defaults to one that satisfies ROFI's requirements (typically `tcp`).
 
+PEER FAILURE AND THE WAIT DEADLINE (`ROFI_WAIT_TIMEOUT_MS`)
+-----------------------------------------------------------
+By default ROFI waits forever. `rofi_wait()`, a blocking put or get (`rofi_iput()`, `rofi_iget()`, `ROFI_SYNC`),
+`rofi_send()`/`rofi_recv()`, `rofi_barrier()`, the collective allocations (`rofi_alloc()`, `rofi_sub_alloc()`,
+`rofi_register_external()`) and the collectives all block until the other PEs and the network have done their part.
+When a peer process dies, an operation in flight to it may never complete and never report an error (on verbs this is
+what a get or fetch-atomic to a dead peer does), and the survivors then hang in that wait.
+
+Setting `ROFI_WAIT_TIMEOUT_MS=<milliseconds>` in the environment of every PE gives each blocking wait a deadline:
+
+* **What counts as a timeout.** A wait gives up once it has made *no progress* for the whole interval. Progress is
+  measured per wait: for a wait on outstanding puts, gets or atomics, any of them completing (successfully or not);
+  for the collective exchange and joins, any completion or event read; for a post that the provider keeps refusing
+  with `-FI_EAGAIN`, the post going through. The clock restarts every time the wait progresses, so a slow but live
+  peer whose operations keep completing is never cut off, however long the whole wait takes.
+* **Barriers and collectives** have no intermediate progress: the deadline counts from the moment a PE starts waiting
+  for a partner's barrier token, or from the post of a collective. A partner that reaches the barrier or collective
+  more than the deadline later (load imbalance) is taken for failed. Choose the deadline well above the longest
+  expected skew between PEs, and above the time of the longest single transfer.
+* **What a timeout does.** The wait returns `-FI_ETIMEDOUT` (-110), and ROFI marks itself *failed* on that PE, for
+  good: from then on every call that communicates (`rofi_put`, `rofi_get`, their blocking forms, the atomics,
+  `rofi_send`/`rofi_recv`, `rofi_wait`, `rofi_flush`, the allocations and the collectives) returns -110 at once.
+  `rofi_barrier()`, which cannot return an error, prints a message and **aborts the process** instead of returning
+  as if the barrier had completed. Local calls (sizes, address translation, `rofi_release`) still work. The first
+  timeout prints a one-line explanation on stderr.
+* **What is safe afterwards.** Treat the job as failed. The operations the wait was for are still outstanding: a get
+  that completes late can still write into its destination buffer, so do not reuse those buffers, and do not
+  expect data from other PEs to be there. The only safe continuations are to exit, or to call `rofi_finit()`, which
+  then releases this PE's resources without the collective steps that would wait for the dead peer, and returns -1.
+  Closing the endpoint ends the outstanding operations.
+* **Choosing the value.** Pick it much larger than any legitimate pause: tens of seconds (for example 30000-60000)
+  are a reasonable start. Unset, empty or `0` means no deadline (the default); a value that is not a number is
+  ignored with a warning. Every PE should use the same value.
+
+The Lamellar `rofi_c` backend turns a timeout into a panic (`rofi_c_wait failed with error code: -110`, or a
+message that ROFI failed on this PE), which ends the PE.
+
 HISTORY
 -------
 - version 0.4:

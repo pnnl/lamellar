@@ -528,6 +528,62 @@ With the driver, the first runs reported NULL dereferences of `hints->domain_att
 model: its `fi_dupinfo` could return a half-allocated `fi_info`, which libfabric never does. The model now returns all
 of it or NULL, and those reports are gone.
 
+## Wait deadline (ROFI-B2)
+
+**Why.** R3 made every wait end when libfabric *reports* a failure (error counter, CQ error entry). An operation that
+never completes is not covered: on verbs a get or fetch-atomic in flight to a dead peer neither completes nor fails,
+so the survivors waited for good (3 of 4 kill tests in the concurrency review, every `mp_killed_peer` run on the
+cluster). The decision for 0.9.x is an opt-in deadline, documented well, with the default behaviour unchanged.
+
+**Switch.** `ROFI_WAIT_TIMEOUT_MS=<ms>`, read once by `rofi_init` (`rofi_transport_parse_wait_timeout`). Unset, empty
+or 0: no deadline, and the waits read no clock, so they behave exactly as before. Not a number: a warning, and no
+deadline. The README section "Peer failure and the wait deadline" is the user-facing description.
+
+**"No progress", per wait.** A wait times out only when its progress count stays put for the whole interval; the
+deadline restarts whenever the count moves (`rofi_transport_deadline_expired`, one `rofi_deadline_t` per wait):
+
+| Wait | Progress count | Notes |
+|------|----------------|-------|
+| `rofi_transport_cntr_wait_locked` (R18; `rofi_wait`, sync put/get, send/recv, the manual MR exchange's gets) | successes + errors on that counter | `rofi->lock` is held for the whole wait (ROFI-LOCK1), so nothing is posted meanwhile: a count that stays put means the remaining operations are not completing at all. A slow but live peer whose operations keep completing is never cut off |
+| `wait_on_context_comp` (collective MR exchange), `wait_on_event` and the user-group join loop | CQ entries / EQ events read | any entry counts, even one for another operation |
+| `-FI_EAGAIN` retry loops of every post (`check_rma_err`), the collective post | none: the post going through ends the wait | a provider queue full of operations to a dead peer never gives room back |
+| dissemination barrier (global barrier, R7 MR-exchange barrier) | none: the partner's token arrives or not | counts from the start of the wait for each partner: a partner that arrives later than the deadline (skew) is taken for failed |
+| `rofi_collective_progress` | none: polled by the caller | counts from the post (`posted_ns`) |
+| CXI message barrier (init) | completions counted | compile-only |
+
+**After a timeout.** `rofi_transport_timed_out` sets the sticky `wait_failed` flag and the wait returns
+`-FI_ETIMEDOUT` (-110). The first timeout on a PE prints the explanation. From then on:
+- every entry point that communicates returns -110 at once (`ROFI_REQUIRE_LIVE` in api.c): put/get and their
+  blocking forms, the atomics, send/recv, alloc/sub_alloc/register_external, collective post/join, `rofi_wait` and
+  `rofi_flush`; a wait already queued on `rofi->lock` returns -110 as soon as it gets it;
+- `rofi_barrier` (void in `rofi.h`) prints a message and calls `abort()`, after a timeout inside it or on entry when
+  ROFI has already failed. Returning would let the caller read data that its partners never wrote, and a
+  `rofi.h` change to return the error is out of scope for 0.9.x (it would be the clean API: an `int` barrier);
+- blocking put/get return -110 instead of R9's -1 when the failure is the deadline (other failures still -1), so a
+  caller can tell a failed PE from a failed operation; none of these is -FI_EAGAIN;
+- `rofi_finit` skips its two PMI barriers (the peers may be dead), releases this PE's resources (closing the endpoint
+  ends the lost operations), and returns -1; `rofi_finit`'s result used to be always 0;
+- local calls (sizes, address translation, the queries, `rofi_release`) still work.
+
+What is safe after a timeout: only teardown. The operations the wait was for are still outstanding; a get that
+completes late still writes into its destination, so its buffer must not be reused, and data that other PEs were to
+write may be missing. The PE should treat the job as failed and exit or call `rofi_finit`.
+
+**R19 skip.** A timed-out counter wait returns before it records `done`, so the idle-counter skip can never pass over
+the lost operations (pending stays above done). `rofi_wait` checks the failed flag before the skip, so a failed PE never
+reports a clean wait; only an internal wait racing the first timeout on another thread can still skip, and then only
+over operations that did complete.
+
+**Lamellar (`rofi_c`).** `RofiCAlloc::wait` already panicked on a failed `rofi_wait`. `RofiC::wait_all` and
+`thread_wait` ignored the result, so a wait error (R3's -5 as well as -110) let the PE go on reading data that might
+not have arrived; they now panic the same way. `progress_all` panics on -110 from `rofi_flush`, so Lamellar's own
+polling loops (which wait on memory and only flush) end once ROFI has failed; other flush errors stay ignored, as
+before (they are CQ error entries that the waits report). With `LAMELLAR_PANIC_ABORT` (default on) the PE then exits
+with 101.
+
+**Choosing the value.** Above the longest single transfer and the longest expected skew between PEs at a barrier or
+collective: tens of seconds. The tests use 2000 ms (one PE) and 5000 ms (multi-PE).
+
 ## Known open issues
 
 From the concurrency review on dev/rofi-lock-exp (not fixed here; they are design work):

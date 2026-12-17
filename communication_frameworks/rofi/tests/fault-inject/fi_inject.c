@@ -27,6 +27,11 @@
  *                    drop   pretend it was posted and completed in error (the counter's error count grows); with
  *                           selective completion that is all the provider reports for a failed operation
  *                    cqerr  as drop, plus an error entry on the completion queue (err EIO; cqerr=EACCES etc.)
+ *                    lose   pretend it was posted, and never complete it (no counter moves, no CQ entry): what a get
+ *                           or fetch-atomic in flight to a dead peer does on verbs (ROFI-B2, the wait deadline)
+ *                    late=MS  pretend it was posted, and complete it successfully MS milliseconds after the previous
+ *                           late operation completes (or after its own post, if none is pending): a slow but live
+ *                           peer whose operations complete one by one (ROFI-B2)
  *                  For fi_cq_read: cqerr queues an error entry and returns -FI_EAVAIL.
  *                  For fi_av_insert: short (insert one address fewer than asked).
  *   ROFI_FI_RANKS  comma-separated ranks the rules apply to (PMI_RANK, PMIX_RANK, SLURM_PROCID, ...); default all
@@ -47,6 +52,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <rdma/fabric.h>
@@ -73,7 +79,7 @@ static const char *fn_name[F_N] = {
     "fi_read", "fi_write", "fi_inject_write", "fi_atomic", "fi_fetch_atomic", "fi_compare_atomic", "fi_send", "fi_recv",
     "fi_cq_read", "fi_cq_readerr", "fi_cntr_read", "fi_cntr_readerr", "fi_cntr_wait", "fi_query_collective"};
 
-enum act_kind { A_NONE, A_ERR, A_FAKE, A_DROP, A_CQERR, A_SHORT };
+enum act_kind { A_NONE, A_ERR, A_FAKE, A_DROP, A_CQERR, A_SHORT, A_LOSE, A_LATE };
 enum sel_kind { S_RANGE, S_PROB };
 struct rule {
     enum fn fn;
@@ -179,6 +185,12 @@ __attribute__((constructor)) static void fi_inject_init(void) {
         }
         if (strcmp(act, "fake") == 0) r->act = A_FAKE;
         else if (strcmp(act, "drop") == 0) r->act = A_DROP;
+        else if (strcmp(act, "lose") == 0) r->act = A_LOSE;
+        else if (strncmp(act, "late=", 5) == 0) {
+            r->act = A_LATE;
+            r->code = atoi(act + 5);
+            if (r->code <= 0) die_cfg("late milliseconds", act);
+        }
         else if (strncmp(act, "cqerr", 5) == 0) {
             r->act = A_CQERR;
             r->code = EIO;
@@ -256,6 +268,9 @@ struct cntr_state {
     struct fi_ops_cntr mine;
     uint64_t bind_flags; // FI_WRITE / FI_READ / FI_SEND / FI_RECV it is bound for
     _Atomic uint64_t fake_succ, fake_err;
+    uint64_t late_last_due; // A_LATE: when the last late operation on this counter completes (ns, CLOCK_MONOTONIC)
+    uint64_t late_due[64];  // A_LATE: completion times of the late operations not yet counted, in order
+    int late_n;
 };
 static struct cntr_state cntrs[MAX_CNTRS];
 static int ncntrs;
@@ -378,6 +393,8 @@ static ssize_t complete_fake(const struct rule *r, uint64_t cntr_flag, uint64_t 
         const struct rule *r = decide(F);                                      \
         if (r) {                                                               \
             if (r->act == A_ERR) return r->code;                               \
+            if (r->act == A_LOSE) return 0;                                    \
+            if (r->act == A_LATE) return complete_late(r, CNTR_FLAG);         \
             if (r->act == A_FAKE || r->act == A_DROP || r->act == A_CQERR)     \
                 return complete_fake(r, CNTR_FLAG, CQ_FLAGS, CTX, LEN);        \
         }                                                                      \
@@ -389,9 +406,41 @@ static ssize_t complete_fake(const struct rule *r, uint64_t cntr_flag, uint64_t 
 
 /* ---------- counters ---------- */
 
+static uint64_t mono_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+/* A_LATE: moves the late operations that are due into the counter's fake success count. */
+static void late_settle(struct cntr_state *cs) {
+    pthread_mutex_lock(&mu);
+    uint64_t now = mono_ns();
+    int k = 0;
+    while (k < cs->late_n && cs->late_due[k] <= now) k++;
+    if (k) {
+        memmove(cs->late_due, cs->late_due + k, (size_t)(cs->late_n - k) * sizeof(uint64_t));
+        cs->late_n -= k;
+        atomic_fetch_add(&cs->fake_succ, (uint64_t)k);
+    }
+    pthread_mutex_unlock(&mu);
+}
+static ssize_t complete_late(const struct rule *r, uint64_t cntr_flag) {
+    struct cntr_state *cs = cntr_bound(cntr_flag);
+    if (!cs) return 0;
+    pthread_mutex_lock(&mu);
+    uint64_t now = mono_ns(), base = cs->late_n ? cs->late_last_due : now;
+    if (cs->late_n < 64) {
+        cs->late_last_due = base + (uint64_t)r->code * 1000000ULL;
+        cs->late_due[cs->late_n++] = cs->late_last_due;
+    }
+    pthread_mutex_unlock(&mu);
+    return 0;
+}
+
 static uint64_t w_cntr_read(struct fid_cntr *c) {
     struct cntr_state *cs = cntr_of(c);
     if (depth || !cs) return cs ? cs->real->read(c) : 0;
+    late_settle(cs);
     (void)decide(F_CNTR_READ);
     depth++;
     uint64_t v = cs->real->read(c);

@@ -28,13 +28,20 @@ TIMEOUT=${FI_TIMEOUT:-120}
 LAUNCH=${FI_LAUNCH:-srun --mpi=pmi2 --kill-on-bad-exit=0 --wait=0}
 NODES=${SLURM_JOB_NUM_NODES:-$NPES}
 
-# name | npes | ROFI_FI_FAIL | ROFI_FI_RANKS | defer | fi_tests test | findings
-# mp_killed_peer: HANG is the expected outcome on the current code when a get is in flight to the dead peer (ROFI-B2,
-# open); ERROR-RETURNED is the R3/R4/R12 path. See rofi/ROFI.md, "Dynamic checks".
+# name | npes | ROFI_FI_FAIL | ROFI_FI_RANKS | defer | fi_tests test | findings | extra env (optional; set for that launch only)
+# mp_killed_peer: without a wait deadline (the default) HANG is the expected outcome when a get is in flight to the dead
+# peer (ROFI-B2); ERROR-RETURNED is the R3/R4/R12 path. The *_deadline entries set ROFI_WAIT_TIMEOUT_MS=5000: every
+# survivor must return -110 (or, in the barrier, abort) within about 5 s. See rofi/ROFI.md, "Dynamic checks".
 FAULT=(
 "mp_init_fail|2|fi_getinfo:1+:-FI_ENODATA||0|init_fail|R8 R10"
 "mp_barrier_cqerr|2|fi_cq_read:2:cqerr|1|1|mp_barrier_cqerr|R2"
 "mp_killed_peer|2|||0|mp_killed_peer|R3 R4 R12 B2"
+"mp_killed_peer_deadline|2|||0|mp_killed_peer|B2|ROFI_WAIT_TIMEOUT_MS=5000"
+"mp_killed_peer_deadline4|4|||0|mp_killed_peer|B2|ROFI_WAIT_TIMEOUT_MS=5000"
+"mp_killed_peer_barrier|4|||0|mp_killed_peer_barrier|B2|ROFI_WAIT_TIMEOUT_MS=5000"
+"mp_provider_nonexistent|2|||0|init_fail|R8 R16|FI_PROVIDER=nonexistent"
+"mp_provider_nonexistent4|4|||0|init_fail|R8 R16|FI_PROVIDER=nonexistent"
+"mp_sub_alloc_overlap|4|||0|mp_sub_alloc_overlap|R7"
 "mp_out_of_window|2|||0|mp_out_of_window|L2"
 "mp_sub_alloc_bad|2|||0|mp_sub_alloc_bad|L3"
 )
@@ -49,7 +56,8 @@ run() { # build name npes rules ranks defer cmd...
     local t0=$SECONDS nn=$npes
     [ "$nn" -gt "$NODES" ] && nn=$NODES
     # srun forwards the environment; the shim is preloaded into the PEs only
-    env ROFI_FI_FAIL="$rules" ROFI_FI_RANKS="$ranks" ROFI_FI_DEFER="$defer" ROFI_FI_LOG=1 \
+    local xenv=${XENV_RUN:-}
+    env -u ROFI_WAIT_TIMEOUT_MS ROFI_FI_FAIL="$rules" ROFI_FI_RANKS="$ranks" ROFI_FI_DEFER="$defer" ROFI_FI_LOG=1 $xenv \
         timeout -k 15 "$TIMEOUT" $LAUNCH -n "$npes" -N "$nn" \
         env LD_PRELOAD="$preload" "$@" > "$log" 2>&1
     local rc=$?
@@ -70,8 +78,8 @@ for B in "$@"; do
     B=$(cd "$B" && pwd)
     if [ "$SET" = fault ] || [ "$SET" = all ]; then
         for entry in "${FAULT[@]}"; do
-            IFS='|' read -r name npes rules ranks defer test ids <<<"$entry"
-            run "$B" "$name" "$npes" "$rules" "$ranks" "$defer" "$B/bin/fi_tests" "$test"
+            IFS='|' read -r name npes rules ranks defer test ids xenv <<<"$entry"
+            XENV_RUN=$xenv run "$B" "$name" "$npes" "$rules" "$ranks" "$defer" "$B/bin/fi_tests" "$test"
         done
     fi
     if [ "$SET" = mt ] || [ "$SET" = all ]; then

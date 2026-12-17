@@ -419,6 +419,13 @@ static void *rofi_local_desc(const rofi_mr_info *el, const void *buf, size_t siz
     return rofi_get_local_mr_desc(buf);
 }
 
+/* ROFI-B2: what put and get return for a failed post or wait: -1, as before (ROFI-R9), except -FI_ETIMEDOUT after a wait
+ * deadline ran out, so that the caller can tell a failed PE from a failed operation. Never -FI_EAGAIN (the Rust
+ * wrappers retry on that). */
+static int rofi_rma_result(int ret) {
+    return ret == -FI_ETIMEDOUT ? -FI_ETIMEDOUT : -1;
+}
+
 int rofi_put_internal(void *dst, void *src, size_t size, unsigned int id, unsigned long flags) {
     rofi_mr_info el; // ROFI-L1: copied under mr_lock (was a table entry used after the lock was dropped)
     struct fi_rma_iov rma_iov;
@@ -446,22 +453,17 @@ int rofi_put_internal(void *dst, void *src, size_t size, unsigned int id, unsign
               flags & ROFI_SYNC); // ROFI-H1: matching formats; "in-flight" printed the counter's fid pointer with %lu
 
     
-    if (flags & ROFI_SYNC) {
-        if (rofi_transport_put(&rofi, &rma_iov, id, src, size, rofi_local_desc(&el, src, size), NULL)) { // ROFI-H2
-            ERR_MSG("\t Error writing %lu bytes from %p to address 0x%lx at node %u with key 0x%lx",
-                    size, src, rma_iov.addr, id, rma_iov.key);
-            return -1;
-        }
-        if (rofi_transport_put_wait_all(&rofi)) {
-            ERR_MSG("\t Error waiting for put");
-            return -1;
-        }
+    ret = rofi_transport_put(&rofi, &rma_iov, id, src, size, rofi_local_desc(&el, src, size), NULL); // ROFI-H2
+    if (ret) {
+        ERR_MSG("\t Error writing %lu bytes from %p to address 0x%lx at node %u with key 0x%lx",
+                size, src, rma_iov.addr, id, rma_iov.key);
+        return rofi_rma_result(ret);
     }
-    else {
-        if (rofi_transport_put(&rofi, &rma_iov, id, src, size, rofi_local_desc(&el, src, size), NULL)) { // ROFI-H2
-            ERR_MSG("\t Error writing %lu bytes from %p to address 0x%lx at node %u with key 0x%lx",
-                    size, src, rma_iov.addr, id, rma_iov.key);
-            return -1;
+    if (flags & ROFI_SYNC) {
+        ret = rofi_transport_put_wait_all(&rofi);
+        if (ret) {
+            ERR_MSG("\t Error waiting for put");
+            return rofi_rma_result(ret);
         }
     }
     DEBUG_MSG("\t Done writing %lu bytes from %p to address 0x%lx at node %u with key 0x%lx",
@@ -494,23 +496,17 @@ int rofi_get_internal(void *dst, void *src, size_t size, unsigned int id, unsign
               (uint64_t)rofi.pending_get_cntr,
               flags & ROFI_SYNC); // ROFI-H1: as above
 
-    if (flags & ROFI_SYNC) {
-
-        if (rofi_transport_get(&rofi, &rma_iov, id, dst, size, rofi_local_desc(&el, dst, size), NULL)) { // ROFI-H2
-            ERR_MSG("\t Error reading %lu bytes from address 0x%lx to %p at node %u with key 0x%lx",
-                    size, rma_iov.addr, src, id, rma_iov.key);
-            return -1;
-        }
-        if (rofi_transport_get_wait_all(&rofi)) {
-            ERR_MSG("\t Error waiting for get");
-            return -1; // ROFI-R9: the error was printed and then 0 returned, as for a completed get
-        }
+    ret = rofi_transport_get(&rofi, &rma_iov, id, dst, size, rofi_local_desc(&el, dst, size), NULL); // ROFI-H2
+    if (ret) {
+        ERR_MSG("\t Error reading %lu bytes from address 0x%lx to %p at node %u with key 0x%lx",
+                size, rma_iov.addr, src, id, rma_iov.key);
+        return rofi_rma_result(ret);
     }
-    else {
-        if (rofi_transport_get(&rofi, &rma_iov, id, dst, size, rofi_local_desc(&el, dst, size), NULL)) { // ROFI-H2
-            ERR_MSG("\t Error reading %lu bytes from address 0x%lx to %p at node %u with key 0x%lx",
-                    size, rma_iov.addr, src, id, rma_iov.key);
-            return -1;
+    if (flags & ROFI_SYNC) {
+        ret = rofi_transport_get_wait_all(&rofi);
+        if (ret) {
+            ERR_MSG("\t Error waiting for get");
+            return rofi_rma_result(ret); // ROFI-R9: the error was printed and then 0 returned, as for a completed get
         }
     }
     DEBUG_MSG("\t Done reading %lu bytes from address 0x%lx to %p at node %u with key 0x%lx",
@@ -763,6 +759,9 @@ int rofi_init_internal(char *provs, char *domains) {
     size_t rofi_mr_size; // ROFI-H5: was int
     rofi.desc.PageSize = (unsigned long)sysconf(_SC_PAGESIZE); // ROFI-H5
     rofi_atomic_valid_reset(); // ROFI-B1: the cached answers belonged to the previous endpoint, if any
+    // ROFI-B2: the wait deadline, opt-in (0, the default, waits forever); a new init starts unfailed
+    rofi.wait_timeout_ns = rofi_transport_parse_wait_timeout();
+    atomic_store_explicit(&rofi.wait_failed, 0, memory_order_relaxed);
 
     ret = rt_init();
     if (ret) {
@@ -971,7 +970,11 @@ int rofi_finit_internal(void) {
     rofi_transport_progress(&rofi);
     rofi_mutex_unlock(&rofi.lock);
 
-    if (rofi.desc.nodes > 1) {
+    /* ROFI-B2: after a wait deadline ran out the peers may be dead, so the collective steps (the two PMI barriers) are
+     * skipped and only this PE's resources are released. Closing the endpoint also ends the lost operations: the NIC
+     * writes into none of their buffers afterwards. rofi_finit then returns -1. */
+    int failed = rofi_transport_has_failed(&rofi);
+    if (rofi.desc.nodes > 1 && !failed) {
         rt_barrier();
     }
     mr_free(&rofi);
@@ -981,7 +984,7 @@ int rofi_finit_internal(void) {
     // ROFI-R10: the transport is gone; rofi_wait and rofi_flush test for this state (and for a NULL cq under the lock)
     rofi.desc.status = ROFI_STATUS_END;
     rofi_mutex_unlock(&rofi.lock);
-    if (rofi.desc.nodes > 1) {
+    if (rofi.desc.nodes > 1 && !failed) { // ROFI-B2
         rt_barrier();
     }
     rt_finit();
@@ -990,5 +993,5 @@ int rofi_finit_internal(void) {
     rofi.sub_alloc_seq_sent = NULL;
     rofi.sub_alloc_seq_recvd = NULL;
 
-    return 0;
+    return failed ? -1 : 0; // ROFI-B2
 }
