@@ -250,7 +250,9 @@ impl RofiC {
         // operation can complete, so a loop that keeps flushing while it waits for remote data would spin for good.
         let ret = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_flush();
         if ret == ROFI_ETIMEDOUT {
-            panic!("rofi_c: ROFI failed on this PE (wait deadline ROFI_WAIT_TIMEOUT_MS ran out; a peer has probably failed)");
+            panic!(
+                "rofi_c: ROFI failed on this PE (wait deadline ROFI_WAIT_TIMEOUT_MS ran out; a peer has probably failed)"
+            );
         }
         Ok(())
     }
