@@ -1195,10 +1195,23 @@ int rofi_transport_exchange_init_mr_info(rofi_transport_t *rofi, rofi_mr_desc *m
     return 0;
 }
 
+/* ROFI-B3: on one PE there is nobody to exchange with, and the exchange used to be skipped altogether, so a region had no
+ * entry for this PE (key 0, address 0): every put, get and atomic to self was refused ("No address found", "No Key
+ * found"). This PE's entry is what the exchange would have produced: its own start address and key. Written under
+ * mr_lock: the region is already in mr_tab, where the lookups read iov[] under it. */
+static void rofi_transport_set_self_iov(rofi_transport_t *rofi, rofi_mr_desc *mr) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock) {
+    rofi_rwlock_wrlock(&rofi->mr_lock);
+    mr->iov[rofi->desc.nid].addr = (uint64_t)(uintptr_t)mr->start;
+    mr->iov[rofi->desc.nid].key = fi_mr_key(mr->fid);
+    rofi_rwlock_unlock(&rofi->mr_lock);
+}
+
 int rofi_transport_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr) {
     if (rofi->desc.nodes == 1) {
+        rofi_transport_set_self_iov(rofi, mr); // ROFI-B3
         return 0;
     }
+
 
     //create an array from 0..num_pes-1 to represent all PEs for the sub barrier
     uint64_t *pes = (uint64_t *)malloc(rofi->desc.nodes * sizeof(uint64_t));
@@ -1447,6 +1460,7 @@ static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi
 
 int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) {
     if (rofi->desc.nodes == 1) {
+        rofi_transport_set_self_iov(rofi, mr); // ROFI-B3
         return 0;
     }
     if (pes != NULL && rofi_transport_check_pes(rofi, pes, num_pes)) { // ROFI-L3
