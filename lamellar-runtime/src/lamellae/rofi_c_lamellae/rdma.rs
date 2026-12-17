@@ -79,6 +79,10 @@ impl<T: Remote> RofiCPutFuture<T> {
     }
 
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &self.op {
             AllocOp::Put(pe, src) => self.exec_put_val(*pe, src),
             AllocOp::PutBuf(pe, src) => self.exec_put_buf(*pe, src),
@@ -161,6 +165,10 @@ pub(crate) struct RofiCGetFuture<T: Remote> {
 
 impl<T: Remote> RofiCGetFuture<T> {
     fn exec_at(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!("rofi_c get at: {:?} {:?}", self.pe, self.offset);
         let src = (self.addr.0 + self.offset * std::mem::size_of::<T>()) as usize;
         if self.pe == self.my_pe {
@@ -276,6 +284,10 @@ pub(crate) struct RofiCGetBufferFuture<T: Remote> {
 
 impl<T: Remote> RofiCGetBufferFuture<T> {
     fn exec_at(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!("rofi_c get buffer at: {:?} {:?}", self.pe, self.offset);
         let src = (self.addr.0 + self.offset * std::mem::size_of::<T>()) as usize;
         if self.pe == self.my_pe {
@@ -394,6 +406,10 @@ pub(crate) struct RofiCGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
 
 impl<T: Remote, B: AsLamellarBuffer<T>> RofiCGetIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let src = (self.addr.0 + self.offset * std::mem::size_of::<T>()) as usize;
         if self.pe == self.my_pe {
             unsafe {

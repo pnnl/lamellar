@@ -85,6 +85,10 @@ pub(crate) struct RofiCAtomicFuture<T> {
 
 impl<T: Remote + Copy + 'static> RofiCAtomicFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         for pe in &self.remote_pes {
             exec_rofi_atomic_op(&self.alloc, *pe, self.offset, &self.op);
         }
@@ -153,6 +157,10 @@ pub(crate) struct RofiCAtomicFetchFuture<T> {
 
 impl<T: Remote + Copy + 'static> RofiCAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         exec_rofi_atomic_fetch(
             &self.alloc,
             self.remote_pe,
@@ -231,6 +239,10 @@ pub(crate) struct RofiCAtomicCompareExchangeFuture<T> {
 
 impl<T: Remote + Copy + PartialEq + 'static> RofiCAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         exec_rofi_compare_atomic(
             &self.alloc,
             self.remote_pe,

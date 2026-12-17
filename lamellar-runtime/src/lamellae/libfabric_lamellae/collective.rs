@@ -126,6 +126,26 @@ impl CollInFlight {
         };
     }
 
+    /// The ticket a blocking collective waits with (`OptOfi::wait_blocking_collective`).
+    /// - Not posted yet (`posted` false): C1's, `Some` only with `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own`; `block` then
+    ///   posts with it.
+    /// - Already posted by `poll` (OP-REPOST1: a handle polled once and then blocked on): `block` does not post again.
+    ///   With `own` it waits for the ticket `poll` posted with; in the default `fence` mode it returns `None`, so the
+    ///   wait is the `quiesce` of every blocking collective, which covers this one (a ticketed collective still counts
+    ///   in `coll_cnt_issued`) and keeps the fence over earlier puts and gets.
+    fn block_ticket(&self, alloc: &LibfabricAlloc, posted: bool) -> Option<Arc<Ticket>> {
+        if !posted {
+            // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own
+            return alloc.ofi.blocking_collective_ticket();
+        }
+        match self {
+            Self::Ticketed(ticket) if crate::env_var::libfabric_collective_wait_own() => {
+                Some(ticket.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// `block` or `poll` observed the collective's completion: the provider is done with the buffers.
     fn completed(&mut self) {
         *self = Self::Idle;
@@ -161,6 +181,10 @@ pub(crate) struct LibfabricCollectiveAllReduceFuture<T: Remote> {
 
 impl<T: Remote> LibfabricCollectiveAllReduceFuture<T> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
@@ -184,8 +208,8 @@ impl<T: Remote> LibfabricCollectiveAllReduceFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Vec<T> {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -264,6 +288,10 @@ pub(crate) struct LibfabricCollectiveAllReduceIntoBufferFuture<T: Remote, B: AsL
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
@@ -287,8 +315,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllReduceIntoBufferFu
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -368,6 +396,10 @@ pub(crate) struct LibfabricCollectiveAllReduceInPlaceFuture<T: Remote, B: AsLame
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllReduceInPlaceFuture<T, B> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         // println!(
         //     "performing collective reduce op: {:?} in place ",
@@ -389,8 +421,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllReduceInPlaceFutur
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -469,6 +501,10 @@ pub(crate) struct LibfabricCollectiveReduceFuture<T: Remote> {
 
 impl<T: Remote> LibfabricCollectiveReduceFuture<T> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
@@ -488,8 +524,8 @@ impl<T: Remote> LibfabricCollectiveReduceFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Option<Vec<T>> {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -577,6 +613,10 @@ pub(crate) struct LibfabricCollectiveReduceIntoBufferFuture<T: Remote, B: AsLame
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
@@ -596,8 +636,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveReduceIntoBufferFutur
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -896,6 +936,10 @@ pub(crate) struct LibfabricCollectiveAllGatherFuture<T: Remote> {
 
 impl<T: Remote> LibfabricCollectiveAllGatherFuture<T> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         //println!(
@@ -910,8 +954,8 @@ impl<T: Remote> LibfabricCollectiveAllGatherFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Vec<T> {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -989,6 +1033,10 @@ pub(crate) struct LibfabricCollectiveAllGatherIntoBufferFuture<T: Remote, B: AsL
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
         // println!(
@@ -1010,8 +1058,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllGatherIntoBufferFu
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -1091,6 +1139,10 @@ pub(crate) struct LibfabricCollectiveGatherFuture<T: Remote> {
 
 impl<T: Remote> LibfabricCollectiveGatherFuture<T> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
@@ -1103,8 +1155,8 @@ impl<T: Remote> LibfabricCollectiveGatherFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Option<Vec<T>> {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -1191,6 +1243,10 @@ pub(crate) struct LibfabricCollectiveGatherIntoBufferFuture<T: Remote, B: AsLame
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let src = unsafe { &self.alloc.as_slice()[self.index..self.index + self.len] };
 
@@ -1203,8 +1259,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveGatherIntoBufferFutur
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -1282,6 +1338,10 @@ pub(crate) struct LibfabricCollectiveAllToAllFuture<T: Remote> {
 
 impl<T: Remote> LibfabricCollectiveAllToAllFuture<T> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         // let result_ptr = self.result.as_mut_ptr();
         // println!(
@@ -1297,8 +1357,8 @@ impl<T: Remote> LibfabricCollectiveAllToAllFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Vec<T> {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -1375,6 +1435,10 @@ pub(crate) struct LibfabricCollectiveAllToAllIntoBufferFuture<T: Remote, B: AsLa
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllToAllIntoBufferFuture<T, B> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         // println!(
         //     "performing collective reduce op: {:?} result ptr: {:?} ",
@@ -1389,8 +1453,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveAllToAllIntoBufferFut
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -1469,6 +1533,10 @@ pub(crate) struct LibfabricCollectiveBroadcastFuture<T: Remote> {
 
 impl<T: Remote> LibfabricCollectiveBroadcastFuture<T> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let alloc_slice = unsafe { self.alloc.as_mut_slice() };
         // let result_ptr = self.result.as_mut_ptr();
@@ -1489,8 +1557,8 @@ impl<T: Remote> LibfabricCollectiveBroadcastFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Option<Vec<T>> {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -1576,6 +1644,10 @@ pub(crate) struct LibfabricCollectiveBroadcastIntoBufferFuture<T: Remote, B: AsL
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveBroadcastIntoBufferFuture<T, B> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let alloc_slice = unsafe { self.alloc.as_mut_slice() };
         // println!(
@@ -1595,8 +1667,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveBroadcastIntoBufferFu
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -1676,6 +1748,10 @@ pub(crate) struct LibfabricCollectiveScatterFuture<T: Remote> {
 
 impl<T: Remote> LibfabricCollectiveScatterFuture<T> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let alloc_slice = unsafe { self.alloc.as_slice() };
         // let result_ptr = self.result.as_mut_ptr();
@@ -1697,8 +1773,8 @@ impl<T: Remote> LibfabricCollectiveScatterFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Vec<T> {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -1775,6 +1851,10 @@ pub(crate) struct LibfabricCollectiveScatterIntoBufferFuture<T: Remote, B: AsLam
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let alloc_slice = unsafe { self.alloc.as_slice() };
         // println!(
@@ -1796,8 +1876,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveScatterIntoBufferFutu
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -1878,6 +1958,10 @@ pub(crate) struct LibfabricCollectiveReduceScatterFuture<T: Remote> {
 
 impl<T: Remote> LibfabricCollectiveReduceScatterFuture<T> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let alloc_slice = unsafe { self.alloc.as_slice() };
         let src = &alloc_slice[self.index..self.index + self.len];
@@ -1903,8 +1987,8 @@ impl<T: Remote> LibfabricCollectiveReduceScatterFuture<T> {
         self.spawned = true;
     }
     pub(crate) fn block(mut self) -> Vec<T> {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
@@ -1987,6 +2071,10 @@ pub(crate) struct LibfabricCollectiveReduceScatterIntoBufferFuture<
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveReduceScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self, ticket: Option<Arc<Ticket>>) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.inflight.issued(ticket.as_ref());
         let alloc_slice = unsafe { self.alloc.as_slice() };
         let src = &alloc_slice[self.index..self.index + self.len];
@@ -2015,8 +2103,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricCollectiveReduceScatterIntoBuff
         self.spawned = true;
     }
     pub(crate) fn block(mut self) {
-        // C1: the ticket is `Some` only with LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own (see `OptOfi::wait_blocking_collective`)
-        let ticket = self.alloc.ofi.blocking_collective_ticket();
+        // OP-REPOST1: when `poll` already posted the collective, wait for that one (`exec_op` posts at most once)
+        let ticket = self.inflight.block_ticket(&self.alloc, self.spawned);
         self.exec_op(ticket.clone());
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {

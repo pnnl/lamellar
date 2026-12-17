@@ -53,6 +53,10 @@ pub(crate) struct LocalCollectiveAllReduceFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveAllReduceFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
         self.result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
         self.spawned = true;
@@ -115,6 +119,10 @@ pub(crate) struct LocalCollectiveAllReduceIntoBufferFuture<T: Remote, B: AsLamel
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveAllReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let dst = self.result.as_mut_slice();
         assert_eq!(dst.len(), self.len, "collective buffer length");
         // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
@@ -177,6 +185,10 @@ pub(crate) struct LocalCollectiveAllReduceInPlaceFuture<T: Remote, B: AsLamellar
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveAllReduceInPlaceFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // Single PE: reducing a value against itself is the identity, buffer is already correct.
         self.spawned = true;
     }
@@ -237,6 +249,10 @@ pub(crate) struct LocalCollectiveReduceFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveReduceFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &mut self.target {
             RootOrBuffer::Root(result) => {
                 // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
@@ -314,6 +330,10 @@ pub(crate) struct LocalCollectiveReduceIntoBufferFuture<T: Remote, B: AsLamellar
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveReduceIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &mut self.target {
             RootOrLamellarBuffer::Root(result) => {
                 let dst = result.as_mut_slice();
@@ -382,6 +402,10 @@ pub(crate) struct LocalCollectiveAllGatherFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveAllGatherFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
         self.result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
         self.spawned = true;
@@ -444,6 +468,10 @@ pub(crate) struct LocalCollectiveAllGatherIntoBufferFuture<T: Remote, B: AsLamel
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveAllGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let dst = self.result.as_mut_slice();
         assert_eq!(dst.len(), self.len, "collective buffer length");
         // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
@@ -509,6 +537,10 @@ pub(crate) struct LocalCollectiveGatherFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveGatherFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &mut self.target {
             RootOrBuffer::Root(result) => {
                 // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
@@ -586,6 +618,10 @@ pub(crate) struct LocalCollectiveGatherIntoBufferFuture<T: Remote, B: AsLamellar
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveGatherIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &mut self.target {
             RootOrLamellarBuffer::Root(result) => {
                 let dst = result.as_mut_slice();
@@ -654,6 +690,10 @@ pub(crate) struct LocalCollectiveAllToAllFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveAllToAllFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
         self.result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
         self.spawned = true;
@@ -716,6 +756,10 @@ pub(crate) struct LocalCollectiveAllToAllIntoBufferFuture<T: Remote, B: AsLamell
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveAllToAllIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let dst = self.result.as_mut_slice();
         assert_eq!(dst.len(), self.len, "collective buffer length");
         // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
@@ -779,6 +823,10 @@ pub(crate) struct LocalCollectiveBroadcastFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveBroadcastFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // Single PE: this PE is always the root, and non-root scratch has nothing to fetch from.
         self.spawned = true;
     }
@@ -848,6 +896,10 @@ pub(crate) struct LocalCollectiveBroadcastIntoBufferFuture<T: Remote, B: AsLamel
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveBroadcastIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         self.spawned = true;
     }
 
@@ -909,6 +961,10 @@ pub(crate) struct LocalCollectiveScatterFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveScatterFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         if let ScatterInputInner::Root(index) = self.src_or_root_pe {
             // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
             self.result = unsafe { self.alloc.read_vec::<T>(index, self.len) };
@@ -973,6 +1029,10 @@ pub(crate) struct LocalCollectiveScatterIntoBufferFuture<T: Remote, B: AsLamella
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         if let ScatterInputInner::Root(index) = self.src_or_root_pe {
             let dst = self.result.as_mut_slice();
             assert_eq!(dst.len(), self.len, "collective buffer length");
@@ -1040,6 +1100,10 @@ pub(crate) struct LocalCollectiveReduceScatterFuture<T: Remote> {
 
 impl<T: Remote> LocalCollectiveReduceScatterFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // SAFETY: the collective's callers (array/region collectives) exclude writes to the source elements during the call, and the region holds valid `T`s.
         self.result = unsafe { self.alloc.read_vec::<T>(self.index, self.len) };
         self.spawned = true;
@@ -1102,6 +1166,10 @@ pub(crate) struct LocalCollectiveReduceScatterIntoBufferFuture<T: Remote, B: AsL
 
 impl<T: Remote, B: AsLamellarBuffer<T>> LocalCollectiveReduceScatterIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let dst = crate::lamellae::collective::reduce_scatter_dst(
             self.result.as_mut_slice(),
             self.len,

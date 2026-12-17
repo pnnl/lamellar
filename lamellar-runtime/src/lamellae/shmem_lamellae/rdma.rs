@@ -108,6 +108,10 @@ impl<T: Remote> ShmemFuture<T> {
     }
 
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         match &mut self.op {
             // SAFETY: the constructor asserted `offset + size_of::<T>() <= num_bytes()` for `dst`'s allocation.
             Op::Put(src, dst) => unsafe { dst.as_mut_ptr::<T>().write_unaligned(*src) },
@@ -182,6 +186,10 @@ pub(crate) struct ShmemGetFuture<T> {
 impl<T: Remote> ShmemGetFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!("getting src: {:?} ", self.src);
         // Whatever told us the data is ready was a prior load (flag/CmdMsg); Acquire keeps this
         // read after it, pairing with the writer's Release/SeqCst fence.
@@ -248,6 +256,10 @@ pub(crate) struct ShmemGetBufferFuture<T> {
 impl<T: Remote> ShmemGetBufferFuture<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn exec_at(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!("getting src: {:?} ", self.src);
         fence(Ordering::Acquire);
         // SAFETY: the constructor asserted `offset + len * size_of::<T>() <= num_bytes()` for `src` and allocated
@@ -313,6 +325,10 @@ pub(crate) struct ShmemGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>> {
 
 impl<T: Remote, B: AsLamellarBuffer<T>> ShmemGetIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         fence(Ordering::Acquire);
         let dst = self.buffer.as_mut_slice();
         // SAFETY: the constructor asserted `offset + dst.len() * size_of::<T>() <= num_bytes()` for `src`; `dst` is an

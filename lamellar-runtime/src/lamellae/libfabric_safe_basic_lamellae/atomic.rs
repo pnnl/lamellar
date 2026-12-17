@@ -41,6 +41,10 @@ pub(crate) struct LibfabricSafeBasicAtomicFuture<T> {
 
 impl<T: Send + 'static> LibfabricSafeBasicAtomicFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
             self.op, self.offset
@@ -119,6 +123,10 @@ pub(crate) struct LibfabricSafeBasicAtomicFetchFuture<T> {
 
 impl<T: Remote> LibfabricSafeBasicAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         let result_ptr = std::ptr::from_mut::<T>(self.result.as_mut());
         trace!(
             "performing atomic op: {:?} offset: {:?} result ptr: {:?} ",
@@ -200,6 +208,10 @@ pub(crate) struct LibfabricSafeBasicAtomicCompareExchangeFuture<T> {
 
 impl<T: Remote + PartialEq> LibfabricSafeBasicAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         LibfabricSafeBasicAlloc::atomic_compare_exchange_op_inner(
             &self.alloc,
             self.remote_pe,

@@ -42,6 +42,11 @@ pub(crate) struct UcxBasicAtomicFuture<T> {
 
 impl<T: Remote + Send + 'static> UcxBasicAtomicFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
+        self.spawned = true;
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
             self.op, self.offset
@@ -134,6 +139,10 @@ pub(crate) struct UcxBasicAtomicFetchFuture<T> {
 
 impl<T: Remote + Send + 'static> UcxBasicAtomicFetchFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         trace!(
             "performing atomic op: {:?} offset: {:?} ",
             self.op, self.offset
@@ -231,6 +240,10 @@ pub(crate) struct UcxBasicAtomicCompareExchangeFuture<T> {
 
 impl<T: Remote + Send + PartialEq + 'static> UcxBasicAtomicCompareExchangeFuture<T> {
     fn exec_op(&mut self) {
+        // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
+        if self.spawned {
+            return;
+        }
         // Pre-initialize result with `new` (UCX CSWAP uses reply_buf as both Z input and result output)
         *self.result = self.new;
         self.request = UcxBasicAlloc::inner_atomic_compare_exchange_op(
