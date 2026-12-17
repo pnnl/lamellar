@@ -10,9 +10,11 @@ impl UccOobAlloc for UcxBasicAlloc {
     fn num_pes(&self) -> usize {
         self.num_pes
     }
-    unsafe fn flags_u8(&self) -> &mut [u8] {
-        // SAFETY: as_mut_slice views this allocation's local bytes as u8; the OOB protocol is the only user of them while it runs.
-        unsafe { self.as_mut_slice::<u8>() }
+    fn flags_ptr(&self) -> *mut u8 {
+        self.local_range_ptr().0
+    }
+    fn flags_len(&self) -> usize {
+        self.local_range_ptr().1
     }
     fn wait_rma(&self) {
         UcxBasicAlloc::wait_rma(self)

@@ -11,25 +11,69 @@ use std::{
 pub(crate) trait UccOobAlloc {
     fn my_pe(&self) -> usize;
     fn num_pes(&self) -> usize;
-    /// The allocation's local bytes, used as bootstrap flags and staging.
-    ///
-    /// # Safety
-    /// The slice covers this PE's whole local allocation, which other PEs write by RDMA during the bootstrap. While
-    /// it is alive no other reference to that memory may exist or be created. Bytes that another PE may still be
-    /// writing must not be read through this slice: a spin-wait on such a flag needs a volatile or atomic read.
-    // `allow`, not `expect`: on a trait method declaration clippy reports the `expect` as unfulfilled even though
-    // it suppresses the lint.
-    #[allow(
-        clippy::mut_from_ref,
-        reason = "unsafe fn: the # Safety contract makes the caller guarantee the returned &mut is the only live reference to that memory"
-    )]
-    unsafe fn flags_u8(&self) -> &mut [u8];
+    /// The start of this PE's local bytes of the allocation, used as bootstrap flags and staging, and their number
+    /// ([`Self::flags_len`]). Other PEs write these bytes by RDMA during the bootstrap, so they are reached only
+    /// through the raw-pointer helpers below ([`oob_load`], [`oob_store`], [`oob_write`], [`oob_read`]), never
+    /// through a reference to the whole range.
+    fn flags_ptr(&self) -> *mut u8;
+    /// The number of local bytes at [`Self::flags_ptr`].
+    fn flags_len(&self) -> usize;
     /// Only this PE's outstanding one-sided operations (the bootstrap flags are puts), not collectives.
     fn wait_rma(&self);
     /// Put `src` to `pe` at byte `offset`.
     unsafe fn put_u8(&self, pe: usize, offset: usize, src: &[u8], blocking: bool, managed: bool);
     /// Get from `pe` at byte `offset` into `dst`.
     unsafe fn get_u8(&self, pe: usize, offset: usize, blocking: bool, dst: &mut [u8]);
+}
+
+/// Bounds-checked pointer to bytes `offset..offset + len` of `alloc`'s local flags.
+fn oob_range<A: UccOobAlloc + ?Sized>(alloc: &A, offset: usize, len: usize) -> *mut u8 {
+    let total = alloc.flags_len();
+    assert!(
+        offset.checked_add(len).is_some_and(|end| end <= total),
+        "OOB bootstrap range {offset}..{offset}+{len} exceeds the {total} local bytes"
+    );
+    // SAFETY: `offset + len <= flags_len()` (checked above), so the offset stays inside the local allocation.
+    unsafe { alloc.flags_ptr().add(offset) }
+}
+
+/// Reads flag byte `i` with an atomic (acquire) load: other PEs set these bytes by RDMA while this PE polls them, so a
+/// plain read could be hoisted out of the polling loop.
+fn oob_load<A: UccOobAlloc + ?Sized>(alloc: &A, i: usize) -> u8 {
+    let p = oob_range(alloc, i, 1);
+    // SAFETY: `p` is a live byte of the allocation (bounds-checked above; u8 needs no alignment). Every local access to
+    // the flag bytes goes through these helpers, without references, so an atomic view of one byte aliases nothing.
+    unsafe { std::sync::atomic::AtomicU8::from_ptr(p) }.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Stores flag byte `i` (atomic, release), for the same reason as [`oob_load`].
+fn oob_store<A: UccOobAlloc + ?Sized>(alloc: &A, i: usize, v: u8) {
+    let p = oob_range(alloc, i, 1);
+    // SAFETY: as in `oob_load`.
+    unsafe { std::sync::atomic::AtomicU8::from_ptr(p) }
+        .store(v, std::sync::atomic::Ordering::Release)
+}
+
+/// Copies `src` into the local bytes at `offset`.
+///
+/// # Safety
+/// No other PE may be writing bytes `offset..offset + src.len()` of this PE's allocation during the copy (the OOB
+/// protocol orders those writes with the flags).
+unsafe fn oob_write<A: UccOobAlloc + ?Sized>(alloc: &A, offset: usize, src: &[u8]) {
+    let p = oob_range(alloc, offset, src.len());
+    // SAFETY: `p..p + src.len()` is inside the allocation (checked above) and is not written by anyone else meanwhile
+    // (caller); `src` is a separate Rust buffer, so the two do not overlap.
+    unsafe { std::ptr::copy_nonoverlapping(src.as_ptr(), p, src.len()) };
+}
+
+/// Copies the local bytes at `offset` into `dst`.
+///
+/// # Safety
+/// As for [`oob_write`]: no other PE may be writing bytes `offset..offset + dst.len()` during the copy.
+unsafe fn oob_read<A: UccOobAlloc + ?Sized>(alloc: &A, offset: usize, dst: &mut [u8]) {
+    let p = oob_range(alloc, offset, dst.len());
+    // SAFETY: as in `oob_write`; `dst` is an exclusively borrowed Rust buffer outside the allocation.
+    unsafe { std::ptr::copy_nonoverlapping(p.cast_const(), dst.as_mut_ptr(), dst.len()) };
 }
 
 #[derive(Debug)]
@@ -583,6 +627,29 @@ fn generate_coll_args<T: 'static>(
     root: Option<usize>,
     op: Option<AllReduceOp>,
 ) -> ucc_coll_args_t {
+    generate_coll_args_raw(
+        buff.as_ptr(),
+        buff.len(),
+        res.as_mut_ptr(),
+        res.len(),
+        coll_type,
+        root,
+        op,
+    )
+}
+
+/// [`generate_coll_args`] from raw buffers, for the collectives whose source and destination may be the same memory
+/// (broadcast; reduce and gather on a non-root PE), where a `&[T]` and a `&mut [T]` would alias. Only the addresses and
+/// counts are stored; nothing is dereferenced here.
+fn generate_coll_args_raw<T: 'static>(
+    buff: *const T,
+    buff_len: usize,
+    res: *mut T,
+    res_len: usize,
+    coll_type: ucc_coll_type_t,
+    root: Option<usize>,
+    op: Option<AllReduceOp>,
+) -> ucc_coll_args_t {
     let op = if let Some(op) = op {
         reduce_op_to_ucc_op(op)
     } else {
@@ -596,16 +663,16 @@ fn generate_coll_args<T: 'static>(
     args.flags = 0;
     args.coll_type = coll_type;
     args.src.info = ucc_coll_buffer_info_t {
-        buffer: buff.as_ptr().cast::<::std::os::raw::c_void>().cast_mut(),
+        buffer: buff.cast::<::std::os::raw::c_void>().cast_mut(),
         datatype: rust_type_to_ucc_dtype::<T>(),
         mem_type: ucc_memory_type_UCC_MEMORY_TYPE_HOST,
-        count: buff.len() as u64,
+        count: buff_len as u64,
     };
     args.dst.info = ucc_coll_buffer_info_t {
-        buffer: res.as_mut_ptr().cast(),
+        buffer: res.cast(),
         datatype: rust_type_to_ucc_dtype::<T>(),
         mem_type: ucc_memory_type_UCC_MEMORY_TYPE_HOST,
-        count: res.len() as u64,
+        count: res_len as u64,
     };
     args.op = op;
     args.tag = 0;
@@ -637,6 +704,92 @@ fn generate_allreduce_inplace_args<T: 'static>(res: &mut [T], op: AllReduceOp) -
     args.flags |= ucc_coll_args_flags_t_UCC_COLL_ARGS_FLAG_IN_PLACE as u64;
     args.src.info.buffer = std::ptr::null_mut();
     args
+}
+
+#[cfg(test)]
+mod oob_tests {
+    use super::*;
+    use std::sync::atomic::AtomicU8;
+
+    /// A heap-backed stand-in for a UCX allocation: the flag helpers only need its pointer and length.
+    struct MockAlloc(Box<[AtomicU8]>);
+    impl MockAlloc {
+        fn new(len: usize) -> Self {
+            MockAlloc((0..len).map(|_| AtomicU8::new(u8::MAX)).collect())
+        }
+    }
+    impl UccOobAlloc for MockAlloc {
+        fn my_pe(&self) -> usize {
+            0
+        }
+        fn num_pes(&self) -> usize {
+            1
+        }
+        fn flags_ptr(&self) -> *mut u8 {
+            // AtomicU8 has u8's layout and interior mutability, so writes through this pointer are allowed
+            self.0.as_ptr().cast::<u8>().cast_mut()
+        }
+        fn flags_len(&self) -> usize {
+            self.0.len()
+        }
+        fn wait_rma(&self) {}
+        unsafe fn put_u8(&self, _: usize, _: usize, _: &[u8], _: bool, _: bool) {}
+        unsafe fn get_u8(&self, _: usize, _: usize, _: bool, _: &mut [u8]) {}
+    }
+
+    #[test]
+    fn flag_helpers_round_trip_without_references() {
+        let alloc = MockAlloc::new(16);
+        assert_eq!(oob_load(&alloc, 0), u8::MAX);
+        oob_store(&alloc, 0, 1);
+        assert_eq!(oob_load(&alloc, 0), 1);
+        // SAFETY: nothing else accesses the mock buffer.
+        unsafe { oob_write(&alloc, 1, &[1, 2, 3]) };
+        let mut out = [0u8; 4];
+        // SAFETY: as above.
+        unsafe { oob_read(&alloc, 1, &mut out) };
+        assert_eq!(out, [1, 2, 3, u8::MAX]);
+        // a store from another thread while this one polls, as a peer's put would land
+        std::thread::scope(|s| {
+            s.spawn(|| oob_store(&alloc, 15, 7));
+            while oob_load(&alloc, 15) != 7 {
+                std::hint::spin_loop();
+            }
+        });
+    }
+
+    #[test]
+    #[should_panic(expected = "exceeds")]
+    fn flag_helpers_check_bounds() {
+        let alloc = MockAlloc::new(4);
+        let mut out = [0u8; 4];
+        // SAFETY: nothing else accesses the mock buffer (the call panics before touching it).
+        unsafe { oob_read(&alloc, 1, &mut out) };
+    }
+
+    #[test]
+    fn raw_args_describe_one_buffer_for_an_in_place_broadcast() {
+        let mut values = [3u32; 8];
+        let p = values.as_mut_ptr();
+        let args = generate_coll_args_raw(
+            p.cast_const(),
+            8,
+            p,
+            8,
+            ucc_coll_type_t_UCC_COLL_TYPE_BCAST,
+            Some(1),
+            None,
+        );
+        // SAFETY: the argument builder initialized these union members as buffer info.
+        unsafe {
+            assert_eq!(args.src.info.buffer, p.cast());
+            assert_eq!(args.dst.info.buffer, p.cast());
+            assert_eq!(args.src.info.count, 8);
+            assert_eq!(args.dst.info.count, 8);
+        }
+        assert_eq!(args.root, 1);
+        assert_eq!(values, [3u32; 8]);
+    }
 }
 
 #[cfg(test)]
@@ -781,15 +934,23 @@ impl UccTeam {
     //     self.post_coll_req(barrier_args)
     // }
 
-    pub(crate) fn broadcast<T: 'static>(
+    /// Broadcast of the `len` `T`s at `buf` (the source on the root, the destination elsewhere; UCC's BCAST works in
+    /// place, so source and destination are the same buffer).
+    ///
+    /// # Safety
+    /// `buf` must be valid for reads and writes of `len` `T`s until the returned request completes, and no reference to
+    /// that memory may be used meanwhile.
+    pub(crate) unsafe fn broadcast<T: 'static>(
         &self,
-        buff: &[T],
-        res: &mut [T],
+        buf: *mut T,
+        len: usize,
         root: usize,
     ) -> Result<UccRequest, Error> {
-        let bcast_args = generate_coll_args::<T>(
-            buff,
-            res,
+        let bcast_args = generate_coll_args_raw::<T>(
+            buf.cast_const(),
+            len,
+            buf,
+            len,
             ucc_coll_type_t_UCC_COLL_TYPE_BCAST,
             Some(root),
             None,
@@ -797,16 +958,25 @@ impl UccTeam {
         self.post_coll_req(bcast_args)
     }
 
-    pub(crate) fn reduce<T: 'static>(
+    /// Reduce of `buff` into the `res_len` `T`s at `res` on `root`. On a non-root PE UCC ignores the destination, and
+    /// the caller may pass `buff`'s own address.
+    ///
+    /// # Safety
+    /// `buff` must stay valid and unmodified, and `res` valid for writes of `res_len` `T`s, until the returned request
+    /// completes; no reference to `res`'s memory may be used meanwhile unless it is `buff` on a non-root PE.
+    pub(crate) unsafe fn reduce<T: 'static>(
         &self,
         buff: &[T],
-        res: &mut [T],
+        res: *mut T,
+        res_len: usize,
         root: usize,
         op: AllReduceOp,
     ) -> Result<UccRequest, Error> {
-        let reduce_args = generate_coll_args::<T>(
-            buff,
+        let reduce_args = generate_coll_args_raw::<T>(
+            buff.as_ptr(),
+            buff.len(),
             res,
+            res_len,
             ucc_coll_type_t_UCC_COLL_TYPE_REDUCE,
             Some(root),
             Some(op),
@@ -814,15 +984,22 @@ impl UccTeam {
         self.post_coll_req(reduce_args)
     }
 
-    pub(crate) fn gather<T: 'static>(
+    /// Gather of `buff` into the `res_len` `T`s at `res` on `root`; as [`Self::reduce`] for a non-root PE.
+    ///
+    /// # Safety
+    /// As for [`Self::reduce`].
+    pub(crate) unsafe fn gather<T: 'static>(
         &self,
         buff: &[T],
-        res: &mut [T],
+        res: *mut T,
+        res_len: usize,
         root: usize,
     ) -> Result<UccRequest, Error> {
-        let gather_args = generate_coll_args::<T>(
-            buff,
+        let gather_args = generate_coll_args_raw::<T>(
+            buff.as_ptr(),
+            buff.len(),
             res,
+            res_len,
             ucc_coll_type_t_UCC_COLL_TYPE_GATHER,
             Some(root),
             None,
@@ -910,8 +1087,7 @@ unsafe extern "C" fn oob_collective(
         let alloc = params.ucx_alloc.as_ref().unwrap();
         for i in 1..params.pes.len() {
             // println!("PE[{}]: Waiting for PE: {}", params.my_pe, i);
-            // SAFETY: flags_u8 returns the allocation's local bytes; this PE only reads the flag here while polling for root's peers to write it.
-            while unsafe { alloc.flags_u8() }[i] == u8::MAX {
+            while oob_load(alloc.as_ref(), i) == u8::MAX {
                 alloc.wait_rma();
                 std::thread::yield_now();
             }
@@ -938,10 +1114,8 @@ unsafe extern "C" fn oob_collective(
 
         let one = [1u8];
         for (i, pe) in params.pes.iter().skip(1).enumerate() {
-            // SAFETY: root marks the flag for PE i+1 in its own local bytes; no other reference to the flags is live here.
-            unsafe {
-                alloc.flags_u8()[i + 1] = u8::MAX;
-            }
+            // root re-arms the flag for PE i+1 in its own local bytes
+            oob_store(alloc.as_ref(), i + 1, u8::MAX);
             // println!("PE[{}]: Putting data to PE: {}", params.my_pe, pe);
             // must complete before the "done" flag put below, else remote may
             // read the flag and consume stale data (races at high PE counts)
@@ -970,10 +1144,8 @@ unsafe extern "C" fn oob_collective(
     } else {
         let alloc = params.ucx_alloc.as_ref().unwrap();
         // println!("PE[{}]: Putting data to self", params.my_pe);
-        // SAFETY: this PE writes its own local flag bytes (staging area); no other reference to them is live.
-        unsafe {
-            alloc.flags_u8()[1..src_buf.len() + 1].copy_from_slice(src_buf);
-        }
+        // SAFETY: bytes 1.. of this PE's allocation are written by root only after this PE's flag put below.
+        unsafe { oob_write(alloc.as_ref(), 1, src_buf) };
         // println!("PE[{}]: Done Putting data to self", params.my_pe);
         let one = [1u8];
         // println!("PE[{}]: Putting data to Root", params.my_pe);
@@ -983,18 +1155,15 @@ unsafe extern "C" fn oob_collective(
         }
         // println!("PE[{}]: Done Putting data to Root", params.my_pe);
         // println!("PE[{}]: Waiting data from root", params.my_pe);
-        // SAFETY: only reads flag byte 0 of this PE's local bytes while polling for root's write.
-        while unsafe { alloc.flags_u8() }[0] == u8::MAX {
+        while oob_load(alloc.as_ref(), 0) == u8::MAX {
             alloc.wait_rma();
             std::thread::yield_now();
         }
         // println!("PE[{}]: Done waiting data from root", params.my_pe);
-        // SAFETY: resets flag byte 0 in this PE's local bytes; no other reference to them is live.
-        unsafe {
-            alloc.flags_u8()[0] = u8::MAX;
-        }
-        // SAFETY: reads this PE's local bytes (filled by root's put); no other reference to them is live.
-        dst_addr.copy_from_slice(unsafe { &alloc.flags_u8()[1..(1 + size * params.pes.len())] });
+        oob_store(alloc.as_ref(), 0, u8::MAX);
+        // SAFETY: root's data puts to bytes 1.. completed (it flushed them) before its flag put that ended the wait
+        // above, and root writes nothing more here until the next bootstrap step.
+        unsafe { oob_read(alloc.as_ref(), 1, dst_addr) };
     }
     // println!("PE[{}] Completed allgather in oob_collective", params.my_pe);
     // println!("[{}]recv_buf: len:{}, data: {:x?}", params.my_pe, dst_addr.len(), dst_addr);
