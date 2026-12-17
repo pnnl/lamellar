@@ -124,21 +124,41 @@ static int rofi_to_fi_atomic_op(rofi_atomic_op_t op, enum fi_op *fi_op) {
     }
 }
 
-static int rofi_query_atomic_internal_with_mode(rofi_datatype_t datatype, rofi_atomic_op_t op, int mode) {
-    enum fi_datatype fi_datatype;
-    enum fi_op fi_op;
+/* ROFI-B1: the provider's answers to the atomic-valid queries, cached per (mode, datatype, op) for the life of the endpoint.
+ * The queries (fi_atomicvalid and friends, ep->atomic->*valid) are calls on the endpoint, so under FI_THREAD_DOMAIN they
+ * must be serialised with every other call on the domain's objects, which hold rofi.lock; they ran under no lock at all,
+ * on every atomic operation. Now the first query of a combination asks the provider under rofi.lock and later ones read
+ * the cache without any lock, which is cheaper than the unlocked call it replaces. An entry is 0 while unknown, else
+ * 1 - result (result is 0, -1 or a negative libfabric error), stored and read relaxed: it is a value on its own, and two
+ * threads that both miss store the same answer. rofi_init clears the cache (rofi_atomic_valid_reset), since the answers
+ * belong to one endpoint. */
+#define ROFI_NUM_DATATYPES ((int)ROFI_DATATYPE_DOUBLE_COMPLEX + 1)
+#define ROFI_NUM_ATOMIC_OPS ((int)ROFI_ATOMIC_OP_WRITE + 1)
+static _Atomic int rofi_atomic_valid_cache[3][ROFI_NUM_DATATYPES][ROFI_NUM_ATOMIC_OPS];
+
+static void rofi_atomic_valid_reset(void) {
+    for (int m = 0; m < 3; m++) {
+        for (int d = 0; d < ROFI_NUM_DATATYPES; d++) {
+            for (int o = 0; o < ROFI_NUM_ATOMIC_OPS; o++) {
+                atomic_store_explicit(&rofi_atomic_valid_cache[m][d][o], 0, memory_order_relaxed);
+            }
+        }
+    }
+}
+
+/* ROFI-B1: asks the provider, under rofi.lock. -1, and *answered = 0, when the endpoint is gone (rofi_finit closed it
+ * meanwhile); that result is not cached. */
+static int rofi_query_atomic_provider(enum fi_datatype fi_datatype, enum fi_op fi_op, int mode, int *answered) ROFI_EXCLUDES(rofi.lock) {
     size_t count = 0;
     int ret;
 
-    if (rofi_to_fi_datatype(datatype, &fi_datatype) != 0 || rofi_to_fi_atomic_op(op, &fi_op) != 0) {
-        ERR_MSG("Invalid ROFI atomic query datatype (%d) or op (%d)", (int)datatype, (int)op); // ROFI-H1: format matches the argument type
+    rofi_mutex_lock(&rofi.lock);
+    if (rofi.ep == NULL) {
+        rofi_mutex_unlock(&rofi.lock);
+        *answered = 0;
         return -1;
     }
-
-    if (!(rofi.info->caps & FI_ATOMIC) || rofi.domain == NULL || rofi.ep == NULL) {
-        return -1;
-    }
-
+    *answered = 1;
     switch (mode) {
         case 0:
             ret = fi_atomicvalid(rofi.ep, fi_datatype, fi_op, &count);
@@ -146,22 +166,47 @@ static int rofi_query_atomic_internal_with_mode(rofi_datatype_t datatype, rofi_a
         case 1:
             ret = fi_fetch_atomicvalid(rofi.ep, fi_datatype, fi_op, &count);
             break;
-        case 2:
+        default:
             ret = fi_compare_atomicvalid(rofi.ep, fi_datatype, fi_op, &count);
             break;
-        default:
-            return -1;
     }
+    rofi_mutex_unlock(&rofi.lock);
 
     if (ret) {
         return ret;
     }
+    return count < 1 ? -1 : 0;
+}
 
-    if (count < 1) {
+static int rofi_query_atomic_internal_with_mode(rofi_datatype_t datatype, rofi_atomic_op_t op, int mode) {
+    enum fi_datatype fi_datatype;
+    enum fi_op fi_op;
+    int ret;
+
+    if (rofi_to_fi_datatype(datatype, &fi_datatype) != 0 || rofi_to_fi_atomic_op(op, &fi_op) != 0) {
+        ERR_MSG("Invalid ROFI atomic query datatype (%d) or op (%d)", (int)datatype, (int)op); // ROFI-H1: format matches the argument type
+        return -1;
+    }
+    if (mode < 0 || mode > 2) {
         return -1;
     }
 
-    return 0;
+    if (rofi.info == NULL || !(rofi.info->caps & FI_ATOMIC) || rofi.domain == NULL || rofi.ep == NULL) {
+        return -1;
+    }
+
+    // ROFI-B1: the conversions above succeeded, so datatype and op are inside the cache's bounds
+    _Atomic int *slot = &rofi_atomic_valid_cache[mode][(int)datatype][(int)op];
+    int cached = atomic_load_explicit(slot, memory_order_relaxed);
+    if (cached != 0) {
+        return 1 - cached;
+    }
+    int answered;
+    ret = rofi_query_atomic_provider(fi_datatype, fi_op, mode, &answered);
+    if (answered) {
+        atomic_store_explicit(slot, 1 - ret, memory_order_relaxed);
+    }
+    return ret;
 }
 
 int rofi_query_atomic_internal(rofi_datatype_t datatype, rofi_atomic_op_t op) {
@@ -717,6 +762,7 @@ int rofi_init_internal(char *provs, char *domains) {
     uint64_t global_barrier_size, sub_alloc_barrier_size, sub_alloc_size; // ROFI-R8: hoisted above the error gotos
     size_t rofi_mr_size; // ROFI-H5: was int
     rofi.desc.PageSize = (unsigned long)sysconf(_SC_PAGESIZE); // ROFI-H5
+    rofi_atomic_valid_reset(); // ROFI-B1: the cached answers belonged to the previous endpoint, if any
 
     ret = rt_init();
     if (ret) {

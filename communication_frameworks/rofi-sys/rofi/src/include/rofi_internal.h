@@ -196,6 +196,13 @@ struct rofi_transport_t {
 extern rofi_transport_t rofi;
 #endif
 
+/* ROFI-B1: mr.c takes rofi->lock around its libfabric calls (registration, deregistration) and never while holding mr_lock,
+ * so these must be called with neither held. Redeclared here, where the struct is complete, to carry the annotations. */
+rofi_mr_desc *mr_add(rofi_transport_t *rofi, size_t, unsigned long) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
+rofi_mr_desc *mr_add_external(rofi_transport_t *rofi, void *, size_t, unsigned long) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
+int mr_free(rofi_transport_t *rofi) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
+int mr_rm(rofi_transport_t *rofi, void *) ROFI_EXCLUDES(rofi->lock, rofi->mr_lock);
+
 int rofi_init_internal(char *, char *);
 int rofi_finit_internal(void);
 unsigned int rofi_get_size_internal(void);
