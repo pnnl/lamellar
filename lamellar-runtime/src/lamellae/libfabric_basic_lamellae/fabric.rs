@@ -956,7 +956,7 @@ impl Ofi {
             .iter()
             .map(|r| {
                 my_pmi
-                    .get("epname", &r)
+                    .get("epname", r)
                     .expect("PMI get failed during epname exchange")
             })
             .collect();
@@ -3180,7 +3180,7 @@ impl LibfabricBasicAlloc {
                     remote_info.mem_address,
                     unsafe{remote_info.mem_address.add(remote_info.len)}
                 );
-                remote_info.contains(&addr)
+                remote_info.contains(addr)
             }
             None => {
                 trace!(target: "libfabric-sys",

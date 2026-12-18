@@ -1121,7 +1121,7 @@ unsafe extern "C" fn oob_collective(
             // read the flag and consume stale data (races at high PE counts)
             // SAFETY: the put is blocking and dst_addr is a live slice, so the source stays valid until the put completes.
             unsafe {
-                alloc.put_u8(*pe, 1, &dst_addr, true, false);
+                alloc.put_u8(*pe, 1, dst_addr, true, false);
             }
             // println!("PE[{}]: Done data Putting  to PE: {}", params.my_pe, pe);
         }

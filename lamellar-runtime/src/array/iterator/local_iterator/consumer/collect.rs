@@ -222,7 +222,7 @@ impl<T: Dist + ArrayOps, A: AsyncTeamFrom<(Vec<T>, Distribution)> + SyncSend + '
                     }
                 }
                 vals.sort_by(|a, b| a.0.cmp(&b.0));
-                let local_vals = vals.into_iter().map(|v| v.1).collect();
+                let local_vals = vals.iter_mut().map(|v| v.1).collect();
                 let mut collect = Box::pin(Self::async_create_array(
                     local_vals,
                     *this.distribution,

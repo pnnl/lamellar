@@ -1124,7 +1124,7 @@ impl ShmemDistEmuAllocator {
             my_base_ptr
         );
         barrier1[self.my_pe].store(0, Ordering::SeqCst);
-        for pe in pes.into_iter() {
+        for pe in pes.iter() {
             while barrier1[*pe].load(Ordering::SeqCst) != 0 {
                 std::thread::yield_now();
             }

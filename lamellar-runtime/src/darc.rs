@@ -2515,7 +2515,7 @@ impl<T> Darc<T> {
                 "ndarc: 0x{:x} {:?} {:?} {:?} ",
                 ndarc.inner_addr, ndarc.backend, ndarc.orig_world_pe, ndarc.orig_team_pe
             );
-            panic!("unexepected lamellae backend {:?}", &ndarc.backend);
+            panic!("unexepected lamellae backend {:?}", ndarc.backend);
         }
     }
 }

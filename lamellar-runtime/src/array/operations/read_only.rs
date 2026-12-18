@@ -275,11 +275,11 @@ impl<T: ElementOps> LocalReadOnlyOps<T> for __LamellarMutLocalData<'_, T> {
         match self {
             __LamellarMutLocalData::Slice(data) => data.local_load(idx_vals),
             __LamellarMutLocalData::LocalLock(data) => {
-                let slice: &[T] = &*data;
+                let slice: &[T] = data;
                 slice.local_load(idx_vals)
             }
             __LamellarMutLocalData::GlobalLock(data) => {
-                let slice: &[T] = &*data;
+                let slice: &[T] = data;
                 slice.local_load(idx_vals)
             }
             __LamellarMutLocalData::NativeAtomic(data) => data.local_load(idx_vals),
@@ -294,11 +294,11 @@ impl<T: ElementOps> LocalReadOnlyOps<T> for __LamellarLocalData<'_, T> {
         match self {
             __LamellarLocalData::Slice(data) => data.local_load(idx_vals),
             __LamellarLocalData::LocalLock(data) => {
-                let slice: &[T] = &*data;
+                let slice: &[T] = data;
                 slice.local_load(idx_vals)
             }
             __LamellarLocalData::GlobalLock(data) => {
-                let slice: &[T] = &*data;
+                let slice: &[T] = data;
                 slice.local_load(idx_vals)
             }
             __LamellarLocalData::NativeAtomic(data) => data.local_load(idx_vals),

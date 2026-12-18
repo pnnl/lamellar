@@ -842,7 +842,7 @@ impl Ofi {
             .ranks()
             .iter()
             .map(|r| {
-                let addr = my_pmi.get("epname", &r).unwrap();
+                let addr = my_pmi.get("epname", r).unwrap();
                 unsafe { Address::from_bytes(&addr) }
             })
             .collect();
@@ -1265,7 +1265,7 @@ impl Ofi {
                 .unwrap()
         };
         drop(pending);
-        let join_event = cg.wait_for_join_event(&ctx).unwrap();
+        let join_event = cg.wait_for_join_event(ctx).unwrap();
         let mc = mc.join_complete(join_event);
         // trace!("Done Creating MC group");
 
@@ -1278,17 +1278,17 @@ impl Ofi {
         mem: &[u8],
         mr: &MemoryRegion,
     ) -> Result<HashMap<usize, RemoteMemAddressInfo>, libfabric::error::Error> {
-        let mc = self.cached_mc_group(&pes)?;
+        let mc = self.cached_mc_group(pes)?;
         let cg = &self.comm_group;
 
         let mut mem_info = MemAddressInfo::from_slice(mem, 0, &mr.key().unwrap(), &self.info_entry);
 
-        let mut mem_info_bytes = mem_info.to_bytes_mut();
+        let mem_info_bytes = mem_info.to_bytes_mut();
         let mut all_mem_info_bytes = vec![0u8; mem_info_bytes.len() * pes.len()];
 
         cg.post_collective(true, || {
             cg.ep.allgather(
-                &mut mem_info_bytes,
+                mem_info_bytes,
                 None,
                 &mut all_mem_info_bytes,
                 None,
@@ -1330,17 +1330,11 @@ impl Ofi {
         let mc = self.cached_mc_group(pes)?;
         let cg = &self.comm_group;
         let mut mine_arr = token.to_ne_bytes();
-        let mut mine: &mut [u8] = &mut mine_arr;
+        let mine: &mut [u8] = &mut mine_arr;
         let mut all = vec![0u8; 8 * pes.len()];
         cg.post_collective(true, || {
-            cg.ep.allgather(
-                &mut mine,
-                None,
-                &mut all,
-                None,
-                &mc,
-                CollectiveOptions::new(),
-            )
+            cg.ep
+                .allgather(mine, None, &mut all, None, &mc, CollectiveOptions::new())
         })?;
         Ok(all
             .chunks_exact(8)
@@ -2634,7 +2628,7 @@ impl LibfabricSafeBasicAlloc {
                     remote_info.mem_address(),
                     unsafe{remote_info.mem_address().add(remote_info.mem_len())}
                 );
-                remote_info.contains(&addr)
+                remote_info.contains(addr)
             }
             None => {
                 trace!(target: "libfabric",
