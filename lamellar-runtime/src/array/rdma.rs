@@ -1,3 +1,4 @@
+pub(crate) mod atomic_rdma;
 pub(crate) mod cyclic_get;
 pub(crate) mod cyclic_put;
 pub(crate) mod pe_bounds;
