@@ -47,7 +47,8 @@
 //! - `LAMELLAR_PLACEMENT_REPORT` - set it (to anything) to print, on stderr, the cores each PE's executor threads were given and why
 //! - `LAMELLAR_THREADS` - The number of worker threads used within a lamellar PE, counting the main thread. [`set_num_threads`](crate::LamellarWorldBuilder::set_num_threads)
 //!   overrides it. A count is used as given, never reduced.
-//!     - unset -- [std::thread::available_parallelism] (the machine's cores, not the PE's share) if available, or else 4
+//!     - unset -- [std::thread::available_parallelism] (the machine's cores, not the PE's share) if available, or else 4. With
+//!       8 unbound PEs on a 64-core node that is 64 polling threads per PE on 8 cores each, and the layout warning below says so
 //!     - `auto` -- the cores of this PE's share of the node after placement (see `LAMELLAR_NIC_NEAR`; it follows a launcher binding
 //!       and the cgroup cpuset): 8 PEs on an unbound 64-core node run 8 threads each instead of 64, and a PE alone on its node
 //!       gets its whole share. When placement cannot tell the share (the node's PEs unknown and the launcher did not bind),
@@ -55,7 +56,9 @@
 //!     - Logical CPUs count as cores: placement does not know SMT siblings apart
 //!     - Helper threads are not counted. No backend runs a progress thread of Lamellar's own (libfabric and rofi_c use manual
 //!       progress driven by the executor; ucx, shmem and local too); the threads the libraries start (PMIx, UCX async, libfabric
-//!       connection management, the shmem xpmem free thread) sleep nearly all the time
+//!       connection management, the shmem xpmem free thread) sleep nearly all the time. Measured on 2 nodes with 1 and 8
+//!       PEs per node during `am_latency`: the UCX `async` thread and the `async-io` reactor 0.0-0.7% CPU each, ROFI's and
+//!       PMIx's threads 0.0%, against about 100% for each executor thread
 //!     - `LAMELLAR_LAYOUT_WARNING` - set to 0 to silence the warning, printed once per node, that a PE runs more threads than
 //!       the cores of its share. Default: on
 //! - `LAMELLAR_HEAP_SIZE` - Specify the initial size of the Runtime "RDMAable" memory pool, in bytes or with a `K`/`M`/`G`/`T` suffix (`512M`, `4G`). Defaults to 4GB
