@@ -2284,7 +2284,7 @@ impl LibfabricSafeBasicAlloc {
             rt_ref_cnt_offset: ref_cnt_offset,
             id,
             alloc_table: AllocTable::Fabric(alloc_table),
-            mcast_group: mcast_group,
+            mcast_group,
         };
         //initialize ref count to 1
         // let encoded = encode_ref_count_and_padding(1, padding);

@@ -34,7 +34,7 @@ impl UcxBasicBuilder {
         UcxBasicBuilder {
             my_pe: ucx_basic_comm.my_pe(),
             num_pes: ucx_basic_comm.num_pes(),
-            ucx_basic_comm: ucx_basic_comm,
+            ucx_basic_comm,
         }
     }
 }
@@ -106,8 +106,8 @@ impl UcxBasic {
         // println!("my_pe {:?} num_pes {:?}",my_pe,num_pes);
         let active = Arc::new(AtomicU8::new(CmdQStatus::Active as u8));
         UcxBasic {
-            my_pe: my_pe,
-            num_pes: num_pes,
+            my_pe,
+            num_pes,
             ucx_basic_comm: ucx_basic_comm.clone(),
             active: active.clone(),
             cq: Arc::new(CommandQueue::new(

@@ -44,7 +44,7 @@ impl LibfabricSafeBasicBuilder {
         LibfabricSafeBasicBuilder {
             my_pe: libfabric_safe_basic_comm.my_pe(),
             num_pes: libfabric_safe_basic_comm.num_pes(),
-            libfabric_safe_basic_comm: libfabric_safe_basic_comm,
+            libfabric_safe_basic_comm,
         }
     }
 }
@@ -112,8 +112,8 @@ impl LibfabricSafeBasic {
         // println!("my_pe {:?} num_pes {:?}",my_pe,num_pes);
         let active = Arc::new(AtomicU8::new(CmdQStatus::Active as u8));
         LibfabricSafeBasic {
-            my_pe: my_pe,
-            num_pes: num_pes,
+            my_pe,
+            num_pes,
             libfabric_safe_basic_comm: libfabric_safe_basic_comm.clone(),
             active: active.clone(),
             cq: Arc::new(CommandQueue::new(

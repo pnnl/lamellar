@@ -643,7 +643,7 @@ impl CommAllocCollectiveAllReduce for LibfabricSafeBasicAlloc {
     ) -> CollectiveAllReduceOpHandle<T> {
         LibfabricSafeBasicCollectiveAllReduceFuture {
             alloc: self.clone(),
-            op: op,
+            op,
             index,
             len,
             result: (0..len).map(|_| unsafe { std::mem::zeroed() }).collect(),
@@ -664,7 +664,7 @@ impl CommAllocCollectiveAllReduce for LibfabricSafeBasicAlloc {
     ) -> CollectiveAllReduceIntoBufferOpHandle<T, B> {
         LibfabricSafeBasicCollectiveAllReduceIntoBufferFuture {
             alloc: self.clone(),
-            op: op,
+            op,
             index,
             len,
             result: dst,
@@ -683,7 +683,7 @@ impl CommAllocCollectiveAllReduce for LibfabricSafeBasicAlloc {
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
         LibfabricSafeBasicCollectiveAllReduceInPlaceFuture {
             alloc: self.clone(),
-            op: op,
+            op,
             result: source_and_dst,
             spawned: false,
             scheduler: scheduler.clone(),
@@ -713,7 +713,7 @@ impl CommAllocCollectiveReduce for LibfabricSafeBasicAlloc {
             alloc: self.clone(),
             index,
             len,
-            op: op,
+            op,
             target,
             spawned: false,
             scheduler: scheduler.clone(),
@@ -732,7 +732,7 @@ impl CommAllocCollectiveReduce for LibfabricSafeBasicAlloc {
     ) -> CollectiveReduceIntoBufferOpHandle<T, B> {
         LibfabricSafeBasicCollectiveReduceIntoBufferFuture {
             alloc: self.clone(),
-            op: op,
+            op,
             index,
             len,
             target: root_or_buffer,
@@ -2178,7 +2178,7 @@ impl CommAllocCollectiveScatter for LibfabricSafeBasicAlloc {
         LibfabricSafeBasicCollectiveScatterIntoBufferFuture {
             alloc: self.clone(),
             len,
-            result: result,
+            result,
             src_or_root_pe: src_or_root_pe.into(),
             spawned: false,
             scheduler: scheduler.clone(),
@@ -2199,7 +2199,7 @@ impl CommAllocCollectiveReduceScatter for LibfabricSafeBasicAlloc {
     ) -> CollectiveReduceScatterOpHandle<T> {
         LibfabricSafeBasicCollectiveReduceScatterFuture {
             alloc: self.clone(),
-            op: op,
+            op,
             index,
             len,
             result: (0..len / self.num_pes())
@@ -2222,7 +2222,7 @@ impl CommAllocCollectiveReduceScatter for LibfabricSafeBasicAlloc {
     ) -> CollectiveReduceScatterIntoBufferOpHandle<T, B> {
         LibfabricSafeBasicCollectiveReduceScatterIntoBufferFuture {
             alloc: self.clone(),
-            op: op,
+            op,
             index,
             len,
             result: dst,

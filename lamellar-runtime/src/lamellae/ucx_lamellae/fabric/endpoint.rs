@@ -470,7 +470,7 @@ unsafe extern "C" fn epoch_flush_cb(
     status: ucs_status_t,
     user_data: *mut std::ffi::c_void,
 ) {
-    let ctx = unsafe { Box::from_raw(user_data as *mut EpochFlushCtx) };
+    let ctx = unsafe { Box::from_raw(user_data.cast::<EpochFlushCtx>()) };
     TRACKED_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
     unsafe { ucp_request_free(request) };
     ctx.epoch

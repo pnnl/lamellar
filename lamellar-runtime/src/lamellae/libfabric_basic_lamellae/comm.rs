@@ -69,7 +69,7 @@ impl LibfabricBasicComm {
             ofi: ofi.clone(),
             // fabric_allocs: RwLock::new(HashMap::new()),
             _init: AtomicBool::new(true),
-            num_pes: num_pes,
+            num_pes,
             my_pe: ofi.my_pe,
             // put_cnt: Arc::new(AtomicUsize::new(0)),
             // get_cnt: Arc::new(AtomicUsize::new(0)),

@@ -33,7 +33,7 @@ impl RofiCBuilder {
         RofiCBuilder {
             my_pe: rofi_c_comm.my_pe(),
             num_pes: rofi_c_comm.num_pes(),
-            rofi_c_comm: rofi_c_comm,
+            rofi_c_comm,
         }
     }
 }
@@ -99,8 +99,8 @@ impl RofiC {
         // println!("my_pe {:?} num_pes {:?}",my_pe,num_pes);
         let active = Arc::new(AtomicU8::new(CmdQStatus::Active as u8));
         RofiC {
-            my_pe: my_pe,
-            num_pes: num_pes,
+            my_pe,
+            num_pes,
             rofi_c_comm: rofi_c_comm.clone(),
             active: active.clone(),
             cq: Arc::new(CommandQueue::new(

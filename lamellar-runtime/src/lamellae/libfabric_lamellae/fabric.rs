@@ -1689,7 +1689,7 @@ impl OptOfi {
             job_id,
             _my_pmi: my_pmi,
             // info_entry,
-            fabric: fabric,
+            fabric,
             domain,
             alloc_manager: Arc::new(alloc_manager),
             comm_group,
