@@ -22,6 +22,17 @@ fn run_on(
     pes: usize,
     abort: &str,
 ) -> (Option<i32>, String, Duration) {
+    run_threads(backend, mode, target, pes, abort, 2)
+}
+
+fn run_threads(
+    backend: &str,
+    mode: &str,
+    target: usize,
+    pes: usize,
+    abort: &str,
+    threads: usize,
+) -> (Option<i32>, String, Duration) {
     common::ensure_example_built("panic_recovery_test");
     let start = Instant::now();
     let output = Command::new(format!(
@@ -36,7 +47,7 @@ fn run_on(
     .arg("--pes")
     .arg(pes.to_string())
     .arg("--threads-per-pe")
-    .arg("2")
+    .arg(threads.to_string())
     .arg("--timeout")
     .arg("60")
     .timeout(Duration::from_secs(90))
@@ -197,4 +208,49 @@ fn panic_caught_in_an_am_leaves_the_runtime_usable_without_panic_abort() {
     );
     assert!(!out.contains("trying to shutdown"), "{out}");
     assert_eq!(out.matches("PANIC_RECOVERY ok").count(), 2, "{out}");
+}
+
+/// BE-SCHED1: a task that the main thread runs while it waits in `block_on` panics, with the `block_on` future (which
+/// borrows the main thread's stack) still pending. The unwind must not go past that future: the PE takes the world's
+/// panic exit path (exit 101, the other PE is told and ends too), and the `catch_unwind` around the `block_on` never
+/// returns. One thread per PE (single_thread executor), so the main thread is the one that runs the task.
+fn block_on_other_panic(abort: &str) {
+    let (rc, out, took) = run_threads("shmem", "block_on_other_panic", 0, 2, abort, 1);
+    assert_eq!(rc, Some(101), "LAMELLAR_PANIC_ABORT={abort}: exit status");
+    assert!(
+        out.contains("[Lamellar] ending the process: a panic unwound out of `block_on`"),
+        "the BE-SCHED1 message:\n{out}"
+    );
+    assert!(
+        out.contains("a task panics while main waits in block_on"),
+        "the original panic is reported:\n{out}"
+    );
+    assert!(
+        !out.contains("PANIC_RECOVERY unwound past block_on"),
+        "the unwind went past the live block_on future:\n{out}"
+    );
+    assert!(
+        !out.contains("no live world to shut down"),
+        "a live world exists here, so no abort:\n{out}"
+    );
+    assert!(
+        !out.contains("peer passed the barrier pe=0"),
+        "PE 0 must not pass the barrier:\n{out}"
+    );
+    assert!(
+        took < Duration::from_secs(30),
+        "the job must end promptly, took {took:?}"
+    );
+}
+
+#[test]
+#[serial]
+fn block_on_other_panic_ends_the_job() {
+    block_on_other_panic("1");
+}
+
+#[test]
+#[serial]
+fn block_on_other_panic_ends_the_job_without_panic_abort() {
+    block_on_other_panic("0");
 }

@@ -7,6 +7,10 @@
 //!   panic_recovery_test am_panic <pe>       an AM sent to PE <pe> panics there (on a runtime thread)
 //!   panic_recovery_test am_caught <pe>      an AM sent to PE <pe> catches a panic of its own there, then the runtime
 //!                                           is used (run with LAMELLAR_PANIC_ABORT=0)
+//!   panic_recovery_test block_on_other_panic <pe>  on PE <pe> the main thread waits in `block_on` on a future that
+//!                                           borrows its stack, and a task it runs meanwhile panics (run with 1
+//!                                           thread per PE, so the main thread runs it): BE-SCHED1, the job ends with
+//!                                           101 and a `catch_unwind` around the `block_on` does not see the panic
 use lamellar::active_messaging::prelude::*;
 use lamellar::array::prelude::*;
 use lamellar::darc::prelude::*;
@@ -157,6 +161,27 @@ fn main() {
             }
             world.barrier();
             use_runtime(&world);
+        }
+        "block_on_other_panic" => {
+            if my_pe == target {
+                let borrowed = vec![7u8; 64];
+                let _ = world.spawn(async {
+                    panic!("panic_recovery_test: a task panics while main waits in block_on");
+                });
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    world.block_on(async {
+                        let _b = &borrowed;
+                        std::future::pending::<()>().await
+                    })
+                }));
+                // never reached: the unwind must not go past the live block_on future
+                println!(
+                    "PANIC_RECOVERY unwound past block_on pe={my_pe} err={}",
+                    r.is_err()
+                );
+            }
+            world.barrier();
+            println!("PANIC_RECOVERY peer passed the barrier pe={my_pe}");
         }
         _ => panic!("unknown mode {mode}"),
     }

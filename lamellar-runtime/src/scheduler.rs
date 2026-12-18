@@ -46,6 +46,8 @@ thread_local! {
 }
 
 pub(crate) mod block_on;
+#[cfg(test)]
+mod block_on_tests;
 pub(crate) mod placement;
 pub(crate) mod work_stealing;
 use work_stealing::WorkStealing;
