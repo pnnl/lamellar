@@ -175,7 +175,7 @@ impl LamellaeUtil for UcxBasic {
                 .filter(|pe| pe != &self.my_pe)
                 .map(|pe| self.cq.send_data(data.clone(), pe))
                 .collect::<FuturesUnordered<_>>(); //in theory this launches all the futures before waiting...
-            while let Some(_) = futures.next().await {}
+            while futures.next().await.is_some() {}
         }
     }
     async fn request_new_alloc(&self, min_size: usize) {
