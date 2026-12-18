@@ -629,13 +629,12 @@ pub(crate) const BATCH_OP_MIN_PER_TASK: usize = 250;
 pub(crate) const BATCH_OP_SPLIT_MIN_LEN: usize = 1000;
 
 /// The most tasks one batched array operation splits its input into (see [`BATCH_OP_MIN_PER_TASK`]).
-// The one place the batch-op split reads the worker-thread count. TODO: switch `config().threads` to
-// `crate::env_var::threads()` (the effective count after placement, which honours `set_num_threads` and
-// `LAMELLAR_THREADS=auto`) once that lands.
+// The one place the batch-op split reads the worker-thread count: `crate::env_var::threads()`, the effective count after
+// placement, which honours `set_num_threads` and `LAMELLAR_THREADS=auto`.
 fn batch_op_task_cap() -> usize {
     match config().batch_op_threads {
         Some(n) => n,
-        None => config().threads / 2,
+        None => crate::env_var::threads() / 2,
     }
     .max(1)
 }
