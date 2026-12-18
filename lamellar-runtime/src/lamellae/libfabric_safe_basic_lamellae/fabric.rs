@@ -2676,14 +2676,14 @@ impl LibfabricSafeBasicAlloc {
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
-        assert!(offset + src_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
+        assert!(offset + std::mem::size_of_val(src_addr) <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
             // SAFETY: the assert above keeps `offset + len * size_of::<T>()` within `num_bytes()`, so the destination lies inside this PE's own allocation; the source slice is valid for its full byte length.
             unsafe {
                 std::ptr::copy(
                     src_addr.as_ptr().cast::<u8>(),
                     (self.start() + offset) as *mut u8,
-                    src_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(src_addr),
                 );
             }
             return Ok(());
@@ -2695,7 +2695,7 @@ impl LibfabricSafeBasicAlloc {
                 std::ptr::copy(
                     src_addr.as_ptr().cast::<u8>(),
                     addr.as_ptr::<u8>().cast_mut(),
-                    src_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(src_addr),
                 );
             }
             return Ok(());
@@ -2787,14 +2787,14 @@ impl LibfabricSafeBasicAlloc {
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
-        assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
+        assert!(offset + std::mem::size_of_val(dst_addr) <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
             // SAFETY: the assert above keeps `offset + len * size_of::<T>()` within `num_bytes()`, so the source lies inside this PE's own allocation; `dst_addr` is a live exclusive slice valid for its full byte length.
             unsafe {
                 std::ptr::copy(
                     (self.start() + offset) as *const u8,
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return Ok(());
@@ -2806,7 +2806,7 @@ impl LibfabricSafeBasicAlloc {
                 std::ptr::copy(
                     addr.as_ptr::<u8>(),
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return Ok(());
@@ -2906,14 +2906,14 @@ impl LibfabricSafeBasicAlloc {
         blocking: bool,
     ) -> Result<(), libfabric::error::Error> {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
-        assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
+        assert!(offset + std::mem::size_of_val(dst_addr) <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
             // SAFETY: the assert above keeps `offset + len * size_of::<T>()` within `num_bytes()`, so the source lies inside this PE's own allocation; `dst_addr` is a live exclusive slice valid for its full byte length.
             unsafe {
                 std::ptr::copy(
                     (self.start() + offset) as *const u8,
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return Ok(());
@@ -2925,7 +2925,7 @@ impl LibfabricSafeBasicAlloc {
                 std::ptr::copy(
                     addr.as_ptr::<u8>(),
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return Ok(());

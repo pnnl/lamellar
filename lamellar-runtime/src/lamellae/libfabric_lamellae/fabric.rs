@@ -4080,14 +4080,14 @@ impl LibfabricAlloc {
         blocking: bool,
     ) {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
-        assert!(offset + src_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
+        assert!(offset + std::mem::size_of_val(src_addr) <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
             // SAFETY: `src_addr` is readable for `len * size_of::<T>()` bytes and the destination `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`); `ptr::copy` permits overlap.
             unsafe {
                 std::ptr::copy(
                     src_addr.as_ptr().cast::<u8>(),
                     (self.start() + offset) as *mut u8,
-                    src_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(src_addr),
                 );
             }
             return;
@@ -4099,7 +4099,7 @@ impl LibfabricAlloc {
                 std::ptr::copy(
                     src_addr.as_ptr().cast::<u8>(),
                     addr.as_ptr::<u8>().cast_mut(),
-                    src_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(src_addr),
                 );
             }
             return;
@@ -4196,14 +4196,14 @@ impl LibfabricAlloc {
         blocking: bool,
     ) {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
-        assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
+        assert!(offset + std::mem::size_of_val(dst_addr) <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
             // SAFETY: the source `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`) and `dst_addr` is writable for `len * size_of::<T>()` bytes; `ptr::copy` permits overlap.
             unsafe {
                 std::ptr::copy(
                     (self.start() + offset) as *const u8,
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return;
@@ -4215,7 +4215,7 @@ impl LibfabricAlloc {
                 std::ptr::copy(
                     addr.as_ptr::<u8>(),
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return;
@@ -4319,14 +4319,14 @@ impl LibfabricAlloc {
         blocking: bool,
     ) {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
-        assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
+        assert!(offset + std::mem::size_of_val(dst_addr) <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
             // SAFETY: the source `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`) and `dst_addr` is writable for `len * size_of::<T>()` bytes; `ptr::copy` permits overlap.
             unsafe {
                 std::ptr::copy(
                     (self.start() + offset) as *const u8,
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return;
@@ -4338,7 +4338,7 @@ impl LibfabricAlloc {
                 std::ptr::copy(
                     addr.as_ptr::<u8>(),
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return;
@@ -4392,14 +4392,14 @@ impl LibfabricAlloc {
         src_addr: &[T],
     ) -> Vec<Arc<Ticket>> {
         let offset = offset * std::mem::size_of::<T>();
-        assert!(offset + src_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
+        assert!(offset + std::mem::size_of_val(src_addr) <= self.num_bytes());
         if pe == self.ofi.my_pe {
             // SAFETY: `src_addr` is readable for `len * size_of::<T>()` bytes and the destination `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`); `ptr::copy` permits overlap.
             unsafe {
                 std::ptr::copy(
                     src_addr.as_ptr().cast::<u8>(),
                     (self.start() + offset) as *mut u8,
-                    src_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(src_addr),
                 );
             }
             return Vec::new();
@@ -4411,7 +4411,7 @@ impl LibfabricAlloc {
                 std::ptr::copy(
                     src_addr.as_ptr().cast::<u8>(),
                     addr.as_ptr::<u8>().cast_mut(),
-                    src_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(src_addr),
                 );
             }
             return Vec::new();
@@ -4512,14 +4512,14 @@ impl LibfabricAlloc {
         dst_addr: &mut [T],
     ) -> Vec<Arc<Ticket>> {
         let offset = offset * std::mem::size_of::<T>();
-        assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
+        assert!(offset + std::mem::size_of_val(dst_addr) <= self.num_bytes());
         if pe == self.ofi.my_pe {
             // SAFETY: the source `start() + offset` lies within this PE's allocation (asserted above via `num_bytes()`) and `dst_addr` is writable for `len * size_of::<T>()` bytes; `ptr::copy` permits overlap.
             unsafe {
                 std::ptr::copy(
                     (self.start() + offset) as *const u8,
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return Vec::new();
@@ -4531,7 +4531,7 @@ impl LibfabricAlloc {
                 std::ptr::copy(
                     addr.as_ptr::<u8>(),
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return Vec::new();
