@@ -14,7 +14,7 @@ recommended over `rofi_c`.** CXI (Slingshot) is not yet tested with the `libfabr
 | Backend | Cargo feature | `LAMELLAR_BACKEND` | What it is |
 |---|---|---|---|
 | `libfabric` | `enable-libfabric` | `libfabric` | The current libfabric backend, **recommended over `rofi_c`** (see [Performance: ucx, libfabric and rofi_c](#performance-ucx-libfabric-and-rofi_c-on-infiniband)). Verified on InfiniBand (verbs). It is the backend intended to support CXI (Slingshot), but CXI is not yet tested with it in this release. |
-| `rofi_c` | `enable-rofi-c` (or `rofi-pmix`, `rofi-cxi`) | `rofi_c` | The legacy backend on the C ROFI library, bug fixes only. Has a CXI build; on Slingshot, use it until `libfabric` is validated there. |
+| `rofi_c` | `enable-rofi-c` (or `rofi-pmix`, `rofi-cxi`) | `rofi_c` | The legacy backend on the C ROFI library, bug fixes only. Has a CXI build (`rofi-cxi`). CXI (Slingshot) results are pending for both `rofi_c` and `libfabric` in this release; `libfabric` is the backend intended to support CXI. |
 
 `libfabric-basic` and `libfabric-safe-basic` are deprecated (removed in 0.10); use `enable-libfabric` instead.
 
