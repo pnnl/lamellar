@@ -1172,15 +1172,7 @@ impl<T: Remote> OneSidedMemoryRegion<T> {
     /// let _ = world.exec_am_all(OneSidedMemoryRegionDataLocalAm{mem_region: mem_region.clone()}).block();
     ///```
     pub fn data_local(&self) -> bool {
-        if self.pe == self.mr.inner.my_id.1 {
-            if let Ok(_addr) = self.mr.inner.mr.addr() {
-                true
-            } else {
-                false
-            }
-        } else {
-            false
-        }
+        self.pe == self.mr.inner.my_id.1 && self.mr.inner.mr.addr().is_ok()
     }
 
     #[doc(alias("One-sided", "onesided"))]

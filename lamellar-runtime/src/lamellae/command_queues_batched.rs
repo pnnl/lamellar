@@ -404,10 +404,8 @@ impl InnerCQ {
         active: Arc<AtomicU8>,
     ) -> InnerCQ {
         let mut cmd_buffers = vec![];
-        let mut pe = 0;
-        for addrs in cmd_buffers_alloc.iter() {
+        for (pe, addrs) in cmd_buffers_alloc.iter().enumerate() {
             cmd_buffers.push(Mutex::new(CmdMsgBuffer::new(addrs.clone(), pe)));
-            pe += 1;
         }
         trace!("cmd_buffers {:?}", cmd_buffers);
         let send_buffer: CommSlice<CmdMsg> = send_buffer_alloc.as_comm_slice();
@@ -1655,7 +1653,6 @@ impl CQBatched {
                 if src != my_pe {
                     if let Some(cmd_buf_cmd) = self.cq.ready(src) {
                         // timer =  std::time::Instant::now();
-                        let cmd_buf_cmd = cmd_buf_cmd;
                         trace!("recv_data {:?}", cmd_buf_cmd);
                         match cmd_buf_cmd.cmd {
                             Cmd::Alloc => panic!("should not encounter alloc here"),

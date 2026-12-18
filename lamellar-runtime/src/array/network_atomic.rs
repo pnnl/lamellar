@@ -1117,10 +1117,10 @@ impl<T: Dist> NetworkAtomicArray<T> {
         let comm = self.array.inner.data.team.lamellae.comm();
         let domain = comm.atomic_domain();
         println!(
-            "[LAMELLAR ATOMIC] NetworkAtomicArray<{}> (atomic domain: {:?}, {} lamellae):",
+            "[LAMELLAR ATOMIC] NetworkAtomicArray<{}> (atomic domain: {:?}, {:?} lamellae):",
             std::any::type_name::<T>(),
             domain,
-            format!("{:?}", comm.backend())
+            comm.backend()
         );
         let ops = [
             ("load", LocalOpKind::Load),
@@ -1518,7 +1518,7 @@ impl<T: Dist> ActiveMessaging for NetworkAtomicArray<T> {
     fn async_barrier(&self) -> BarrierHandle {
         self.array.async_barrier()
     }
-    fn spawn<F: Future>(&self, f: F) -> LamellarTask<F::Output>
+    fn spawn<F>(&self, f: F) -> LamellarTask<F::Output>
     where
         F: Future<Output: Send> + Send + 'static,
     {

@@ -239,8 +239,8 @@ impl Worker {
                 peer_n, n,
                 "LAMELLAR_UCX_WORKERS mismatch: PE {pe} has {peer_n} workers but this PE has {n}"
             );
-            for i in 0..n {
-                all[i].push(pmi.get(&format!("worker_address_{i}"), &pe).unwrap());
+            for (i, addrs) in all.iter_mut().enumerate() {
+                addrs.push(pmi.get(&format!("worker_address_{i}"), &pe).unwrap());
             }
         }
         Ok(all)

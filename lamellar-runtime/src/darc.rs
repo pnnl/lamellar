@@ -684,8 +684,8 @@ impl<T: 'static> DarcInner<T> {
         };
         let team = self.darc_rt_team();
         let mut reqs = vec![];
-        for pe in 0..ref_cnts.len() {
-            let cnt = ref_cnts[pe].swap(0, Ordering::SeqCst);
+        for (pe, ref_cnt) in ref_cnts.iter().enumerate() {
+            let cnt = ref_cnt.swap(0, Ordering::SeqCst);
 
             if cnt > 0 {
                 let my_addr = &raw const *self as usize;
