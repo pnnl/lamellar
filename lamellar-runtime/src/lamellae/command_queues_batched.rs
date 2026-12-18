@@ -463,7 +463,7 @@ impl InnerCQ {
         trace!("alloc_buffer init {:?}", alloc_buffer);
 
         let panic_buffer: CommSlice<CmdMsg> = panic_buffer_alloc.as_comm_slice();
-        for (_, cmd) in panic_buffer.clone().iter_mut().enumerate() {
+        for cmd in panic_buffer.clone().iter_mut() {
             cmd.daddr = 0;
             cmd.dsize = 0;
             cmd.cmd = Cmd::Clear;
@@ -1567,7 +1567,7 @@ impl CQBatched {
                     }
                 }
             }
-            for (_, buf) in cmd_buffer.waiting_bufs.iter() {
+            for buf in cmd_buffer.waiting_bufs.values() {
                 // println!("waiting buf: {:?}", buf);
                 for cmd in buf.iter() {
                     if cmd.dsize > 0 {

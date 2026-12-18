@@ -153,13 +153,13 @@ impl CommMem for LocalComm {
         remote_addr: usize,
     ) -> (CommAlloc, usize) {
         let allocs = self.allocs.lock();
-        for (_addr, alloc) in allocs.iter() {
+        for alloc in allocs.values() {
             if alloc.start() <= remote_addr && remote_addr < alloc.start() + alloc.num_bytes() {
                 return (alloc.clone().into(), remote_addr - alloc.start());
             }
         }
         let allocs = self.heap_allocs.lock();
-        for (_addr, alloc) in allocs.iter() {
+        for alloc in allocs.values() {
             if alloc.start() <= remote_addr && remote_addr < alloc.start() + alloc.num_bytes() {
                 return (alloc.clone().into(), remote_addr - alloc.start());
             }
@@ -172,7 +172,7 @@ impl CommMem for LocalComm {
 
     fn local_rt_alloc_from_local_addr(&self, addr: usize) -> AllocResult<CommAlloc> {
         let allocs = self.heap_allocs.lock();
-        for (_addr, alloc) in allocs.iter() {
+        for alloc in allocs.values() {
             if alloc.start() <= addr && addr < alloc.start() + alloc.num_bytes() {
                 return Ok(CommAlloc {
                     inner_alloc: Arc::new(CommAllocInner::LocalAlloc(alloc.clone())),

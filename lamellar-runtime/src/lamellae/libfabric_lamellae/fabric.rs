@@ -10,7 +10,6 @@ use std::{
     task::{Poll, Waker},
 };
 
-use libfabric_sys;
 use parking_lot::{Mutex, RwLock};
 use pmi::Pmi;
 use tracing::{debug, trace};

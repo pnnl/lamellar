@@ -114,11 +114,7 @@ fn peer_coll_addr<T>(alloc: &ShmemDistEmuAlloc, pe: usize, len: usize) -> usize 
 /// # Safety
 /// `addr` must come from `peer_coll_addr::<T>(.., len)` (or a sub-range of it), and no PE may write those elements
 /// while the returned slice lives.
-unsafe fn peer_elems<'a, T: Remote>(
-    _alloc: &'a ShmemDistEmuAlloc,
-    addr: usize,
-    len: usize,
-) -> &'a [T] {
+unsafe fn peer_elems<T: Remote>(_alloc: &ShmemDistEmuAlloc, addr: usize, len: usize) -> &[T] {
     // SAFETY: `peer_coll_addr` checked the range against the (symmetric) allocation size, so it lies inside the peer's
     // mapping, which stays mapped while `alloc` lives; the allocation is aligned for `T`. The caller excludes writers.
     unsafe { std::slice::from_raw_parts(addr as *const T, len) }

@@ -707,7 +707,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
 
         // println!("single_val_multi_index");
 
-        for (_i, index) in indices.drain(..).enumerate() {
+        for index in indices.drain(..) {
             let tasks_done2 = tasks_done.clone();
             let results2 = results.clone();
             let byte_array2 = byte_array.clone();
@@ -928,7 +928,7 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         let num_tasks = vals.len();
         let tasks_done = Arc::new(AtomicUsize::new(0));
         let results = Arc::new(Mutex::new(VecDeque::new()));
-        for (_i, (index, val)) in indices.drain(..).zip(vals.drain(..)).enumerate() {
+        for (index, val) in indices.drain(..).zip(vals.drain(..)) {
             let tasks_done2 = tasks_done.clone();
             let results2 = results.clone();
             let byte_array2 = byte_array.clone();
