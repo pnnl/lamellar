@@ -659,20 +659,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         &self,
         _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        match self {
-            _ => {
-                todo!(
-                    "collective reduce operations currently only supported on network atomic arrays"
-                )
-            } // AtomicArray::NativeAtomicArray(array) => {
-              //     array
-              //         .sum_all_in_place(src_and_dst)
-              // },
-              // AtomicArray::GenericAtomicArray(array) => {
-              //     array
-              //         .sum_all_in_place(src_and_dst)
-              // },
-        }
+        todo!("collective reduce operations currently only supported on network atomic arrays")
     }
 
     #[doc(alias("Collective", "collective"))]
@@ -711,20 +698,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         &self,
         _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        match self {
-            _ => {
-                todo!(
-                    "collective reduce operations currently only supported on network atomic arrays"
-                )
-            } // AtomicArray::NativeAtomicArray(array) => {
-              //     array
-              //         .max_all_in_place(src_and_dst)
-              // },
-              // AtomicArray::GenericAtomicArray(array) => {
-              //     array
-              //         .max_all_in_place(src_and_dst)
-              // },
-        }
+        todo!("collective reduce operations currently only supported on network atomic arrays")
     }
 
     #[doc(alias("Collective", "collective"))]
@@ -763,20 +737,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         &self,
         _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        match self {
-            _ => {
-                todo!(
-                    "collective reduce operations currently only supported on network atomic arrays"
-                )
-            } // AtomicArray::NativeAtomicArray(array) => {
-              //     array
-              //         .min_all_in_place(src_and_dst)
-              // },
-              // AtomicArray::GenericAtomicArray(array) => {
-              //     array
-              //         .min_all_in_place(src_and_dst)
-              // },
-        }
+        todo!("collective reduce operations currently only supported on network atomic arrays")
     }
 
     #[doc(alias("Collective", "collective"))]
@@ -815,20 +776,7 @@ impl<T: ElementArithmeticOps + Default> AtomicArray<T> {
         &self,
         _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        match self {
-            _ => {
-                todo!(
-                    "collective reduce operations currently only supported on network atomic arrays"
-                )
-            } // AtomicArray::NativeAtomicArray(array) => {
-              //     array
-              //         .prod_all_in_place(src_and_dst)
-              // },
-              // AtomicArray::GenericAtomicArray(array) => {
-              //     array
-              //         .prod_all_in_place(src_and_dst)
-              // },
-        }
+        todo!("collective reduce operations currently only supported on network atomic arrays")
     }
 }
 
@@ -869,13 +817,7 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         &self,
         _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        match self {
-            _ => {
-                todo!(
-                    "collective reduce operations currently only supported on network atomic arrays"
-                )
-            }
-        }
+        todo!("collective reduce operations currently only supported on network atomic arrays")
     }
 
     #[doc(alias("Collective", "collective"))]
@@ -914,13 +856,7 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         &self,
         _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        match self {
-            _ => {
-                todo!(
-                    "collective reduce operations currently only supported on network atomic arrays"
-                )
-            }
-        }
+        todo!("collective reduce operations currently only supported on network atomic arrays")
     }
 
     #[doc(alias("Collective", "collective"))]
@@ -959,13 +895,7 @@ impl<T: ElementBitWiseOps + Default> AtomicArray<T> {
         &self,
         _src_and_dst: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllReduceInPlaceHandle<T, B> {
-        match self {
-            _ => {
-                todo!(
-                    "collective reduce operations currently only supported on network atomic arrays"
-                )
-            }
-        }
+        todo!("collective reduce operations currently only supported on network atomic arrays")
     }
 }
 
