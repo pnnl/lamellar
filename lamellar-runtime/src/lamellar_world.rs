@@ -1009,9 +1009,8 @@ impl LamellarWorldBuilder {
     //#[tracing::instrument(skip_all, level = "debug")]
     pub fn build(self) -> LamellarWorld {
         // let mut timer = std::time::Instant::now();
-        assert_eq!(
-            INIT.fetch_or(true, Ordering::SeqCst),
-            false,
+        assert!(
+            !INIT.fetch_or(true, Ordering::SeqCst),
             "ERROR: Building more than one world is not allowed, you may want to consider cloning or creating a reference to first instance"
         );
         // let teams = Arc::new(RwLock::new(HashMap::new()));

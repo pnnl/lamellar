@@ -1168,15 +1168,15 @@ unsafe extern "C" fn oob_collective(
     // println!("PE[{}] Completed allgather in oob_collective", params.my_pe);
     // println!("[{}]recv_buf: len:{}, data: {:x?}", params.my_pe, dst_addr.len(), dst_addr);
 
-    return ucc_status_t_UCC_OK;
+    ucc_status_t_UCC_OK
 }
 
 unsafe extern "C" fn req_test(_request: *mut ::std::os::raw::c_void) -> ucc_status_t {
-    return ucc_status_t_UCC_OK;
+    ucc_status_t_UCC_OK
 }
 
 unsafe extern "C" fn req_free(_request: *mut ::std::os::raw::c_void) -> ucc_status_t {
-    return ucc_status_t_UCC_OK;
+    ucc_status_t_UCC_OK
 }
 
 #[allow(missing_docs)]

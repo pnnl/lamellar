@@ -1395,7 +1395,7 @@ impl Ofi {
         match alloc {
             AllocationType::Sub(pes) => self.sub_alloc(&pes, size, align),
             AllocationType::Global => self.full_alloc(size, align),
-            _ => return Err(AllocError::UnexpectedAllocationType(alloc)),
+            _ => Err(AllocError::UnexpectedAllocationType(alloc)),
         }
     }
 

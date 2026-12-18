@@ -104,7 +104,7 @@ impl<T: Dist> ArrayOpHandle<T> {
     /// let handle = unsafe { array.put(0, 42) };
     /// handle.block();
     /// ```
-    pub fn block(mut self) -> () {
+    pub fn block(mut self) {
         RuntimeWarning::BlockingCall(
             "ArrayBatchOpHandle::block",
             "<handle>.spawn() or <handle>.await",
@@ -229,7 +229,7 @@ impl ArrayBatchOpHandle {
     /// let handle = unsafe { array.put(0, 42) };
     /// handle.block();
     /// ```
-    pub fn block(mut self) -> () {
+    pub fn block(mut self) {
         RuntimeWarning::BlockingCall(
             "ArrayBatchOpHandle::block",
             "<handle>.spawn() or <handle>.await",

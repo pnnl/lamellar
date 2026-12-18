@@ -120,8 +120,7 @@ impl CommInfo for UcxComm {
         crate::lamellae::ucx_atomic_domain()
     }
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool {
-        let avail = self.ucx.collective_avail::<T>(op);
-        avail
+        self.ucx.collective_avail::<T>(op)
     }
 }
 
@@ -153,7 +152,7 @@ impl Drop for UcxComm {
         // let _ = self.ucx.clear_allocs();
         let world_ref_count = Arc::strong_count(&self.ucx);
 
-        let _ = self.ucx.barrier();
+        self.ucx.barrier();
         debug!("Dropping UcxComm: ucx world ref count: {}", world_ref_count);
 
         // Explicitly drive UcxWorld's teardown (including its raw PMI

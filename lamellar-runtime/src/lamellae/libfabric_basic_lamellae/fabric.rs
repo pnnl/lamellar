@@ -1078,7 +1078,7 @@ impl Ofi {
                 &raw mut count,
             )
         };
-        avail &= if ret != 0 { false } else { true };
+        avail &= ret == 0;
 
         let ret = unsafe {
             libfabric_sys::inlined_fi_fetch_atomicvalid(
@@ -1088,7 +1088,7 @@ impl Ofi {
                 &raw mut count,
             )
         };
-        avail &= if ret != 0 { false } else { true };
+        avail &= ret == 0;
 
         let ret = unsafe {
             libfabric_sys::inlined_fi_compare_atomicvalid(
@@ -1098,7 +1098,7 @@ impl Ofi {
                 &raw mut count,
             )
         };
-        avail &= if ret != 0 { false } else { true };
+        avail &= ret == 0;
         avail
     }
 
@@ -1131,17 +1131,17 @@ impl Ofi {
                     &raw mut count,
                 )
             };
-            avail &= if ret != 0 { false } else { true };
+            avail &= ret == 0;
         } else {
             let ret = unsafe {
                 libfabric_sys::inlined_fi_atomicvalid(cg.ep, data_type, fi_op, &raw mut count)
             };
-            avail &= if ret != 0 { false } else { true };
+            avail &= ret == 0;
 
             let ret = unsafe {
                 libfabric_sys::inlined_fi_fetch_atomicvalid(cg.ep, data_type, fi_op, &raw mut count)
             };
-            avail &= if ret != 0 { false } else { true };
+            avail &= ret == 0;
         }
         avail
     }
@@ -1257,9 +1257,9 @@ impl Ofi {
             };
             attr.op = reduce_fi_op;
         }
-        return unsafe {
+        (unsafe {
             libfabric_sys::inlined_fi_query_collective(self.domain, fi_op, &raw mut attr, 0)
-        } == 0;
+        } == 0)
     }
 
     /// Returns the cached multicast group for `pes`, joining it on first use. Allocations must
@@ -1654,7 +1654,7 @@ impl Ofi {
         match alloc {
             AllocationType::Sub(pes) => self.sub_alloc(&pes, size, align),
             AllocationType::Global => self.full_alloc(size, align),
-            _ => return Err(AllocError::UnexpectedAllocationType(alloc)),
+            _ => Err(AllocError::UnexpectedAllocationType(alloc)),
         }
     }
 

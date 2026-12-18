@@ -1742,7 +1742,7 @@ impl OptOfi {
                 &raw mut count,
             )
         };
-        avail &= if ret != 0 { false } else { true };
+        avail &= ret == 0;
 
         let ret = unsafe {
             libfabric_sys::inlined_fi_fetch_atomicvalid(
@@ -1752,7 +1752,7 @@ impl OptOfi {
                 &raw mut count,
             )
         };
-        avail &= if ret != 0 { false } else { true };
+        avail &= ret == 0;
 
         let ret = unsafe {
             libfabric_sys::inlined_fi_compare_atomicvalid(
@@ -1762,7 +1762,7 @@ impl OptOfi {
                 &raw mut count,
             )
         };
-        avail &= if ret != 0 { false } else { true };
+        avail &= ret == 0;
         avail
     }
 
@@ -1795,17 +1795,17 @@ impl OptOfi {
                     &raw mut count,
                 )
             };
-            avail &= if ret != 0 { false } else { true };
+            avail &= ret == 0;
         } else {
             let ret = unsafe {
                 libfabric_sys::inlined_fi_atomicvalid(cg.ep, data_type, fi_op, &raw mut count)
             };
-            avail &= if ret != 0 { false } else { true };
+            avail &= ret == 0;
 
             let ret = unsafe {
                 libfabric_sys::inlined_fi_fetch_atomicvalid(cg.ep, data_type, fi_op, &raw mut count)
             };
-            avail &= if ret != 0 { false } else { true };
+            avail &= ret == 0;
         }
         avail
     }
@@ -2379,7 +2379,7 @@ impl OptOfi {
         match alloc {
             AllocationType::Sub(pes) => self.sub_alloc(&pes, size, align),
             AllocationType::Global => self.full_alloc(size, align),
-            _ => return Err(AllocError::UnexpectedAllocationType(alloc)),
+            _ => Err(AllocError::UnexpectedAllocationType(alloc)),
         }
     }
 

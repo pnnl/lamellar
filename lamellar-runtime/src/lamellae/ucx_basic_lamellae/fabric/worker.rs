@@ -75,8 +75,7 @@ impl Worker {
     // }
 
     pub(crate) fn progress(&self) -> u32 {
-        let res = unsafe { ucp_worker_progress(self.handle) };
-        res
+        unsafe { ucp_worker_progress(self.handle) }
     }
 
     fn flush_params() -> ucp_request_param_t {

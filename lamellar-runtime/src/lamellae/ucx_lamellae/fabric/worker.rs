@@ -85,8 +85,7 @@ impl Worker {
 
     #[inline]
     pub(crate) fn progress(&self) -> u32 {
-        let res = unsafe { ucp_worker_progress(self.handle) };
-        res
+        unsafe { ucp_worker_progress(self.handle) }
     }
 
     /// D5: try to take this worker's progress lock; if acquired, drain

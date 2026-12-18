@@ -133,38 +133,38 @@ impl Default for Backend {
         match config().backend.as_str() {
             "rofi_c" => {
                 cfg_select! {
-                    feature = "enable-rofi-c" => { return Backend::RofiC; }
+                    feature = "enable-rofi-c" => { Backend::RofiC }
                     _ => { panic!("unable to set rofi C backend, recompile with 'enable-rofi-c' feature") }
                 }
             }
             "libfabric-basic" => {
                 cfg_select! {
-                    feature = "enable-libfabric-basic" => { return Backend::LibfabricBasic; }
+                    feature = "enable-libfabric-basic" => { Backend::LibfabricBasic }
                     _ => { panic!("unable to set libfabric-basic backend, recompile with 'enable-libfabric-basic' feature") }
                 }
             }
             "libfabric" => {
                 cfg_select! {
-                    feature = "enable-libfabric" => { return Backend::Libfabric; }
+                    feature = "enable-libfabric" => { Backend::Libfabric }
                     _ => { panic!("unable to set libfabric backend, recompile with 'enable-libfabric' feature") }
                 }
             }
             "libfabric-safe-basic" => {
                 cfg_select! {
-                    feature = "enable-libfabric-safe-basic" => { return Backend::LibfabricSafeBasic; }
+                    feature = "enable-libfabric-safe-basic" => { Backend::LibfabricSafeBasic }
                     _ => { panic!("unable to set libfabric-safe-basic backend, recompile with 'enable-libfabric-safe-basic' feature") }
                 }
             }
 
             "ucx-basic" => {
                 cfg_select! {
-                    feature = "enable-ucx-basic" => { return Backend::UcxBasic; }
+                    feature = "enable-ucx-basic" => { Backend::UcxBasic }
                     _ => { panic!("unable to set ucx-basic backend, recompile with 'enable-ucx-basic' feature") }
                 }
             }
             "ucx" => {
                 cfg_select! {
-                    feature = "enable-ucx" => { return Backend::Ucx; }
+                    feature = "enable-ucx" => { Backend::Ucx }
                     _ => { panic!("unable to set ucx backend, recompile with 'enable-ucx' feature") }
                 }
             }
@@ -614,7 +614,7 @@ pub(crate) fn create_lamellae(backend: Backend, _num_threads: usize) -> Lamellae
             fi_provider::warn_if_off_coll_filtered();
             let provider = config().rofi_provider.clone();
             let domain = config().rofi_domain.clone();
-            return LamellaeBuilder::RofiCBuilder(RofiCBuilder::new(&provider, &domain));
+            LamellaeBuilder::RofiCBuilder(RofiCBuilder::new(&provider, &domain))
         }
         #[cfg(feature = "enable-libfabric-basic")]
         Backend::LibfabricBasic => {

@@ -318,7 +318,7 @@ impl CollectiveGatherIntoBufferManualOpHandle {
         self.scheduler.clone().spawn_task(self, counters)
     }
 
-    pub(crate) fn block(self) -> () {
+    pub(crate) fn block(self) {
         self.scheduler.clone().block_on(self)
     }
 }

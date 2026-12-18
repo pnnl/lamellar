@@ -167,7 +167,7 @@ impl CollectiveAllToAllIntoBufferManualOpHandle {
         self.scheduler.clone().spawn_task(self, counters)
     }
 
-    pub(crate) fn block(self) -> () {
+    pub(crate) fn block(self) {
         self.scheduler.clone().block_on(self)
     }
 }
@@ -405,7 +405,7 @@ impl CollectiveBroadcastIntoBufferManualOpHandle {
         self.scheduler.clone().spawn_task(self, counters)
     }
 
-    pub(crate) fn block(self) -> () {
+    pub(crate) fn block(self) {
         self.scheduler.clone().block_on(self)
     }
 }
@@ -562,7 +562,7 @@ impl CollectiveScatterIntoBufferManualOpHandle {
         self.scheduler.clone().spawn_task(self, counters)
     }
 
-    pub(crate) fn block(self) -> () {
+    pub(crate) fn block(self) {
         self.scheduler.clone().block_on(self)
     }
 }
