@@ -11,9 +11,9 @@ no transport library is needed.
 ## Quick start
 
 All builds need a Rust toolchain, a C compiler/linker, GNU Make, CMake, Perl,
-and Clang with the `libclang` development library (used by `bindgen`). Package
+and Clang with the `libclang` development library (used by `bindgen`), and GNU `patch`. Package
 names vary by distribution; on Linux, the relevant packages are commonly named
-`clang`, `libclang-dev`, `gcc`/`build-essential`, `make`, `cmake`, and `perl`.
+`clang`, `libclang-dev`, `gcc`/`build-essential`, `make`, `cmake`, `perl`, and `patch`.
 
 The default Lamellar feature set (`with-pmix`, `with-pmi2`, `vendored-deps`,
 `enable-lamellar-main`, `enable-on-node-shmem`; `vendored-deps` switches on `vendored-pmi`,
@@ -44,6 +44,7 @@ lamellar = { version = "…", features = ["enable-libfabric"] }
 | CMake | Default vendored libevent build | The transitive `libevent-sys` bundled build uses CMake. |
 | Perl | Default vendored libevent build | Bundled libevent enables bundled OpenSSL; OpenSSL's source build runs Perl. |
 | Clang and libclang development files | `*-sys` crates | Required by `bindgen` to generate Rust FFI bindings. |
+| GNU `patch` | Default vendored PMI build (`vendored-pmi`) | `pmi-mpich-src` patches the vendored MPICH PMI source with it at build time. Minimal container images often lack it. |
 | `pkg-config` / `pkgconf` | System PMIx, PRRTE, libevent, or hwloc discovery | Only relevant when linking system installs instead of the vendored ones. |
 | hwloc development files | Only when linking a system hwloc | Set `HWLOC_DIR`, or needed with a system PMIx (see below); see the version guidance below. |
 | RDMA development files (`libibverbs`, `librdmacm`) | libfabric, UCX, and ROFI | Required by Lamellar's current native link directives. |

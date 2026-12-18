@@ -216,11 +216,13 @@ rofisys = { path = "/path/to/lamellar-repo/communication_frameworks/rofi-sys" }
 lamellar-libfabric-sys = { path = "/path/to/lamellar-repo/communication_frameworks/libfabric-sys" }
 lamellar-libfabric-src = { path = "/path/to/lamellar-repo/communication_frameworks/libfabric-src" }
 lamellar-libfabric = { path = "/path/to/lamellar-repo/communication_frameworks/libfabric" }
-# or take all four from GitHub:
+lamellar-ucx-sys = { path = "/path/to/lamellar-repo/communication_frameworks/lamellar-ucx-sys" }
+# or take all five from GitHub:
 # rofisys = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
 # lamellar-libfabric-sys = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
 # lamellar-libfabric-src = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
 # lamellar-libfabric = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
+# lamellar-ucx-sys = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
 ```
 
 Without them the build uses the ROFI of `rofisys` 0.5.2, the `lamellar-libfabric-sys` 0.1.3 build script and the libfabric 2.7.0 of `lamellar-libfabric-src` 0.1.3 from crates.io; with only the `lamellar-libfabric-src` line and not the `lamellar-libfabric` one, `lamellar-libfabric` 0.1.2 from crates.io does not compile against the 2.8.0 headers. To take other supporting crates from the clone as well, copy their lines from the Variant B list at the bottom of `lamellar-runtime/Cargo.toml`, replacing the `../` prefix with the absolute path of your clone (Variant A does the same with the GitHub repository).
