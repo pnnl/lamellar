@@ -180,8 +180,8 @@ fn default_ucx_shard_mode() -> String {
 }
 
 /// The order in which the default backend is picked when several are compiled in and `LAMELLAR_BACKEND` is unset.
-/// `ucx` comes first: on InfiniBand it is faster than `libfabric` over verbs on most fine-grained operations and
-/// collectives. CXI/Slingshot builds normally do not compile in `ucx`, so they still pick `libfabric`.
+/// `ucx` comes first: it is the recommended backend on InfiniBand, where it performed best on most fine-grained
+/// operations and collectives in our scale tests. CXI/Slingshot builds normally do not compile in `ucx`, so they still pick `libfabric`.
 /// The deprecated `libfabric-basic` and `libfabric-safe-basic` come last, so they are the default only in a build that
 /// has no other network backend.
 const DEFAULT_BACKEND_ORDER: [&str; 6] = [
