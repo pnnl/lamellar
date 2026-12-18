@@ -24,6 +24,8 @@ defaults:
   run:
     working-directory: lamellar-runtime
 
+# Runners are pinned to ubuntu-24.04 (CMake 3.x): ubuntu-latest is ubuntu-26.04, whose CMake 4
+# cannot build the bundled libevent-sys 0.4.0. Revert once fixed: https://github.com/pnnl/lamellar/issues/8
 jobs:
   fmt:
     runs-on: ubuntu-latest
@@ -39,7 +41,7 @@ jobs:
           rustfmt --check --edition 2024 --config-path ../rustfmt.toml run_examples.rs run_tests_on_nodes.rs
 
   build:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
     - uses: actions/checkout@v3
     - name: Install pinned Rust toolchain
@@ -48,7 +50,7 @@ jobs:
       run: rustup -V && cargo build --verbose
 
   test:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v3
       - name: Install pinned Rust toolchain
@@ -63,7 +65,7 @@ jobs:
         run: cargo test --profile release-dev --manifest-path tests/edition_compat/Cargo.toml --workspace --lib
 
   audit:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v3
       - name: Install Cargo Audit
@@ -75,7 +77,7 @@ jobs:
         run: cargo audit
 
   lint:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v3
       - name: Install pinned Rust toolchain
