@@ -810,8 +810,6 @@ dependencies = [
 [[package]]
 name = "lamellar-libfabric-sys"
 version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4fd6ef110e1af212a836c869bf6eb36a300bf84f554545e02f1d202d964be3e7"
 dependencies = [
  "bindgen",
  "lamellar-libfabric-src",

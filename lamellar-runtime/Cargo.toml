@@ -344,6 +344,10 @@ path = "src/lib.rs"
 # so builds inside this checkout use the ROFI in communication_frameworks/rofi-sys. Remove this line once rofisys 0.5.3
 # is published and the rofisys dependency above points at it.
 rofisys = { path = "../communication_frameworks/rofi-sys" }
+# libfabric-sys: the shared-libfabric link fix (no rdma-core needed with a shared system libfabric) is not on crates.io
+# yet either. A patch replaces the crate for every dependent (lamellar-libfabric, rofisys), so the build still has one
+# libfabric-sys. Remove this line once lamellar-libfabric-sys 0.1.4 is published and the dependencies point at it.
+lamellar-libfabric-sys = { path = "../communication_frameworks/libfabric-sys" }
 
 # --- Variant A: GitHub-hosted lamellar-repo (works from any checkout) ---
 # pmi = { git = "https://github.com/pnnl/lamellar", branch = "master" }
@@ -377,7 +381,7 @@ rofisys = { path = "../communication_frameworks/rofi-sys" }
 # prrte-src = { path = "../process_management/prrte-src" }
 # rofisys: uncommented above
 # lamellar-libfabric = { path = "../communication_frameworks/libfabric" }
-# lamellar-libfabric-sys = { path = "../communication_frameworks/libfabric-sys" }
+# lamellar-libfabric-sys: uncommented above
 # lamellar-libfabric-src = { path = "../communication_frameworks/libfabric-src" }
 # lamellar-ucx-sys = { path = "../communication_frameworks/lamellar-ucx-sys" }
 # lamellar-ucc-sys = { path = "../communication_frameworks/lamellar-ucc-sys" }
