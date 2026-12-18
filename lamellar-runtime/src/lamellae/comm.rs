@@ -313,8 +313,11 @@ pub(crate) fn serve_or_yield() {
 
 /// A backend's peer liveness check (ROFI-B2-LAM1), installed by [`install_peer_check`]; see [`PeerWatch`].
 pub(crate) struct PeerCheck {
-    /// How long a wait goes on before it runs `check`, and how often it runs it again while it keeps waiting.
-    interval: std::time::Duration,
+    /// The watchdog's period (see [`PEER_WATCH_EPOCH`]): `interval` / 50, clamped to 1-100 ms.
+    period: std::time::Duration,
+    /// How long a wait goes on before it runs `check`, and how often it runs it again while it keeps waiting, in watchdog
+    /// periods (the backend's interval, rounded up).
+    interval_epochs: u64,
     /// The setting that turned the check on, for the panic message (e.g. `ROFI_WAIT_TIMEOUT_MS=5000`).
     setting: String,
     /// This PE (world id), for the panic message.
@@ -325,9 +328,34 @@ pub(crate) struct PeerCheck {
 
 static PEER_CHECK: std::sync::OnceLock<PeerCheck> = std::sync::OnceLock::new();
 
-/// Install the peer liveness check that Lamellar's own waits run (see [`PeerWatch`]). Only a backend with an opt-in
-/// peer-failure deadline installs one (rofi_c, when `ROFI_WAIT_TIMEOUT_MS` is set); with none installed every [`PeerWatch`]
-/// is inert.
+/// The wait clock of [`PeerWatch`]: the watchdog thread (started with the check) adds one every [`PeerCheck::period`]. A wait
+/// notes its value when it starts and compares it on each pass, a plain load, so no wait reads the clock.
+static PEER_WATCH_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The wakers of the [`PeerWatched`] futures that are waiting; the watchdog wakes each one every period.
+static PEER_WATCHED: std::sync::Mutex<WakerSlab> = std::sync::Mutex::new(WakerSlab {
+    slots: Vec::new(),
+    free: Vec::new(),
+});
+
+struct WakerSlab {
+    slots: Vec<Option<std::task::Waker>>,
+    free: Vec<usize>,
+}
+
+fn peer_watched() -> std::sync::MutexGuard<'static, WakerSlab> {
+    // a panic while the lock is held leaves the slab consistent (each method changes one slot)
+    PEER_WATCHED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[inline(always)]
+fn peer_watch_epoch() -> u64 {
+    PEER_WATCH_EPOCH.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Install the peer liveness check that Lamellar's own waits run (see [`PeerWatch`]), and start its watchdog thread. Only a
+/// backend with an opt-in peer-failure deadline installs one (rofi_c, when `ROFI_WAIT_TIMEOUT_MS` is set); with none
+/// installed every [`PeerWatch`] is inert and there is no watchdog thread.
 #[cfg_attr(not(feature = "enable-rofi-c"), allow(dead_code))]
 pub(crate) fn install_peer_check(
     interval: std::time::Duration,
@@ -335,12 +363,43 @@ pub(crate) fn install_peer_check(
     my_pe: usize,
     check: Box<dyn Fn() -> Result<(), (usize, String)> + Send + Sync>,
 ) {
+    if PEER_CHECK.get().is_some() {
+        return;
+    }
+    let period = (interval / 50).clamp(
+        std::time::Duration::from_millis(1),
+        std::time::Duration::from_millis(100),
+    );
+    let interval_epochs = (interval.as_nanos().div_ceil(period.as_nanos()) as u64).max(1);
+    if let Err(e) = std::thread::Builder::new()
+        .name("lamellar_peer_watch".into())
+        .spawn(move || peer_watchdog(period))
+    {
+        eprintln!(
+            "[LAMELLAR WARNING] {setting} is set, but the peer watchdog thread did not start ({e}): Lamellar's own waits \
+             will not detect a failed peer"
+        );
+        return;
+    }
     let _ = PEER_CHECK.set(PeerCheck {
-        interval,
+        period,
+        interval_epochs,
         setting,
         my_pe,
         check,
     });
+}
+
+/// The watchdog: sleeps a period, advances the wait clock and wakes every waiting [`PeerWatched`], so a `block_on` whose
+/// reply never comes still gets polled and runs its [`PeerWatch`]. It never touches the fabric; the probes run in the waits.
+fn peer_watchdog(period: std::time::Duration) {
+    loop {
+        std::thread::sleep(period);
+        PEER_WATCH_EPOCH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        for w in peer_watched().slots.iter().flatten() {
+            w.wake_by_ref();
+        }
+    }
 }
 
 /// ROFI-B2-LAM1: lets a Lamellar wait for other PEs (barrier rounds, `wait_all`, a blocking wait for an active message's
@@ -355,57 +414,55 @@ pub(crate) fn install_peer_check(
 /// the wait itself, so load imbalance or skew is never taken for a failure; the cost is one round of small gets per interval,
 /// and only while a wait lasts that long.
 ///
-/// With no check installed (every backend but rofi_c, and rofi_c without the deadline) [`PeerWatch::new`] stores `None` and
-/// [`PeerWatch::tick`] is a branch on it: no clock read, no fabric call, so the default behaviour and cost are unchanged.
+/// Time is the watchdog's [`PEER_WATCH_EPOCH`] (period = interval / 50, at most 100 ms), so a pass of the wait loop costs a
+/// load and a compare, never a clock read, and a check runs within one period of the interval. With no check installed
+/// (every backend but rofi_c, and rofi_c without the deadline) [`PeerWatch::new`] stores `None` and [`PeerWatch::tick`] is a
+/// branch on it: default behaviour and cost unchanged.
 pub(crate) struct PeerWatch {
     check: Option<&'static PeerCheck>,
-    calls: u32,
-    since: Option<std::time::Instant>,
+    /// The epoch when the wait started, or when its last check passed.
+    since: u64,
 }
 
 impl PeerWatch {
-    /// One per wait (or per barrier): the interval counts from the first [`tick`](Self::tick).
+    /// One per wait (or per barrier): the interval counts from here.
     #[inline]
     pub(crate) fn new() -> Self {
+        let check = PEER_CHECK.get();
         Self {
-            check: PEER_CHECK.get(),
-            calls: 0,
-            since: None,
+            check,
+            since: if check.is_some() {
+                peer_watch_epoch()
+            } else {
+                0
+            },
         }
     }
 
     /// Call once per pass of the wait loop. `what` names the wait in the panic message.
     #[inline(always)]
     pub(crate) fn tick(&mut self, what: &str) {
-        if let Some(check) = self.check {
-            self.tick_enabled(check, what);
+        if let Some(check) = self.check
+            && peer_watch_epoch().wrapping_sub(self.since) >= check.interval_epochs
+        {
+            self.run_check(check, what);
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn tick_enabled(&mut self, check: &PeerCheck, what: &str) {
-        // The clock is read on the first pass and then every 256th, as in CoarseTimer: these loops pass every few
-        // microseconds, and the interval is seconds.
-        self.calls = self.calls.wrapping_add(1);
-        if self.calls & 0xff != 1 {
-            return;
-        }
-        let now = std::time::Instant::now();
-        let since = *self.since.get_or_insert(now);
-        if now.duration_since(since) < check.interval {
-            return;
-        }
+    fn run_check(&mut self, check: &PeerCheck, what: &str) {
         if let Err((pe, detail)) = (check.check)() {
+            let waited = peer_watch_epoch().wrapping_sub(self.since);
             panic!(
                 "[LAMELLAR ERROR] {what} on PE {}: PE {pe} did not answer a liveness check ({detail}) after this PE \
                  had waited {:.1} s; {} is set, so the wait gives up (a peer has probably failed). Treat the job as failed.",
                 check.my_pe,
-                since.elapsed().as_secs_f64(),
+                check.period.as_secs_f64() * waited as f64,
                 check.setting
             );
         }
-        self.since = Some(std::time::Instant::now());
+        self.since = peer_watch_epoch();
     }
 }
 
@@ -415,16 +472,75 @@ pub(crate) fn peer_check_installed() -> bool {
     PEER_CHECK.get().is_some()
 }
 
+/// A [`PeerWatched`] future's place in [`PEER_WATCHED`], from its first `Pending` until it finishes or is dropped.
+#[derive(Default)]
+struct WakerReg {
+    slot: Option<usize>,
+    /// The registered waker's data and vtable pointers, so a poll with the same waker (the usual case) takes no lock.
+    id: (usize, usize),
+}
+
+impl WakerReg {
+    fn register(&mut self, w: &std::task::Waker) {
+        let id = (w.data() as usize, std::ptr::from_ref(w.vtable()) as usize);
+        if self.slot.is_some() && self.id == id {
+            return;
+        }
+        self.id = id;
+        let new = Some(w.clone());
+        let old = {
+            let mut s = peer_watched();
+            match self.slot {
+                Some(i) => std::mem::replace(&mut s.slots[i], new),
+                None => {
+                    let i = match s.free.pop() {
+                        Some(i) => {
+                            s.slots[i] = new;
+                            i
+                        }
+                        None => {
+                            s.slots.push(new);
+                            s.slots.len() - 1
+                        }
+                    };
+                    self.slot = Some(i);
+                    None
+                }
+            }
+        };
+        drop(old); // outside the lock
+    }
+
+    fn deregister(&mut self) {
+        if let Some(i) = self.slot.take() {
+            let old = {
+                let mut s = peer_watched();
+                s.free.push(i);
+                s.slots[i].take()
+            };
+            drop(old); // outside the lock
+        }
+    }
+}
+
+impl Drop for WakerReg {
+    fn drop(&mut self) {
+        self.deregister();
+    }
+}
+
 /// ROFI-B2-LAM1: the future that `Scheduler::block_on` waits on when a peer liveness check is installed (and only then). A
 /// handle's `.block()` waits there for an active message's reply, and the executors poll a future only when it is woken, so a
-/// reply that never comes would never let a [`PeerWatch`] run. This wrapper ticks one on every `Pending` and wakes itself, so
-/// the blocked-on future is polled again on the next executor pass (as `BarrierHandle` always does). Without a check installed
-/// `block_on` does not use it, so its behaviour and cost are unchanged.
+/// reply that never comes would never let a [`PeerWatch`] run. On `Pending` this wrapper ticks one and leaves its waker with
+/// the watchdog (one lock per wait, none on later polls with the same waker), which wakes it every period, so the wait is
+/// polled at least that often while it lasts. It does not wake itself: between those wakes the blocked-on future is polled
+/// only when its own waker fires, exactly as without the wrapper. Without a check installed `block_on` does not use it.
 #[pin_project::pin_project]
 pub(crate) struct PeerWatched<F> {
     #[pin]
     inner: F,
     watch: PeerWatch,
+    reg: WakerReg,
 }
 
 impl<F> PeerWatched<F> {
@@ -432,6 +548,7 @@ impl<F> PeerWatched<F> {
         Self {
             inner,
             watch: PeerWatch::new(),
+            reg: WakerReg::default(),
         }
     }
 }
@@ -444,13 +561,49 @@ impl<F: std::future::Future> std::future::Future for PeerWatched<F> {
     ) -> std::task::Poll<Self::Output> {
         let this = self.project();
         match this.inner.poll(cx) {
-            std::task::Poll::Ready(v) => std::task::Poll::Ready(v),
+            std::task::Poll::Ready(v) => {
+                this.reg.deregister();
+                std::task::Poll::Ready(v)
+            }
             std::task::Poll::Pending => {
                 this.watch.tick("block_on (e.g. a handle's .block())");
-                cx.waker().wake_by_ref();
+                this.reg.register(cx.waker());
                 std::task::Poll::Pending
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod peer_watch_tests {
+    use super::*;
+
+    #[test]
+    fn waker_reg_reuses_slots() {
+        let w = std::task::Waker::noop();
+        let mut a = WakerReg::default();
+        let mut b = WakerReg::default();
+        a.register(w);
+        a.register(w); // same waker: no second slot
+        b.register(w);
+        let (ia, ib) = (a.slot.unwrap(), b.slot.unwrap());
+        assert_ne!(ia, ib);
+        drop(a);
+        assert!(peer_watched().slots[ia].is_none());
+        let mut c = WakerReg::default();
+        c.register(w);
+        assert!(c.slot.is_some());
+        assert!(peer_watched().slots[ib].is_some());
+        drop(b);
+        drop(c);
+    }
+
+    #[test]
+    fn peer_watch_is_inert_without_a_check() {
+        let mut w = PeerWatch::new();
+        assert!(w.check.is_none());
+        PEER_WATCH_EPOCH.fetch_add(1_000_000, std::sync::atomic::Ordering::Relaxed);
+        w.tick("test"); // no check installed: never runs one
     }
 }
 
