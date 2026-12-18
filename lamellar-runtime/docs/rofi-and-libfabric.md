@@ -46,19 +46,22 @@ cd lamellar-runtime          # all cargo commands below run here
 cargo build --profile release-dev --features enable-rofi-c,enable-libfabric --example hello_world_am
 ```
 
-This builds the bundled libfabric 2.7.0, the ROFI C library, and the example with both backends. Binaries land in
+This builds the bundled libfabric 2.8.0, the ROFI C library, and the example with both backends. Binaries land in
 `target/release-dev/examples/`. The first build also compiles PMIx and PRRTE (for the `prterun` launcher) and takes a
 few minutes.
 
 **A plain build of the checkout uses the branch's own ROFI and libfabric bindings.** The `[patch.crates-io]` section
 at the bottom of `lamellar-runtime/Cargo.toml` points `rofisys` (the crate that builds ROFI) at
-`communication_frameworks/rofi-sys` and `lamellar-libfabric-sys` at `communication_frameworks/libfabric-sys`. These
-carry ROFI fixes and a link fix that are not on crates.io yet. To check:
+`communication_frameworks/rofi-sys`, `lamellar-libfabric-sys` at `communication_frameworks/libfabric-sys`,
+`lamellar-libfabric-src` (the bundled libfabric 2.8.0) at `communication_frameworks/libfabric-src` and `lamellar-libfabric`
+at `communication_frameworks/libfabric`. These carry ROFI fixes, a link fix and the libfabric 2.8.0 update, which are not
+on crates.io yet. To check:
 
 ```bash
 cargo tree --features enable-rofi-c,enable-libfabric -i rofisys | head -1
 cargo tree --features enable-rofi-c,enable-libfabric -i lamellar-libfabric-sys | head -1
-# both lines end in a path inside your checkout, e.g. (.../communication_frameworks/rofi-sys)
+cargo tree --features enable-rofi-c,enable-libfabric -i lamellar-libfabric-src | head -1
+# each line ends in a path inside your checkout, e.g. (.../communication_frameworks/rofi-sys)
 ```
 
 A version with no path means the crates.io copy is in use (for `rofisys` 0.5.2, the ROFI of lamellar 0.9.1 without the
@@ -79,7 +82,7 @@ Each switches `rofi_c` on by itself, and they combine freely (for example `rofi-
 
 ### Bundled (default)
 
-The bundled libfabric 2.7.0 is compiled and linked statically; `rofi_c` uses the same one. Its `configure` compiles
+The bundled libfabric 2.8.0 is compiled and linked statically; `rofi_c` uses the same one. Its `configure` compiles
 every provider it finds on the build host (on an InfiniBand host: verbs, rxm, tcp, shm, ..., but not `cxi` unless the
 Slingshot development files are installed).
 
@@ -90,7 +93,7 @@ linked shared; `OFI_LINK=static` or `OFI_LINK=shared` forces one. A shared libfa
 run time on every node. A shared link names no rdma-core or helper libraries: `libfabric.so` records its own
 dependencies. A static link adds `librdmacm`, `libibverbs`, `libatomic`, `libnuma` and `libuuid`.
 
-The bindings are tested with libfabric 1.22 and 2.3 to 2.7.
+The bindings are tested with libfabric 1.22 and 2.3 to 2.8.
 
 ### CXI (Slingshot)
 
@@ -144,13 +147,20 @@ lamellar = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardeni
 [patch.crates-io]
 rofisys = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
 lamellar-libfabric-sys = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
+lamellar-libfabric-src = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
+lamellar-libfabric = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
 ```
 
 The same holds when `lamellar` is a path into a checkout (`lamellar = { path = "/path/to/lamellar/lamellar-runtime", ... }`):
 add the patches, either the `git` lines above or path lines such as
-`rofisys = { path = "/path/to/lamellar/communication_frameworks/rofi-sys" }` and
-`lamellar-libfabric-sys = { path = "/path/to/lamellar/communication_frameworks/libfabric-sys" }`.
-Check with `cargo tree -i rofisys` and `cargo tree -i lamellar-libfabric-sys` in your application.
+`rofisys = { path = "/path/to/lamellar/communication_frameworks/rofi-sys" }`,
+`lamellar-libfabric-sys = { path = "/path/to/lamellar/communication_frameworks/libfabric-sys" }`,
+`lamellar-libfabric-src = { path = "/path/to/lamellar/communication_frameworks/libfabric-src" }` and
+`lamellar-libfabric = { path = "/path/to/lamellar/communication_frameworks/libfabric" }`.
+Check with `cargo tree -i rofisys`, `cargo tree -i lamellar-libfabric-sys` and `cargo tree -i lamellar-libfabric-src` in
+your application. Without the `lamellar-libfabric-src` line the build uses the crates.io copy, which bundles libfabric
+2.7.0; without the `lamellar-libfabric` line, `lamellar-libfabric` 0.1.2 from crates.io does not compile against the
+2.8.0 headers.
 
 ## Launching
 
@@ -268,7 +278,7 @@ hardware; until it is, use `rofi_c` built with `rofi-cxi` on Slingshot.
 
 | Question | Command |
 |---|---|
-| Which ROFI and libfabric bindings were built | `cargo tree -i rofisys`, `cargo tree -i lamellar-libfabric-sys` (a checkout path means the branch's copy) |
+| Which ROFI and libfabric bindings were built | `cargo tree -i rofisys`, `cargo tree -i lamellar-libfabric-sys`, `cargo tree -i lamellar-libfabric-src` (a checkout path means the branch's copy) |
 | Which shared libraries a binary loads | `ldd <binary> \| grep -E 'fabric\|rofi\|pmix'` (no `libfabric.so` line: libfabric is linked statically) |
 | Which providers the linked libfabric registers | `FI_LOG_LEVEL=info <launch command> 2>&1 \| grep 'registering provider' \| sort -u` |
 | Which providers an installed libfabric has | `fi_info --version; fi_info -p cxi` (or `-p verbs`) |

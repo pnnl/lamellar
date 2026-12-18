@@ -105,6 +105,10 @@ backends. The provider is picked in this order:
    when it was built with the CXI provider), otherwise `verbs`. If that libfabric also has verbs, **cxi is still the
    default**; the build prints a notice saying so. To get verbs instead, build with `ROFI_OFI_PROVIDER=verbs`.
 
+The bundled libfabric (2.8.0) builds the `cxi` provider only when the libcxi development headers are present on the
+build machine, which is rare off Slingshot systems, so a bundled build normally has verbs but no cxi. On a Slingshot
+system use the system libfabric through `OFI_DIR`, as in the examples below.
+
 ```bash
 # Slingshot system, libfabric in /usr (auto-detected as cxi):
 OFI_DIR=/usr cargo build --features rofi-pmix
@@ -252,7 +256,7 @@ claimed minimum versions for a system installation.
 
 | Component | Version / range |
 | --- | --- |
-| libfabric | Bundled 2.8.0 with local RxM collective-completion and MR-cache free-list safety fixes (see below); no system minimum enforced. |
+| libfabric | Bundled 2.8.0 with the local RxM collective-completion fix (see below); no system minimum enforced. |
 | UCX | Bundled 1.20.0; no system minimum enforced. |
 | UCC | Bundled 1.8.0; no system minimum enforced. |
 | ROFI | Bundled from upstream commit `d112544`; no system minimum enforced. |
@@ -268,9 +272,9 @@ against a concurrent `free()` that trims the heap (the allocator's lock is held
 while the intercepted `madvise`/`brk` waits on `mm_lock`), hanging RMA/memory
 registration under multithreaded load. The bundled 2.8.0 contains upstream commit
 `d27cfffdced9` ("util: Drop mm lock before memory operations"), replacing the old
-1.22 backport. Lamellar retains a direct-allocation adjustment so preallocation
-does not pop the tree free list outside `mm_lock` (2.8.0 also serializes that
-free list under its own lock upstream), and retains the separate RxM
+1.22 backport. 2.8.0 also serializes the MR cache's tree free list under its own
+lock (upstream `e7aa7893`), so the direct-allocation adjustment earlier drops
+carried for it is no longer needed. Lamellar retains the separate RxM
 large-collective completion fix. See [vendored libfabric provenance](communication_frameworks/libfabric-src/README.md#release-provenance-and-local-changes).
 A system libfabric supplied via `OFI_DIR` should be 2.6.0 or newer to avoid this hang. With an older system
 libfabric the hang can also be avoided by disabling the MR cache

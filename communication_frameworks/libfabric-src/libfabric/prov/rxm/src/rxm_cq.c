@@ -195,8 +195,11 @@ static void rxm_finish_recv(struct rxm_rx_buf *rx_buf, size_t done_len)
 		goto release;
 	}
 
-	/* Lamellar: collective SAR/rendezvous receives require their callback
-	 * even when the peer did not request an application CQ completion. */
+	/* Lamellar (not upstream; still needed on 2.8.0): collective SAR and
+	 * rendezvous receives require their callback even when the peer did not
+	 * request an application CQ completion. Upstream 2.8.0 routes
+	 * RXM_PEER_XFER_TAG_FLAG completions to the peer callback only on the
+	 * eager path. */
 	if (rx_buf->ep->util_coll_peer_xfer_ops &&
 	    (rx_buf->pkt.hdr.tag & RXM_PEER_XFER_TAG_FLAG)) {
 		struct fi_cq_tagged_entry cqe = {
@@ -276,8 +279,10 @@ void rxm_finish_eager_send(struct rxm_ep *rxm_ep, struct rxm_tx_buf *tx_buf)
 	ofi_ep_peer_tx_cntr_inc(&rxm_ep->util_ep, ofi_op_msg);
 }
 
-/* Lamellar: complete collective sends through the peer callback for all
- * protocols, not only the eager path. Keep them out of application CQ/counters. */
+/* Lamellar (not upstream; still needed on 2.8.0): complete collective sends
+ * through the peer callback for all protocols (eager, SAR and rendezvous), not
+ * only the eager path as upstream 2.8.0 does. Keep them out of application
+ * CQ/counters. */
 static bool rxm_complete_coll_send(struct rxm_ep *rxm_ep, uint64_t tag,
 				   void *app_context)
 {

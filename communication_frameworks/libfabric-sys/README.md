@@ -23,9 +23,10 @@ release (2.x) also changes structures and removes deprecated APIs, so expect the
 
 | libfabric | Status |
 |-----------|--------|
-| 2.7.0 | vendored default; combined-backend static build and two-node verbs/RxM correctness checks passed, including forced SAR/rendezvous thresholds |
+| 2.8.0 | vendored default; combined-backend static build, a 24-hour verbs/RxM soak on 2, 4 and 8 nodes, and forced SAR/rendezvous-threshold and MR-cache churn checks passed |
+| 2.7.0 | previous vendored default; combined-backend static build and two-node verbs/RxM correctness checks passed, including forced SAR/rendezvous thresholds |
 | 1.22.0 | previous vendored default, previously tested with local fixes |
-| 2.3 through 2.7 | header/API compatibility is probed by the build script; not a promise that every provider/runtime path was exercised |
+| 2.3 through 2.8 | header/API compatibility is probed by the build script; not a promise that every provider/runtime path was exercised |
 | other system installs through `OFI_DIR` | outside the build script's tested header range |
 
 The build script reads `FI_MAJOR_VERSION`/`FI_MINOR_VERSION` from the header and prints a `cargo:warning` when the version is outside the range

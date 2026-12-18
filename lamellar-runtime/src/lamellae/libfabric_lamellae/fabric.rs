@@ -4617,7 +4617,7 @@ impl LibfabricAlloc {
         // fi_inject_atomic (below) generates no CQ entry, but the put counter still counts it, so a blocking
         // atomic waits on that counter -- see post_put_inject's doc comment. LF-ATOMOP1: the counter invariant
         // (every op counted in `put_cnt` bumps the write counter exactly once, on success) holds for an injected
-        // atomic on both providers we run: rxm (libfabric 2.7 `rxm_handle_atomic_resp`) bumps the tx counter on the
+        // atomic on both providers we run: rxm (libfabric 2.7 and 2.8 `rxm_handle_atomic_resp`) bumps the tx counter on the
         // target's response for every atomic, injected or not; cxi counts a non-fetch AMO on the write counter
         // (`event_ct_ack`) on its IDC and DMA paths alike. The operand is copied at post (that is FI_INJECT's
         // contract), so `op` may be a stack temporary of the caller.
@@ -4811,7 +4811,7 @@ impl LibfabricAlloc {
     ///
     /// LF-ATOMOP1: no `FI_INJECT` here, unlike the small ticketed puts. The operand need not be copied at post: it
     /// is in the `AtomicOp`'s box, which the future keeps until the ticket is done (see the comment at the top of
-    /// atomic.rs). And `FI_INJECT | FI_COMPLETION` would break the ticket on rxm: libfabric 2.7's
+    /// atomic.rs). And `FI_INJECT | FI_COMPLETION` would break the ticket on rxm: libfabric 2.7's (and 2.8's)
     /// `rxm_handle_atomic_resp` writes no CQ entry for an atomic posted with `FI_INJECT`, even with `FI_COMPLETION`
     /// set (its RMA path does write one), so the ticket would never complete and `block`/`poll`/`Drop` would wait
     /// forever, although the write counter still counts the op. cxi does report it, but copies the operand into an

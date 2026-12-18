@@ -5,7 +5,7 @@ This system crate provides Rust language bindings (via the use of Bindgen) to th
 ## Dependencies
 
 **rofi-sys** builds the ROFI C library it bundles (in `rofi/`), against the libfabric that `lamellar-libfabric-sys`
-provides: the bundled libfabric 2.7.0, or the install that `OFI_DIR` points to. It needs a C compiler, `make` and
+provides: the bundled libfabric 2.8.0, or the install that `OFI_DIR` points to. It needs a C compiler, `make` and
 clang/libclang (for `bindgen`); no autotools, since `rofi/configure` is pre-generated. Neither `OFI_DIR` nor `ROFI_DIR`
 is required: set `ROFI_DIR` only to use a ROFI you built yourself (see "Choosing which ROFI is used" below). A guide to
 installing and using ROFI with Lamellar is in
