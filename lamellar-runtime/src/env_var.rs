@@ -8,10 +8,10 @@
 //!         - `shmem-dist-emu` -- single node, multi process; the command-queue active message path of the network backends, for emulating a distributed run on one node. Always compiled in, never the default
 //!         - `libfabric` -- only available with the `enable-libfabric` feature; default if active, checked first
 //!         - `rofi_c`  -- only available with the `enable-rofi-c` feature; default if active and `enable-libfabric` is not
-//!         - `libfabric-basic` -- **deprecated since 0.9.2, removed in 0.10** (slower than `libfabric`; use `libfabric` instead, it prints a one-time warning); only available with the `enable-libfabric-basic` feature; default if active and neither `enable-libfabric` nor `enable-rofi-c` are
-//!         - `libfabric-safe-basic` -- **deprecated since 0.9.2, removed in 0.10** (slower than `libfabric`; use `libfabric` instead, it prints a one-time warning); only available with the `enable-libfabric-safe-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic` are
-//!         - `ucx` -- only available with the `enable-ucx` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic` are
-//!         - `ucx-basic` -- only available with the `enable-ucx-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-libfabric-basic`, `enable-libfabric-safe-basic`, `enable-ucx` are
+//!         - `ucx` -- only available with the `enable-ucx` feature; default if active and neither `enable-libfabric` nor `enable-rofi-c` are
+//!         - `ucx-basic` -- only available with the `enable-ucx-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-ucx` are
+//!         - `libfabric-basic` -- **deprecated since 0.9.2, removed in 0.10** (slower than `libfabric`; use `libfabric` instead, it prints a one-time warning); only available with the `enable-libfabric-basic` feature; default only if no other network backend (`libfabric`, `rofi_c`, `ucx`, `ucx-basic`) is compiled in
+//!         - `libfabric-safe-basic` -- **deprecated since 0.9.2, removed in 0.10** (slower than `libfabric`; use `libfabric` instead, it prints a one-time warning); only available with the `enable-libfabric-safe-basic` feature; default only if no other network backend (`libfabric`, `rofi_c`, `ucx`, `ucx-basic`, `libfabric-basic`) is compiled in
 //! - `LAMELLAR_EXECUTOR` - the executor used during execution. Note that if a executor is explicitly set in the world builder, this variable is ignored.
 //!     - possible values
 //!         - `lamellar` -- default, work stealing backend
@@ -177,23 +177,29 @@ fn default_ucx_shard_mode() -> String {
     "bulk".to_owned()
 }
 
+/// The order in which the default backend is picked when several are compiled in and `LAMELLAR_BACKEND` is unset.
+/// The deprecated `libfabric-basic` and `libfabric-safe-basic` come last, so they are the default only in a build that
+/// has no other network backend.
+const DEFAULT_BACKEND_ORDER: [&str; 6] = [
+    "libfabric",
+    "rofi_c",
+    "ucx",
+    "ucx-basic",
+    "libfabric-basic",
+    "libfabric-safe-basic",
+];
+
+/// The first of [`DEFAULT_BACKEND_ORDER`] in `compiled` (the names from [`available_backends`]), else `local`.
+fn select_default_backend(compiled: &[&str]) -> &'static str {
+    DEFAULT_BACKEND_ORDER
+        .iter()
+        .copied()
+        .find(|b| compiled.contains(b))
+        .unwrap_or("local")
+}
+
 fn default_backend() -> String {
-    // Several backends can be compiled in at once; this is the order in which the default is picked.
-    if cfg!(feature = "enable-libfabric") {
-        "libfabric".to_owned()
-    } else if cfg!(feature = "enable-rofi-c") {
-        "rofi_c".to_owned()
-    } else if cfg!(feature = "enable-libfabric-basic") {
-        "libfabric-basic".to_owned()
-    } else if cfg!(feature = "enable-libfabric-safe-basic") {
-        "libfabric-safe-basic".to_owned()
-    } else if cfg!(feature = "enable-ucx") {
-        "ucx".to_owned()
-    } else if cfg!(feature = "enable-ucx-basic") {
-        "ucx-basic".to_owned()
-    } else {
-        "local".to_owned()
-    }
+    select_default_backend(&available_backends()).to_owned()
 }
 
 /// The lamellae backend that will be used if `LAMELLAR_BACKEND` is unset, based on which
@@ -552,10 +558,9 @@ pub struct Config {
     #[serde(deserialize_with = "deserialize_bool_or_int_to_bool", default)]
     pub panic_abort: Option<bool>,
 
-    /// The lamellae backend to use
-    /// rofi -- multi pe distributed execution, default if rofi feature is turned on
-    /// local -- single pe execution, default if rofi feature is turned off
-    /// shmem -- multi pe single node execution
+    /// The lamellae backend to use (`LAMELLAR_BACKEND`; the values are listed at the top of this module).
+    /// Unset: the first compiled-in network backend in the order libfabric, rofi_c, ucx, ucx-basic, then the deprecated
+    /// libfabric-basic and libfabric-safe-basic; `local` when no network backend is compiled in.
     #[serde(default = "default_backend")]
     pub backend: String, //rofi,shmem,local
 
@@ -655,7 +660,56 @@ pub fn config() -> &'static Config {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_collective_wait, parse_flag, parse_size};
+    use super::{
+        available_backends, default_backend, parse_collective_wait, parse_flag, parse_size,
+        select_default_backend,
+    };
+
+    #[test]
+    fn default_backend_puts_deprecated_last() {
+        let pick = |compiled: &[&str]| select_default_backend(compiled);
+        // always compiled in, never the default
+        assert_eq!(pick(&["shmem", "shmem-dist-emu", "local"]), "local");
+        assert_eq!(pick(&[]), "local");
+        // the non-deprecated order: libfabric, rofi_c, ucx, ucx-basic
+        let all = [
+            "rofi_c",
+            "libfabric-basic",
+            "libfabric",
+            "libfabric-safe-basic",
+            "ucx-basic",
+            "ucx",
+            "shmem",
+            "local",
+        ];
+        assert_eq!(pick(&all), "libfabric");
+        assert_eq!(pick(&["rofi_c", "ucx", "ucx-basic"]), "rofi_c");
+        assert_eq!(pick(&["ucx-basic", "ucx"]), "ucx");
+        assert_eq!(pick(&["ucx-basic"]), "ucx-basic");
+        // a deprecated backend is never picked over a non-deprecated one
+        for other in ["libfabric", "rofi_c", "ucx", "ucx-basic"] {
+            for dep in [
+                &["libfabric-basic"][..],
+                &["libfabric-safe-basic"],
+                &["libfabric-basic", "libfabric-safe-basic"],
+            ] {
+                let mut c = dep.to_vec();
+                c.push(other);
+                assert_eq!(pick(&c), other, "{c:?}");
+            }
+        }
+        // and only when nothing else is compiled in
+        assert_eq!(
+            pick(&["libfabric-basic", "libfabric-safe-basic", "local"]),
+            "libfabric-basic"
+        );
+        assert_eq!(
+            pick(&["libfabric-safe-basic", "local"]),
+            "libfabric-safe-basic"
+        );
+        // this build
+        assert_eq!(default_backend(), pick(&available_backends()));
+    }
 
     #[test]
     fn collective_wait_defaults_to_the_fence() {

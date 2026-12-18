@@ -15,7 +15,8 @@ single-node backends see the [main README](../README.md).
 `libfabric-basic` and `libfabric-safe-basic` are deprecated (removed in 0.10); use `enable-libfabric` instead.
 
 You can compile in several backends (`--features enable-rofi-c,enable-libfabric`) and pick one at run time with
-`LAMELLAR_BACKEND=<name>`. Without it, the first compiled-in one of `libfabric`, `rofi_c`, ... is used.
+`LAMELLAR_BACKEND=<name>`. Without it, the first compiled-in one of `libfabric`, `rofi_c`, `ucx`, `ucx-basic` is used (the deprecated
+`libfabric-basic` and `libfabric-safe-basic` only when no other network backend is compiled in).
 
 Providers: both backends support `verbs` and `cxi`. Other libfabric providers (`tcp`, `shm`, ...) are not supported or
 tested as the network provider.
