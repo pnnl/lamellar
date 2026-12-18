@@ -135,7 +135,7 @@ impl TeamAmBatcherInner {
         let team_batch = batch
             .entry(req_data.team.wire_key())
             // .entry(req_data.team.clone())
-            .or_insert_with(|| HashMap::new());
+            .or_default();
         if team_batch.is_empty() {
             temp_size += TEAM_HEADER_LEN;
             // println!(
@@ -146,7 +146,7 @@ impl TeamAmBatcherInner {
             //     self.size.load(Ordering::SeqCst)
             // );
         }
-        let am_batch = team_batch.entry(id).or_insert_with(|| Vec::new());
+        let am_batch = team_batch.entry(id).or_default();
         if am_batch.is_empty() {
             temp_size += BATCHED_AM_HEADER_LEN;
             // println!(

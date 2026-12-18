@@ -1863,7 +1863,7 @@ impl Ofi {
             self.alloc_manager.clone(),
             Some(mcast_group),
         )
-        .map_err(|e| AllocError::FabricAllocationError(e))?;
+        .map_err(AllocError::FabricAllocationError)?;
         self.alloc_manager.insert(alloc.clone());
         Ok(alloc)
     }
@@ -2041,7 +2041,7 @@ impl Ofi {
             self.alloc_manager.clone(),
             Some(mcast_group),
         )
-        .map_err(|e| AllocError::FabricAllocationError(e))?;
+        .map_err(AllocError::FabricAllocationError)?;
         self.alloc_manager.insert(alloc.clone());
         Ok(alloc)
     }
@@ -2140,7 +2140,7 @@ impl Ofi {
             self.alloc_manager.clone(),
             Some(mcast_group),
         )
-        .map_err(|e| AllocError::FabricAllocationError(e))?;
+        .map_err(AllocError::FabricAllocationError)?;
         self.alloc_manager.insert(alloc.clone());
         Ok(alloc)
     }

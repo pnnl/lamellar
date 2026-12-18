@@ -2626,7 +2626,7 @@ impl OptOfi {
             self.alloc_manager.clone(),
             mcast_group,
         )
-        .map_err(|e| AllocError::FabricAllocationError(e))?;
+        .map_err(AllocError::FabricAllocationError)?;
         self.alloc_manager.insert(alloc.clone());
         Ok(alloc)
     }
@@ -2804,7 +2804,7 @@ impl OptOfi {
             self.alloc_manager.clone(),
             mcast_group,
         )
-        .map_err(|e| AllocError::FabricAllocationError(e))?;
+        .map_err(AllocError::FabricAllocationError)?;
         self.alloc_manager.insert(alloc.clone());
         Ok(alloc)
     }
@@ -2903,7 +2903,7 @@ impl OptOfi {
             self.alloc_manager.clone(),
             mcast_group,
         )
-        .map_err(|e| AllocError::FabricAllocationError(e))?;
+        .map_err(AllocError::FabricAllocationError)?;
         self.alloc_manager.insert(alloc.clone());
         Ok(alloc)
     }

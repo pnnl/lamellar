@@ -1318,7 +1318,7 @@ impl CQBatched {
         trace!(target: "drop",
             "CQBatched Arc counts: cq: {:?}  cmd_buffers: {:?} comm: {:?}",
             Arc::strong_count(&self.cq),
-            self._cmd_buffers.iter().map(|cb| Arc::strong_count(cb)).collect::<Vec<_>>(),
+            self._cmd_buffers.iter().map(Arc::strong_count).collect::<Vec<_>>(),
             Arc::strong_count(&self._comm),
         );
     }
