@@ -311,6 +311,149 @@ pub(crate) fn serve_or_yield() {
     }
 }
 
+/// A backend's peer liveness check (ROFI-B2-LAM1), installed by [`install_peer_check`]; see [`PeerWatch`].
+pub(crate) struct PeerCheck {
+    /// How long a wait goes on before it runs `check`, and how often it runs it again while it keeps waiting.
+    interval: std::time::Duration,
+    /// The setting that turned the check on, for the panic message (e.g. `ROFI_WAIT_TIMEOUT_MS=5000`).
+    setting: String,
+    /// This PE (world id), for the panic message.
+    my_pe: usize,
+    /// `Err((pe, detail))` when PE `pe` is not reachable. May block for up to the backend's own deadline.
+    check: Box<dyn Fn() -> Result<(), (usize, String)> + Send + Sync>,
+}
+
+static PEER_CHECK: std::sync::OnceLock<PeerCheck> = std::sync::OnceLock::new();
+
+/// Install the peer liveness check that Lamellar's own waits run (see [`PeerWatch`]). Only a backend with an opt-in
+/// peer-failure deadline installs one (rofi_c, when `ROFI_WAIT_TIMEOUT_MS` is set); with none installed every [`PeerWatch`]
+/// is inert.
+#[cfg_attr(not(feature = "enable-rofi-c"), allow(dead_code))]
+pub(crate) fn install_peer_check(
+    interval: std::time::Duration,
+    setting: String,
+    my_pe: usize,
+    check: Box<dyn Fn() -> Result<(), (usize, String)> + Send + Sync>,
+) {
+    let _ = PEER_CHECK.set(PeerCheck {
+        interval,
+        setting,
+        my_pe,
+        check,
+    });
+}
+
+/// ROFI-B2-LAM1: lets a Lamellar wait for other PEs (barrier rounds, `wait_all`, a blocking wait for an active message's
+/// reply) end with a clear error when a peer has died, instead of spinning for good.
+///
+/// Such a wait reads local memory that a peer writes over the network (a barrier flag, a reply). It posts no fabric operation
+/// to the dead peer, so the backend's own wait deadline (ROFI's `ROFI_WAIT_TIMEOUT_MS`), which bounds only the fabric's waits,
+/// never fires for it; under a launcher that keeps the survivors running, they hang. A `PeerWatch` closes that gap: once its
+/// wait has lasted the backend's interval, it runs the backend's liveness check (rofi_c: a small blocking get from every
+/// other PE, itself bounded by the ROFI deadline), and again after each further interval. A peer that fails the check ends
+/// the wait with a panic that names the wait, this PE, the peer and the setting. A live peer answers however late it is to
+/// the wait itself, so load imbalance or skew is never taken for a failure; the cost is one round of small gets per interval,
+/// and only while a wait lasts that long.
+///
+/// With no check installed (every backend but rofi_c, and rofi_c without the deadline) [`PeerWatch::new`] stores `None` and
+/// [`PeerWatch::tick`] is a branch on it: no clock read, no fabric call, so the default behaviour and cost are unchanged.
+pub(crate) struct PeerWatch {
+    check: Option<&'static PeerCheck>,
+    calls: u32,
+    since: Option<std::time::Instant>,
+}
+
+impl PeerWatch {
+    /// One per wait (or per barrier): the interval counts from the first [`tick`](Self::tick).
+    #[inline]
+    pub(crate) fn new() -> Self {
+        Self {
+            check: PEER_CHECK.get(),
+            calls: 0,
+            since: None,
+        }
+    }
+
+    /// Call once per pass of the wait loop. `what` names the wait in the panic message.
+    #[inline(always)]
+    pub(crate) fn tick(&mut self, what: &str) {
+        if let Some(check) = self.check {
+            self.tick_enabled(check, what);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn tick_enabled(&mut self, check: &PeerCheck, what: &str) {
+        // The clock is read on the first pass and then every 256th, as in CoarseTimer: these loops pass every few
+        // microseconds, and the interval is seconds.
+        self.calls = self.calls.wrapping_add(1);
+        if self.calls & 0xff != 1 {
+            return;
+        }
+        let now = std::time::Instant::now();
+        let since = *self.since.get_or_insert(now);
+        if now.duration_since(since) < check.interval {
+            return;
+        }
+        if let Err((pe, detail)) = (check.check)() {
+            panic!(
+                "[LAMELLAR ERROR] {what} on PE {}: PE {pe} did not answer a liveness check ({detail}) after this PE \
+                 had waited {:.1} s; {} is set, so the wait gives up (a peer has probably failed). Treat the job as failed.",
+                check.my_pe,
+                since.elapsed().as_secs_f64(),
+                check.setting
+            );
+        }
+        self.since = Some(std::time::Instant::now());
+    }
+}
+
+/// Whether a peer liveness check is installed (see [`PeerWatch`]); read once per `Scheduler::block_on` to pick its path.
+#[inline]
+pub(crate) fn peer_check_installed() -> bool {
+    PEER_CHECK.get().is_some()
+}
+
+/// ROFI-B2-LAM1: the future that `Scheduler::block_on` waits on when a peer liveness check is installed (and only then). A
+/// handle's `.block()` waits there for an active message's reply, and the executors poll a future only when it is woken, so a
+/// reply that never comes would never let a [`PeerWatch`] run. This wrapper ticks one on every `Pending` and wakes itself, so
+/// the blocked-on future is polled again on the next executor pass (as `BarrierHandle` always does). Without a check installed
+/// `block_on` does not use it, so its behaviour and cost are unchanged.
+#[pin_project::pin_project]
+pub(crate) struct PeerWatched<F> {
+    #[pin]
+    inner: F,
+    watch: PeerWatch,
+}
+
+impl<F> PeerWatched<F> {
+    pub(crate) fn new(inner: F) -> Self {
+        Self {
+            inner,
+            watch: PeerWatch::new(),
+        }
+    }
+}
+
+impl<F: std::future::Future> std::future::Future for PeerWatched<F> {
+    type Output = F::Output;
+    fn poll(
+        self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Self::Output> {
+        let this = self.project();
+        match this.inner.poll(cx) {
+            std::task::Poll::Ready(v) => std::task::Poll::Ready(v),
+            std::task::Poll::Pending => {
+                this.watch.tick("block_on (e.g. a handle's .block())");
+                cx.waker().wake_by_ref();
+                std::task::Poll::Pending
+            }
+        }
+    }
+}
+
 #[enum_dispatch]
 pub(crate) trait CommProgress {
     fn flush_all(&self);

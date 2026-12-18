@@ -771,7 +771,13 @@ impl Scheduler {
         trace!(target: "tasks", "[TASK_ID {task_id}] execing block_on");
         let res = {
             let _running = crate::warnings::RunningTasks::enter();
-            self.executor.block_on(task)
+            // ROFI-B2-LAM1: only with a peer liveness check installed (rofi_c with ROFI_WAIT_TIMEOUT_MS), see PeerWatched
+            if crate::lamellae::peer_check_installed() {
+                self.executor
+                    .block_on(crate::lamellae::PeerWatched::new(task))
+            } else {
+                self.executor.block_on(task)
+            }
         };
         trace!(target: "tasks", "[TASK_ID {task_id}] finished block_on");
         stats!(

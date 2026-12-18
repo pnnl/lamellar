@@ -1676,6 +1676,8 @@ impl LamellarTeamRT {
         let mut orig_launched = self.team_counters.launched_req_cnt.load(Ordering::SeqCst);
         let mut world_orig_reqs = self.world_counters.send_req_cnt.load(Ordering::SeqCst);
         let mut world_orig_launched = self.world_counters.launched_req_cnt.load(Ordering::SeqCst);
+        // ROFI-B2-LAM1: the requests may be waiting for replies from a PE that has died (see PeerWatch)
+        let mut watch = crate::lamellae::PeerWatch::new();
 
         debug!(
             target: "barrier",
@@ -1712,6 +1714,7 @@ impl LamellarTeamRT {
                     world_orig_reqs = self.world_counters.send_req_cnt.load(Ordering::SeqCst);
                     world_orig_launched =
                         self.world_counters.launched_req_cnt.load(Ordering::SeqCst);
+                    watch.tick("wait_all");
                     // std::thread::yield_now();
                     // self.flush();
                     if self.scheduler.runs_tasks_while_waiting() {
@@ -1790,6 +1793,8 @@ impl LamellarTeamRT {
         let mut orig_launched = self.team_counters.launched_req_cnt.load(Ordering::SeqCst);
         let mut world_orig_reqs = self.world_counters.send_req_cnt.load(Ordering::SeqCst);
         let mut world_orig_launched = self.world_counters.launched_req_cnt.load(Ordering::SeqCst);
+        // ROFI-B2-LAM1: the requests may be waiting for replies from a PE that has died (see PeerWatch)
+        let mut watch = crate::lamellae::PeerWatch::new();
 
         // println!(
         //     "in team await_all mype: {:?} cnt: {:?} {:?}",
@@ -1814,6 +1819,7 @@ impl LamellarTeamRT {
                 orig_launched = self.team_counters.launched_req_cnt.load(Ordering::SeqCst);
                 world_orig_reqs = self.world_counters.send_req_cnt.load(Ordering::SeqCst);
                 world_orig_launched = self.world_counters.launched_req_cnt.load(Ordering::SeqCst);
+                watch.tick("await_all");
                 crate::utils::yield_now().await;
                 if temp_now.exceeded(config().deadlock_warning_timeout) {
                     println!(

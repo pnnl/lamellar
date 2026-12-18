@@ -1100,6 +1100,8 @@ impl LamellarTaskGroup {
         let mut temp_now = Instant::now();
         let mut orig_reqs = self.counters.send_req_cnt.load(Ordering::SeqCst);
         let mut orig_launched = self.counters.launched_req_cnt.load(Ordering::SeqCst);
+        // ROFI-B2-LAM1: the requests may be waiting for replies from a PE that has died (see PeerWatch)
+        let mut watch = crate::lamellae::PeerWatch::new();
         // Wrapped in block_in_place so that on the tokio executor, a worker thread
         // blocking here doesn't exhaust the whole worker pool - tokio spins up/reuses
         // a replacement worker so other tasks keep making progress while this thread spins.
@@ -1113,6 +1115,7 @@ impl LamellarTaskGroup {
                 {
                     orig_reqs = self.counters.send_req_cnt.load(Ordering::SeqCst);
                     orig_launched = self.counters.launched_req_cnt.load(Ordering::SeqCst);
+                    watch.tick("task group wait_all");
                     // self.team.flush();
                     if self.team.scheduler.runs_tasks_while_waiting() {
                         self.team.scheduler.exec_task();
@@ -1165,6 +1168,8 @@ impl LamellarTaskGroup {
         let mut temp_now = Instant::now();
         let mut orig_reqs = self.counters.send_req_cnt.load(Ordering::SeqCst);
         let mut orig_launched = self.counters.launched_req_cnt.load(Ordering::SeqCst);
+        // ROFI-B2-LAM1: the requests may be waiting for replies from a PE that has died (see PeerWatch)
+        let mut watch = crate::lamellae::PeerWatch::new();
         let mut done = false;
         while !done {
             while self.team.panic.load(Ordering::SeqCst) == 0
@@ -1174,6 +1179,7 @@ impl LamellarTaskGroup {
             {
                 orig_reqs = self.counters.send_req_cnt.load(Ordering::SeqCst);
                 orig_launched = self.counters.launched_req_cnt.load(Ordering::SeqCst);
+                watch.tick("task group await_all");
                 // self.team.flush();
                 crate::utils::yield_now().await;
                 if temp_now.elapsed().as_secs_f64() > config().deadlock_warning_timeout {

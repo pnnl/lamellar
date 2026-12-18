@@ -561,7 +561,6 @@ pub(crate) unsafe fn rofi_c_get<T>(src: usize, dst: &mut [T], pe: usize) -> Rdma
     }
 }
 
-#[expect(dead_code)]
 pub(crate) fn rofi_c_blocking_get<T>(src: usize, dst: &mut [T], pe: usize) -> RdmaResult {
     let src_addr = src as *mut std::ffi::c_void;
     let dst_addr = dst.as_ptr().cast::<std::ffi::c_void>().cast_mut();

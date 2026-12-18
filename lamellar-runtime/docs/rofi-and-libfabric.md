@@ -237,15 +237,21 @@ transfer or barrier wait (for example `30000` to `60000`). Unset, empty or `0` m
 `ROFI_WAIT_TIMEOUT_MS="abc" is not a number of milliseconds; ignored`; that warning also shows the branch's ROFI is
 linked. Only `rofi_c` reads it.
 
-> **What the deadline covers in a Lamellar program** (measured on InfiniBand, 2 to 4 nodes,
-> `ROFI_WAIT_TIMEOUT_MS=5000`, one PE killed):
-> - **Covered:** a PE with ROFI operations in flight to the dead PE (a get, a put it waits for, an atomic). It panics
->   about 5 s after the kill with `rofi_c: ROFI failed on this PE (wait deadline ROFI_WAIT_TIMEOUT_MS ran out; a peer has
->   probably failed)`.
-> - **Not covered:** a PE waiting only in `world.barrier()` or for an active-message reply. Those waits never call a
->   ROFI wait, so it keeps waiting.
+> **What the deadline covers in a Lamellar program** (measured on InfiniBand, 3 and 4 PEs on 4 nodes,
+> `ROFI_WAIT_TIMEOUT_MS=5000`, one PE killed, launcher keeping the other PEs running):
+> - **A PE with ROFI operations in flight to the dead PE** (a get, a put it waits for, an atomic) panics about 5 s after
+>   the kill with `rofi_c: ROFI failed on this PE (wait deadline ROFI_WAIT_TIMEOUT_MS ran out; a peer has probably
+>   failed)`.
+> - **A PE waiting in Lamellar's own waits** (`world.barrier()`, `wait_all`, a handle's `.block()` waiting for an
+>   active-message reply) reads memory that its peers write and posts nothing to the dead PE, so no ROFI wait is
+>   involved. Once such a wait has lasted the deadline, the PE checks that every other PE still answers (one small get
+>   each, itself bounded by the deadline) and repeats the check every deadline while it waits. A dead PE fails the
+>   check, so these PEs panic within about twice the deadline of starting to wait (measured: 9.2 to 10.0 s after the
+>   kill), with `[LAMELLAR ERROR] barrier on PE 1: PE 3 did not answer a liveness check (...)`. A PE that is only late
+>   (load imbalance, skew) answers the check, so a long wait alone is not taken for a failure.
 > - **The launcher usually ends the job first.** `prterun` ends the job 2 to 3 s after a PE dies. The deadline matters
 >   mostly under launchers that keep the other PEs running (`srun` without `--kill-on-bad-exit`).
+> - Unset, none of this runs: Lamellar's waits behave and cost exactly as before.
 
 Full description: `communication_frameworks/rofi/README.md`, "Peer failure and the wait deadline".
 
@@ -305,8 +311,8 @@ For more detail, add `FI_LOG_LEVEL=warn` to the run.
 
 - **ROFI's lock is held across waits.** Other threads' ROFI calls on a PE wait behind a thread that waits, so `rofi_c`
   scales worse with threads per PE than `libfabric` on fine-grained traffic. Unchanged in 0.9.x.
-- **The wait deadline is off by default** and covers only PEs with ROFI operations in flight to the dead peer. After a
-  timeout `rofi_barrier` can only abort. The other backends have no deadline yet.
+- **The wait deadline is off by default.** With it set, a PE whose peer died ends within about twice the deadline (see
+  the box above). After a timeout `rofi_barrier` can only abort. The other backends have no deadline yet.
 - **CXI is not yet tested on hardware** on either backend. On CXI, ROFI keeps its bounded sleeping wait (the polling
   wait is verbs only).
 - **A failed ROFI barrier is only printed**: the PE still leaves the barrier; returning the error needs a `rofi.h`

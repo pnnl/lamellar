@@ -3,7 +3,7 @@ use crate::{
         BATCHER_AM_PE_RECV_CNTS, BATCHER_AM_PE_SEND_CNTS, simple_batcher::io_task_stats,
     },
     env_var::config,
-    lamellae::{AllocationType, CommAllocRdma, CommProgress, CommSlice, Lamellae},
+    lamellae::{AllocationType, CommAllocRdma, CommProgress, CommSlice, Lamellae, PeerWatch},
     lamellar_arch::LamellarArchRT,
     lamellar_request::LamellarRequest,
     memregion::MemoryRegion,
@@ -254,6 +254,9 @@ impl Barrier {
             && let Ok(my_index) = self.arch.team_pe(self.my_pe)
         {
             let barrier_id = self.barrier_cnt.fetch_add(1, Ordering::SeqCst);
+            // ROFI-B2-LAM1: inert unless the backend has an opt-in peer-failure deadline (see PeerWatch). The spins
+            // below read flags that partners write; if a partner has died they would spin for good.
+            let mut watch = PeerWatch::new();
 
             trace!(
                 "[{:?}] barrier_id = {:?}",
@@ -271,6 +274,7 @@ impl Barrier {
                     RuntimeWarning::BarrierTimeout(s.elapsed().as_secs_f64()).print();
                     s = Instant::now();
                 }
+                watch.tick("barrier (waiting for this PE's previous barrier)");
                 self.lamellae.comm().flush_all();
             }
             // It is now this barrier's turn: the previous one on this PE has completed and advanced the counter
@@ -309,6 +313,7 @@ impl Barrier {
                                     recv_pe,
                                     barrier_id,
                                 );
+                                watch.tick("barrier");
                                 self.lamellae.comm().flush_all();
                                 wait_func();
                             } else {
@@ -403,6 +408,7 @@ impl Barrier {
                                 recv_pe,
                                 barrier_id,
                             );
+                            watch.tick("barrier");
                             self.lamellae.comm().flush_all();
                             wait_func();
                         }
@@ -461,6 +467,7 @@ impl Barrier {
             n: self.n,
             state: State::RoundInit(self.num_rounds),
             launched: false,
+            watch: PeerWatch::new(),
         };
         trace!("in barrier handle");
         // self.print_bar();
@@ -531,6 +538,8 @@ pub struct BarrierHandle {
     n: usize,
     state: State,
     launched: bool,
+    // ROFI-B2-LAM1: inert unless the backend has an opt-in peer-failure deadline (see PeerWatch)
+    watch: PeerWatch,
 }
 
 #[pinned_drop]
@@ -621,6 +630,7 @@ impl Future for BarrierHandle {
                 let cur = self.cur_barrier_id.load(Ordering::SeqCst);
                 if self.barrier_id > cur {
                     debug!(target: "barrier", thread = ?std::thread::current().id(), barrier_id = self.barrier_id, cur_barrier_id = cur, "poll: still Waiting, barrier_id ahead");
+                    self.watch.tick("barrier");
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
                 }
@@ -628,6 +638,7 @@ impl Future for BarrierHandle {
                 //     println!("barrier id is less than cur barrier id");
                 // }
                 debug!(target: "barrier", thread = ?std::thread::current().id(), barrier_id = self.barrier_id, cur_barrier_id = cur, "poll: Waiting -> RoundInit(0)");
+                self.watch.tick("barrier");
                 *self.project().state = State::RoundInit(0);
                 cx.waker().wake_by_ref();
                 Poll::Pending
@@ -639,6 +650,7 @@ impl Future for BarrierHandle {
                     if let Some(recv_pe) = self.do_recv_round(round, 1) {
                         // println!("waiting for pe {:?}", recv_pe);
                         debug!(target: "barrier", thread = ?std::thread::current().id(), barrier_id = self.barrier_id, round, recv_pe, "poll: RoundInit -> RoundInProgress, waiting on recv_pe");
+                        self.watch.tick("barrier");
                         *self.project().state = State::RoundInProgress(round, recv_pe);
                         cx.waker().wake_by_ref();
                         return Poll::Pending;
@@ -656,6 +668,7 @@ impl Future for BarrierHandle {
                 let mut round = round;
                 if let Some(recv_pe) = self.do_recv_round(round, recv_pe) {
                     // println!("waiting for pe {:?}", recv_pe);
+                    self.watch.tick("barrier");
                     *self.project().state = State::RoundInProgress(round, recv_pe);
                     cx.waker().wake_by_ref();
                     return Poll::Pending;
@@ -666,6 +679,7 @@ impl Future for BarrierHandle {
                     if let Some(recv_pe) = self.do_recv_round(round, 1) {
                         // println!("waiting for pe {:?}", recv_pe);
                         debug!(target: "barrier", thread = ?std::thread::current().id(), barrier_id = self.barrier_id, round, recv_pe, "poll: RoundInProgress continuing, waiting on next recv_pe");
+                        self.watch.tick("barrier");
                         *self.project().state = State::RoundInProgress(round, recv_pe);
                         cx.waker().wake_by_ref();
                         return Poll::Pending;
@@ -689,9 +703,11 @@ impl LamellarRequest for BarrierHandle {
     }
     fn blocking_wait(mut self) -> Self::Output {
         self.launched = true;
+        let mut watch = PeerWatch::new(); // ROFI-B2-LAM1, see PeerWatch
         match self.state {
             State::Waiting => {
                 while self.barrier_id > self.cur_barrier_id.load(Ordering::SeqCst) {
+                    watch.tick("barrier");
                     std::thread::yield_now();
                 }
                 if self.barrier_id < self.cur_barrier_id.load(Ordering::SeqCst) {
@@ -703,6 +719,7 @@ impl LamellarRequest for BarrierHandle {
                     let mut recv_pe_index = 1;
                     while let Some(recv_pe) = self.do_recv_round(round, recv_pe_index) {
                         recv_pe_index = recv_pe;
+                        watch.tick("barrier");
                         std::thread::yield_now();
                     }
                     round += 1;
@@ -717,6 +734,7 @@ impl LamellarRequest for BarrierHandle {
                     let mut recv_pe_index = 1;
                     while let Some(recv_pe) = self.do_recv_round(round, recv_pe_index) {
                         recv_pe_index = recv_pe;
+                        watch.tick("barrier");
                         std::thread::yield_now();
                     }
                     round += 1;
@@ -729,6 +747,7 @@ impl LamellarRequest for BarrierHandle {
                 let mut recv_pe_index = recv_pe;
                 while let Some(_recv_pe) = self.do_recv_round(round, recv_pe_index) {
                     recv_pe_index = recv_pe;
+                    watch.tick("barrier");
                     std::thread::yield_now();
                 }
                 round += 1;
@@ -736,6 +755,7 @@ impl LamellarRequest for BarrierHandle {
                     recv_pe_index = 1;
                     while let Some(recv_pe) = self.do_recv_round(round, recv_pe_index) {
                         recv_pe_index = recv_pe;
+                        watch.tick("barrier");
                         std::thread::yield_now();
                     }
                     round += 1;
@@ -756,9 +776,11 @@ impl LamellarRequest for BarrierHandle {
     }
 
     fn val(&self) -> Self::Output {
+        let mut watch = PeerWatch::new(); // ROFI-B2-LAM1, see PeerWatch
         match self.state {
             State::Waiting => {
                 while self.barrier_id > self.cur_barrier_id.load(Ordering::SeqCst) {
+                    watch.tick("barrier");
                     std::thread::yield_now();
                 }
                 // if self.barrier_id < self.cur_barrier_id.load(Ordering::SeqCst) {
@@ -770,6 +792,7 @@ impl LamellarRequest for BarrierHandle {
                     let mut recv_pe_index = 1;
                     while let Some(recv_pe) = self.do_recv_round(round, recv_pe_index) {
                         recv_pe_index = recv_pe;
+                        watch.tick("barrier");
                         std::thread::yield_now();
                     }
                     round += 1;
@@ -784,6 +807,7 @@ impl LamellarRequest for BarrierHandle {
                     let mut recv_pe_index = 1;
                     while let Some(recv_pe) = self.do_recv_round(round, recv_pe_index) {
                         recv_pe_index = recv_pe;
+                        watch.tick("barrier");
                         std::thread::yield_now();
                     }
                     round += 1;
@@ -796,6 +820,7 @@ impl LamellarRequest for BarrierHandle {
                 let mut recv_pe_index = recv_pe;
                 while let Some(recv_pe) = self.do_recv_round(round, recv_pe_index) {
                     recv_pe_index = recv_pe;
+                    watch.tick("barrier");
                     std::thread::yield_now();
                 }
                 round += 1;
@@ -803,6 +828,7 @@ impl LamellarRequest for BarrierHandle {
                     recv_pe_index = 1;
                     while let Some(recv_pe) = self.do_recv_round(round, recv_pe_index) {
                         recv_pe_index = recv_pe;
+                        watch.tick("barrier");
                         std::thread::yield_now();
                     }
                     round += 1;

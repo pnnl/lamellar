@@ -253,7 +253,10 @@ impl<T: AmDist> LamellarRequest for AmHandle<T> {
         self.launch_am_if_needed();
         let scheduler = self.inner.scheduler.clone();
         scheduler.block_in_place(|| {
+            // ROFI-B2-LAM1: the reply may never come if its PE has died (see PeerWatch)
+            let mut watch = crate::lamellae::PeerWatch::new();
             while !self.inner.ready.load(Ordering::SeqCst) {
+                watch.tick("wait for an active message's reply");
                 self.inner.scheduler.exec_task();
             }
         });
@@ -446,7 +449,10 @@ impl<T: 'static> LamellarRequest for LocalAmHandle<T> {
         self.launch_am_if_needed();
         let scheduler = self.inner.scheduler.clone();
         scheduler.block_in_place(|| {
+            // ROFI-B2-LAM1: the reply may never come if its PE has died (see PeerWatch)
+            let mut watch = crate::lamellae::PeerWatch::new();
             while !self.inner.ready.load(Ordering::SeqCst) {
+                watch.tick("wait for an active message's reply");
                 self.inner.scheduler.exec_task();
             }
         });
@@ -702,7 +708,10 @@ impl<T: AmDist> LamellarRequest for MultiAmHandle<T> {
         self.launch_am_if_needed();
         let scheduler = self.inner.scheduler.clone();
         scheduler.block_in_place(|| {
+            // ROFI-B2-LAM1: a reply may never come if its PE has died (see PeerWatch)
+            let mut watch = crate::lamellae::PeerWatch::new();
             while self.inner.cnt.load(Ordering::SeqCst) > 0 {
+                watch.tick("wait for an active message's replies");
                 self.inner.scheduler.exec_task();
             }
         });
