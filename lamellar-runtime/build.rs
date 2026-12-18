@@ -128,7 +128,7 @@ fn main() {
         )
         .ok();
         writeln!(file, "# Usage: source lamellar_env.sh").ok();
-        writeln!(file, "").ok();
+        writeln!(file).ok();
 
         if !lib_paths.is_empty() {
             write!(file, "export LD_LIBRARY_PATH=").ok();
