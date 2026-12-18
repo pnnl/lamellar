@@ -250,15 +250,7 @@ impl LamellarWorld {
     where
         L: LamellarArch + std::hash::Hash + 'static,
     {
-        if let Some(team) = LamellarTeam::create_subteam_from_arch(self.team.deref().clone(), arch)
-        {
-            // self.teams
-            //     .write()
-            //     .insert(team.team.team_hash, Arc::downgrade(&team.team));
-            Some(team)
-        } else {
-            None
-        }
+        LamellarTeam::create_subteam_from_arch(self.team.deref().clone(), arch)
     }
 
     #[doc(alias("One-sided", "onesided"))]

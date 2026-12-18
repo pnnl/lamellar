@@ -903,7 +903,7 @@ impl<T: Dist> __NetworkAtomicLocalData<T> {
     /// Like [`at_ref`](Self::at_ref), but returns `None` if `index` is out of bounds. There is no cached CPU fast path:
     /// every operation on the reference goes through the array's atomic-domain dispatch.
     pub fn get_ref(&self, index: usize) -> Option<NetworkAtomicElementRef<'_, T>> {
-        (index < self.array.num_elems_local()).then(|| NetworkAtomicElementRef {
+        (index < self.array.num_elems_local()).then_some(NetworkAtomicElementRef {
             array: &self.array,
             local_index: index,
             cache: None,

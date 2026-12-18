@@ -222,11 +222,7 @@ impl Iterator for LamellarArchRTiter {
     type Item = usize;
     fn next(&mut self) -> Option<usize> {
         let res = if self.cur_pe < self.arch.num_pes() {
-            if let Ok(pe) = self.arch.world_pe(self.cur_pe) {
-                Some(pe)
-            } else {
-                None
-            }
+            self.arch.world_pe(self.cur_pe).ok()
         } else {
             return None;
         };

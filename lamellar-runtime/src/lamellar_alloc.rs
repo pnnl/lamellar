@@ -55,10 +55,7 @@ impl FreeEntries {
                 self.remove_size(naddr, nsize);
                 self.remove_size(faddr, fsize);
                 self.addrs.insert(new_addr, (new_size, new_padding));
-                self.sizes
-                    .entry(new_size)
-                    .or_insert(IndexSet::new())
-                    .insert(new_addr);
+                self.sizes.entry(new_size).or_default().insert(new_addr);
             } else {
                 self.addrs.insert(faddr, (fsize, fpadding));
                 self.addrs.insert(naddr, (nsize, npadding));

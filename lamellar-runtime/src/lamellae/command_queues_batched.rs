@@ -215,8 +215,7 @@ impl CmdMsgBuffer {
         if let Some(buf) = &mut self.cur_buf {
             buf.push(data, hash);
             if buf.full() {
-                self.full_bufs
-                    .push(std::mem::replace(&mut self.cur_buf, None).unwrap());
+                self.full_bufs.push(self.cur_buf.take().unwrap());
             }
             true
         } else {
@@ -234,7 +233,7 @@ impl CmdMsgBuffer {
 
             cmd.calc_hash();
             self.tx_bufs.insert(buf.addr(), buf);
-        } else if let Some(buf) = std::mem::replace(&mut self.cur_buf, None) {
+        } else if let Some(buf) = self.cur_buf.take() {
             cmd.daddr = buf.addr();
             cmd.dsize = buf.size(); // + std::mem::size_of::<usize>();
             cmd.cmd = Cmd::Tx;
