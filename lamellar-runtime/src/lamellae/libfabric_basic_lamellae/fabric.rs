@@ -1738,26 +1738,24 @@ impl Ofi {
         unsafe { (*(*self.comm_group.info_entry).tx_attr).inject_size }
     }
 
-    /// Returns the MR descriptor of the `runtime_allocs` (staging pool)
-    /// entry that actually backs `addr`, or `fallback` if `addr` doesn't
-    /// fall inside any pool sub-allocation. Under `FI_MR_ENDPOINT`, the
-    /// provider validates the local-buffer desc against its real backing
-    /// MR; a staged buffer's real MR is the pool's, not the target alloc's
-    /// (`self.mr_desc`, the old always-used value) -- passing the wrong one
-    /// causes SIGBUS at real network scale.
-    pub(crate) fn local_desc_for(
-        &self,
-        addr: usize,
-        fallback: *mut std::ffi::c_void,
-    ) -> *mut std::ffi::c_void {
-        let allocs = self.runtime_allocs.read();
-        for (alloc, _) in allocs.iter() {
-            let start = alloc.start();
-            if addr >= start && addr < start + alloc.num_bytes() {
-                return alloc.mr_desc;
+    /// Returns the MR descriptor of the registered memory that actually backs the local buffer at `addr`: a
+    /// `runtime_allocs` (staging pool) entry, else any other live allocation of this backend, else null (the domain
+    /// is opened without `FI_MR_LOCAL`, so the provider registers such a buffer itself). Passing the desc of an MR
+    /// that does not contain the buffer fails the operation (SIGBUS under `FI_MR_ENDPOINT`, a local protection error
+    /// on verbs: LF-LLGB1, as in the `libfabric` backend).
+    pub(crate) fn local_desc_for(&self, addr: usize) -> *mut std::ffi::c_void {
+        {
+            let allocs = self.runtime_allocs.read();
+            for (alloc, _) in allocs.iter() {
+                let start = alloc.start();
+                if addr >= start && addr < start + alloc.num_bytes() {
+                    return alloc.mr_desc;
+                }
             }
         }
-        fallback
+        self.alloc_manager
+            .local_desc_for(addr)
+            .unwrap_or(std::ptr::null_mut())
     }
 
     /// Binds and enables a newly registered MR when the negotiated domain
@@ -2446,6 +2444,15 @@ impl AllocInfoManager {
         }
     }
 
+    /// LF-LLGB1: the MR descriptor of the live allocation whose data range contains the local address `addr`.
+    pub(crate) fn local_desc_for(&self, addr: usize) -> Option<*mut std::ffi::c_void> {
+        let table = self.mr_info_table.read();
+        table
+            .iter()
+            .find(|e| addr >= e.start() && addr < e.start() + e.num_bytes())
+            .map(|e| e.mr_desc)
+    }
+
     pub(crate) fn get_alloc_from_start_addr(
         &self,
         mem_addr: CommAllocAddr,
@@ -3126,6 +3133,16 @@ impl LibfabricBasicAlloc {
         self.range.end - self.range.start
     }
 
+    /// MR descriptor for a local buffer at `addr` used by an RMA on this allocation: this allocation's own when the
+    /// buffer lies in it, else that of whichever registered memory backs it (see [`OptOfi::local_desc_for`]).
+    fn local_desc(&self, addr: usize) -> *mut std::ffi::c_void {
+        if addr >= self.start() && addr < self.start() + self.num_bytes() {
+            self.mr_desc
+        } else {
+            self.ofi.local_desc_for(addr)
+        }
+    }
+
     #[cfg(feature = "enable-on-node-shmem")]
     fn shifted_same_node_bases(&self, offset: usize) -> Arc<Vec<Option<usize>>> {
         Arc::new(
@@ -3303,10 +3320,8 @@ impl LibfabricBasicAlloc {
                     pe,
                     remote_dst_addr,
                 );
-                let local_desc = self.ofi.local_desc_for(
-                    src_addr[curr_idx..curr_idx + msg_len].as_ptr() as usize,
-                    self.mr_desc,
-                );
+                let local_desc =
+                    self.local_desc(src_addr[curr_idx..curr_idx + msg_len].as_ptr() as usize);
                 cg.post_put(blocking, || unsafe {
                     libfabric_sys::inlined_fi_write(
                         cg.ep,
@@ -3397,9 +3412,7 @@ impl LibfabricBasicAlloc {
             //     std::mem::size_of_val(dst_addr),
             //     dst_addr.len(),
             // );
-            let local_desc = self
-                .ofi
-                .local_desc_for(dst_addr.as_ptr() as usize, self.mr_desc);
+            let local_desc = self.local_desc(dst_addr.as_ptr() as usize);
             cg.post_get(blocking, || unsafe {
                 libfabric_sys::inlined_fi_read(
                     cg.ep,
@@ -3422,10 +3435,8 @@ impl LibfabricBasicAlloc {
                     unsafe { (*(*self.ofi.comm_group.info_entry).ep_attr).max_msg_size }
                         / std::mem::size_of::<T>(),
                 );
-                let local_desc = self.ofi.local_desc_for(
-                    dst_addr[curr_idx..curr_idx + msg_len].as_ptr() as usize,
-                    self.mr_desc,
-                );
+                let local_desc =
+                    self.local_desc(dst_addr[curr_idx..curr_idx + msg_len].as_ptr() as usize);
                 cg.post_get(blocking, || unsafe {
                     trace!(
                         target: "libfabric-sys",
@@ -3498,9 +3509,7 @@ impl LibfabricBasicAlloc {
         let remote_src_addr = unsafe { remote_alloc_info.mem_address.add(offset) };
         let remote_key = remote_alloc_info.key;
         let cg = &self.ofi.comm_group;
-        let local_desc = self
-            .ofi
-            .local_desc_for(dst_addr.as_ptr() as usize, self.mr_desc);
+        let local_desc = self.local_desc(dst_addr.as_ptr() as usize);
         cg.post_get(blocking, || unsafe {
             libfabric_sys::inlined_fi_read(
                 cg.ep,
