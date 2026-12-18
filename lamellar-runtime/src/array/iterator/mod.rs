@@ -9,6 +9,8 @@ pub mod one_sided_iterator;
 use one_sided_iterator::OneSidedIterator;
 pub mod consumer;
 
+pub(crate) mod atomic_iteration;
+
 use crate::memregion::Dist;
 
 // #[async_trait]
