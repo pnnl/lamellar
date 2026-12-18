@@ -13,7 +13,7 @@ recommended over `rofi_c`.** CXI (Slingshot) is not yet tested with the `libfabr
 
 | Backend | Cargo feature | `LAMELLAR_BACKEND` | What it is |
 |---|---|---|---|
-| `libfabric` | `enable-libfabric` | `libfabric` | The current libfabric backend, **recommended over `rofi_c`** (see [Performance: libfabric vs rofi_c](#performance-libfabric-vs-rofi_c)). Verified on InfiniBand (verbs). It is the backend intended to support CXI (Slingshot), but CXI is not yet tested with it in this release. |
+| `libfabric` | `enable-libfabric` | `libfabric` | The current libfabric backend, **recommended over `rofi_c`** (see [Performance: ucx, libfabric and rofi_c](#performance-ucx-libfabric-and-rofi_c-on-infiniband)). Verified on InfiniBand (verbs). It is the backend intended to support CXI (Slingshot), but CXI is not yet tested with it in this release. |
 | `rofi_c` | `enable-rofi-c` (or `rofi-pmix`, `rofi-cxi`) | `rofi_c` | The legacy backend on the C ROFI library, bug fixes only. Has a CXI build; on Slingshot, use it until `libfabric` is validated there. |
 
 `libfabric-basic` and `libfabric-safe-basic` are deprecated (removed in 0.10); use `enable-libfabric` instead.
@@ -25,38 +25,58 @@ You can compile in several backends (`--features enable-rofi-c,enable-libfabric`
 Providers: both backends support `verbs` and `cxi`. Other libfabric providers (`tcp`, `shm`, ...) are not supported or
 tested as the network provider.
 
-## Performance: libfabric vs rofi_c
+## Performance: ucx, libfabric and rofi_c on InfiniBand
 
-**Recommendation: of the two libfabric-based backends, use `libfabric` rather than `rofi_c`.** On InfiniBand (verbs),
-the recommended backend overall is `ucx`. This section compares only `libfabric` with `rofi_c`. The recommendation
-rests on two things:
+**Recommendations:**
+- **On InfiniBand (verbs), use `ucx`.** It is the default when several backends are compiled in.
+- **Of the two libfabric-based backends, use `libfabric` rather than `rofi_c`.**
+- **CXI (Slingshot) is not yet tested with the `libfabric` backend in this release.** Nothing below measures CXI.
 
-1. **Performance on fine-grained one-sided access, network atomics and collectives**, the operations Lamellar cares about most:
-   - On `libfabric`, the throughput of streams of small one-sided puts and gets is about 3x higher, and network atomics
-     are 1.35-6.9x faster. The latency of a single blocking put is the same on both.
-   - The barrier is 1.06x faster on 2 nodes and 1.30x faster on 4.
-   - Collectives of 4 KiB are about 1.1x faster. Small collectives are equal on 2 nodes and up to 1.17x faster on 4.
-   - Bulk bandwidth is equal to within 0.3%.
-   - The bale application kernels (histogram, index-gather, random permutation) are equal: every range overlaps.
-2. **Robustness and maintenance:**
-   - `libfabric` is the maintained backend; `rofi_c` is legacy and gets bug fixes only.
-   - `libfabric` checks for completion errors while it waits. ROFI holds its lock across waits, only prints a failed
-     barrier, and searches its memory regions linearly (see [Known issues](#known-issues)).
-   - Both backends link the same bundled libfabric 2.8.0, so the libfabric version itself is not a difference.
+All three backends were measured in one same-node A/B on InfiniBand. The tables below come from that A/B, and they
+include every row where the recommended backend is equal or slower.
 
-**`libfabric` is not faster at everything.** `rofi_c` is ahead by 2-4% on 2 nodes and 3-9% on 4 nodes for a single
-active-message round trip (`exec_am_pe`), and for the array operations that travel as active messages: `batch_store`,
-`batch_fetch_add`, and `put_buffer` into an `AtomicArray`. It is also ahead by 4% on the runtime's `histo` example and
-on a 512 B `UnsafeArray` put. The tables below include every one of these rows.
+**`ucx` on InfiniBand.** Compared with `libfabric`:
+- **Faster:**
+  - single blocking puts up to 512 B (equal at 4 KiB), active messages and AM-routed array operations: 1.10-1.28x on
+    2 nodes, 1.12-1.34x on 4;
+  - 8 B put/get throughput: 1.4-1.7x;
+  - the barrier: 1.31x (2 nodes), 1.27x (4 nodes);
+  - small collectives: 2.5-2.6x on 2 nodes, 3.0-3.6x on 4;
+  - `fetch_add`, `load` and blocking atomics.
+- **Equal:** aggregated AM bandwidth and the application kernels. Every range overlaps.
+- **Slower:**
+  - unmanaged NIC atomics (`add_unmanaged`, `store_unmanaged`): libfabric is about 2.5-3x faster;
+  - atomic operations that UCX emulates with a compare-and-swap loop (for example `fetch_mul`): libfabric is about 3.7x
+    faster;
+  - gets of 4 KiB and larger: libfabric is 4-25% faster, and about 10% faster at bulk sizes;
+  - bulk puts: libfabric is about 0.4% faster.
 
-This comparison covers only the two libfabric-based backends. It gives no `ucx` numbers, because `ucx` was not part
-of this same-node A/B.
+**`libfabric` vs `rofi_c`.**
+- **Where `libfabric` is faster:**
+  - small-message put/get throughput: 3-3.9x;
+  - most network atomics: 1.3-7.4x;
+  - the barrier: 1.07x (2 nodes), 1.36x (4 nodes);
+  - most collectives: 1.03-1.21x.
+- **Where `rofi_c` is faster:**
+  - a blocking `load` of a `NetworkAtomicArray`: 7.7x. `libfabric` sends `load` as an active message, while `rofi_c`
+    uses a NIC atomic;
+  - blocking atomics on element types that always travel as active messages: 4-7%;
+  - `sum_all` at 32 KiB: 15%;
+  - on 4 nodes, single P2P active messages, `put_buffer` into an `AtomicArray` and `batch_store` on an `UnsafeArray`: 3-5%.
+- **Equal:** on 2 nodes, single point-to-point latencies; and the application kernels.
+
+Beyond performance:
+- `libfabric` is the maintained backend; `rofi_c` is legacy and gets bug fixes only.
+- `libfabric` checks for completion errors while it waits. ROFI holds its lock across waits, only prints a failed
+  barrier, and searches its memory regions linearly (see [Known issues](#known-issues)).
+- `libfabric` and `rofi_c` link the same bundled libfabric 2.8.0.
 
 ### Method
 
-- **Code:** commit `71faada2` of `runtime/hardening-0.9`. Both backends use the bundled libfabric 2.8.0 with the
-  `verbs` provider (under `ofi_rxm`). Stable Rust 1.100.0.
-- **Build:** one build for both backends, `cargo build --profile release-dev --features enable-rofi-c,rofi-pmix,enable-libfabric`,
+- **Code:** commit `60f1f0de` of `runtime/hardening-0.9`.
+- **Bundled libraries:** UCX 1.20.0 (vendored, with Lamellar's patches) and libfabric 2.8.0, the latter with the
+  `verbs` provider under `ofi_rxm`. Stable Rust 1.100.0.
+- **Build:** one build with all three backends, `cargo build --profile release-dev --features enable-ucx,enable-rofi-c,rofi-pmix,enable-libfabric`,
   with the examples named below. The bale kernels come from `lamellar-benchmarks/bale` with `lamellar` path-patched to
   the same checkout, the same features, and a `release-dev` profile (opt 3, no LTO).
 - **Hardware:** two (and four) 64-core x86 nodes (2 sockets x 32 cores), one InfiniBand HCA per node (mlx5), exclusive
@@ -67,95 +87,109 @@ of this same-node A/B.
   - The launcher runs `prterun --map-by ppr:1:node --bind-to none`.
   - The `--threads-per-pe 4` flag is the same setting as `LAMELLAR_THREADS=4` under `srun`.
 - **Environment:**
-  - `LAMELLAR_BACKEND=libfabric` or `rofi_c`.
-  - `LAMELLAR_ROFI_PROVIDER=verbs` (both backends read it), `LAMELLAR_HEAP_MODE=static`, `LAMELLAR_HEAP_SIZE=8GB`.
-  - `FI_PROVIDER` is not set. `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT` is at its default (`fence`).
+  - `LAMELLAR_BACKEND=ucx`, `libfabric` or `rofi_c`.
+  - `LAMELLAR_ROFI_PROVIDER=verbs` (read by `libfabric` and `rofi_c`), `LAMELLAR_HEAP_MODE=static`, `LAMELLAR_HEAP_SIZE=8GB`.
+  - `FI_PROVIDER` and `UCX_TLS` are not set. With `UCX_TLS` unset, UCX picked the `rc_mlx5` transport for RMA, atomics
+    and active messages (checked with `UCX_PROTO_INFO=y`).
+  - `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT` is at its default (`fence`).
 - **Reps:** 10 runs per backend on the same nodes.
-  - Every benchmark ran both backends back to back within a rep, and the order alternated every rep.
-  - All 300 runs on 2 nodes and 60 on 4 nodes exited 0.
+  - Every benchmark ran all backends back to back within a rep, and the order rotated every rep.
+  - Every timed run exited 0: 525 on 2 nodes and 90 on 4 nodes.
 - **Reading the tables:**
   - Values are the median, with the [min-max] over the 10 runs in brackets.
-  - "libfabric speedup" is rofi_c/libfabric for times and libfabric/rofi_c for rates, so above 1 means `libfabric` is
-    faster.
-  - A difference counts only when the two ranges are **disjoint**. "no" means the ranges overlap, so there is no
-    evidence of a difference.
+  - "X vs Y" is the speedup of X over Y (Y/X for times, X/Y for rates), so above 1 means X is faster. It is followed by
+    which backend is faster when the two ranges are **disjoint**.
+  - "no" means the ranges overlap, so there is no evidence of a difference.
 
 ### Results, 2 nodes x 1 PE
 
-Small one-sided put/get (`put_latency`: p50 of `put_buffer(...).block()` from PE 0 to PE 1; `put_bw`/`get_bw`: a
-stream of unmanaged puts/gets of one size, then `wait_all`; `get_small`: 1M unmanaged 8 B gets per round):
+Small one-sided put/get:
+- `put_latency`: p50 of `put_buffer(...).block()` from PE 0 to PE 1.
+- `put_bw`/`get_bw`: a stream of unmanaged puts/gets of one size, then `wait_all`.
+- `get_small`: 1M unmanaged 8 B gets per round.
 
-| Operation | Size | libfabric | rofi_c | libfabric speedup | Disjoint |
-|---|---|---|---|---|---|
-| `put_buffer` UnsafeArray, p50 µs | 8 B | 4.60 [4.55-4.72] | 4.53 [4.42-4.59] | 0.98 | no |
-| `put_buffer` UnsafeArray, p50 µs | 64 B | 4.66 [4.61-4.78] | 4.70 [4.56-4.82] | 1.01 | no |
-| `put_buffer` UnsafeArray, p50 µs | 512 B | 4.91 [4.85-5.04] | 4.71 [4.64-4.82] | 0.96 | **yes, rofi_c faster** |
-| `put_buffer` UnsafeArray, p50 µs | 4 KiB | 5.53 [5.49-5.67] | 5.61 [5.48-5.97] | 1.02 | no |
-| `put_buffer` AtomicArray, p50 µs | 8 B | 34.5 [34.3-34.9] | 33.2 [32.7-34.8] | 0.96 | no |
-| `put_buffer` AtomicArray, p50 µs | 64 B | 34.4 [34.2-34.9] | 33.1 [32.8-33.2] | 0.96 | **yes, rofi_c faster** |
-| `put_buffer` AtomicArray, p50 µs | 512 B | 35.5 [35.0-35.9] | 34.3 [34.0-34.9] | 0.97 | **yes, rofi_c faster** |
-| `put_buffer` AtomicArray, p50 µs | 4 KiB | 44.6 [44.3-45.1] | 43.5 [43.2-44.0] | 0.98 | **yes, rofi_c faster** |
-| `put_bw`, MB/s | 8 B | 15.2 [14.8-15.3] | 4.06 [3.99-4.15] | 3.75 | yes, libfabric faster |
-| `put_bw`, MB/s | 4 KiB | 7786 [7678-7893] | 2455 [2418-2520] | 3.17 | yes, libfabric faster |
-| `get_bw`, MB/s | 8 B | 15.1 [15.0-15.1] | 4.69 [4.63-4.74] | 3.21 | yes, libfabric faster |
-| `get_bw`, MB/s | 4 KiB | 7814 [7727-7836] | 2762 [2736-2782] | 2.83 | yes, libfabric faster |
-| `get_small`, Mgets/s | 8 B | 2.25 [2.10-2.26] | 0.704 [0.691-0.717] | 3.19 | yes, libfabric faster |
+| Operation | Size | ucx | libfabric | rofi_c | ucx vs libfabric | libfabric vs rofi_c |
+|---|---|---|---|---|---|---|
+| `put_buffer` UnsafeArray, p50 µs | 8 B | 4.12 [4.04-4.20] | 4.52 [4.47-4.74] | 4.57 [4.45-4.76] | 1.10, **ucx faster** | 1.01, no |
+| `put_buffer` UnsafeArray, p50 µs | 64 B | 4.03 [3.90-4.37] | 4.57 [4.52-4.66] | 4.65 [4.50-5.20] | 1.14, **ucx faster** | 1.02, no |
+| `put_buffer` UnsafeArray, p50 µs | 512 B | 4.04 [3.96-4.17] | 4.86 [4.77-4.90] | 4.60 [4.47-4.78] | 1.20, **ucx faster** | 0.95, no |
+| `put_buffer` UnsafeArray, p50 µs | 4 KiB | 5.37 [5.30-5.46] | 5.26 [5.23-5.34] | 5.42 [5.37-5.58] | 0.98, no | 1.03, **libfabric faster** |
+| `put_buffer` AtomicArray, p50 µs | 8 B | 26.8 [26.5-27.2] | 33.4 [33.2-34.1] | 33.1 [32.8-34.2] | 1.25, **ucx faster** | 0.99, no |
+| `put_buffer` AtomicArray, p50 µs | 64 B | 26.9 [26.6-27.8] | 33.2 [33.0-33.5] | 33.2 [32.0-33.6] | 1.24, **ucx faster** | 1.00, no |
+| `put_buffer` AtomicArray, p50 µs | 512 B | 28.0 [27.7-29.1] | 34.3 [33.9-34.6] | 34.2 [33.3-34.6] | 1.23, **ucx faster** | 0.99, no |
+| `put_buffer` AtomicArray, p50 µs | 4 KiB | 37.6 [37.1-38.7] | 43.4 [43.2-43.7] | 43.5 [43.3-44.4] | 1.16, **ucx faster** | 1.00, no |
+| `put_bw`, MB/s | 8 B | 25.5 [24.9-25.6] | 15.3 [14.0-15.3] | 4.16 [4.06-4.21] | 1.67, **ucx faster** | 3.67, **libfabric faster** |
+| `put_bw`, MB/s | 4 KiB | 8799 [8675-8846] | 7807 [7201-7848] | 2392 [2381-2428] | 1.13, **ucx faster** | 3.26, **libfabric faster** |
+| `get_bw`, MB/s | 8 B | 21.9 [21.3-22.1] | 15.5 [15.4-15.6] | 4.32 [4.28-4.37] | 1.41, **ucx faster** | 3.60, **libfabric faster** |
+| `get_bw`, MB/s | 4 KiB | 7641 [6995-7678] | 7974 [7936-7998] | 2684 [2648-2739] | 0.96, **libfabric faster** | 2.97, **libfabric faster** |
+| `get_small`, Mgets/s | 8 B | 3.29 [3.26-3.30] | 2.30 [2.26-2.31] | 0.591 [0.579-0.608] | 1.43, **ucx faster** | 3.90, **libfabric faster** |
 
-Active messages (`am_latency`: p50 µs of `exec_am_pe(...).block()` PE 0 to PE 1, and `exec_am_all` to the neighbour;
-`put_latency` AM rows: p50 µs of a one-element `batch_store`/`batch_fetch_add(...).block()`; `am_bw`: MB/s):
+Active messages:
+- `am_latency`: p50 µs of `exec_am_pe(...).block()` from PE 0 to PE 1, and of `exec_am_all` to the neighbour.
+- `put_latency` AM rows: p50 µs of a one-element `batch_store`/`batch_fetch_add(...).block()`.
+- `am_bw`: MB/s.
 
-| Operation | Size | libfabric | rofi_c | libfabric speedup | Disjoint |
-|---|---|---|---|---|---|
-| `exec_am_pe` P2P, p50 µs | 8 B | 29.8 [29.6-30.1] | 28.8 [28.7-29.1] | 0.97 | **yes, rofi_c faster** |
-| `exec_am_pe` P2P, p50 µs | 4 KiB | 31.0 [30.8-31.1] | 29.9 [29.6-30.1] | 0.97 | **yes, rofi_c faster** |
-| `exec_am_all` to neighbour, p50 µs | 8 B | 33.8 [33.2-33.9] | 33.8 [33.5-35.0] | 1.00 | no |
-| `exec_am_all` to neighbour, p50 µs | 4 KiB | 35.4 [35.1-35.6] | 35.5 [35.3-36.0] | 1.00 | no |
-| `batch_store` UnsafeArray, p50 µs | 8 B | 32.7 [32.5-33.0] | 31.6 [31.3-32.2] | 0.97 | **yes, rofi_c faster** |
-| `batch_store` AtomicArray, p50 µs | 8 B | 33.3 [32.8-33.6] | 33.2 [32.9-34.3] | 1.00 | no |
-| `batch_fetch_add` AtomicArray, p50 µs | 8 B | 60.8 [60.3-63.6] | 61.6 [60.9-64.5] | 1.01 | no |
-| `batch_fetch_add` UnsafeArray, p50 µs | 8 B | 60.5 [59.7-63.4] | 60.1 [58.9-62.3] | 0.99 | no |
-| `am_bw`, MB/s | 8 B | 11.3 [10.9-11.8] | 11.4 [11.2-11.7] | 0.99 | no |
-| `am_bw`, MB/s | 4 KiB | 3118 [3055-3475] | 3106 [3017-3503] | 1.00 | no |
+| Operation | Size | ucx | libfabric | rofi_c | ucx vs libfabric | libfabric vs rofi_c |
+|---|---|---|---|---|---|---|
+| `exec_am_pe` P2P, p50 µs | 8 B | 23.1 [22.9-23.4] | 28.9 [28.7-29.1] | 28.6 [28.5-29.0] | 1.25, **ucx faster** | 0.99, no |
+| `exec_am_pe` P2P, p50 µs | 4 KiB | 25.1 [24.9-25.3] | 30.3 [30.0-30.6] | 29.9 [29.7-30.7] | 1.21, **ucx faster** | 0.99, no |
+| `exec_am_all` to neighbour, p50 µs | 8 B | 27.2 [27.0-27.5] | 32.9 [32.6-33.7] | 34.2 [33.7-34.6] | 1.21, **ucx faster** | 1.04, **libfabric faster** |
+| `exec_am_all` to neighbour, p50 µs | 4 KiB | 29.1 [28.6-30.5] | 34.6 [34.4-35.1] | 36.1 [35.6-37.0] | 1.19, **ucx faster** | 1.04, **libfabric faster** |
+| `batch_store` UnsafeArray, p50 µs | 8 B | 25.5 [25.4-25.7] | 31.8 [31.3-32.3] | 31.6 [31.1-33.0] | 1.24, **ucx faster** | 0.99, no |
+| `batch_store` AtomicArray, p50 µs | 8 B | 25.9 [25.7-26.1] | 32.1 [31.9-32.7] | 33.6 [33.0-33.9] | 1.24, **ucx faster** | 1.04, **libfabric faster** |
+| `batch_fetch_add` AtomicArray, p50 µs | 8 B | 47.1 [46.7-48.1] | 59.1 [58.0-61.1] | 61.6 [60.3-65.1] | 1.26, **ucx faster** | 1.04, no |
+| `batch_fetch_add` UnsafeArray, p50 µs | 8 B | 46.9 [46.2-49.3] | 60.0 [57.9-61.2] | 59.6 [58.8-62.9] | 1.28, **ucx faster** | 0.99, no |
+| `am_bw`, MB/s | 8 B | 11.1 [10.8-11.6] | 11.4 [11.2-11.8] | 11.4 [11.0-11.6] | 0.97, no | 1.00, no |
+| `am_bw`, MB/s | 4 KiB | 3450 [3352-3573] | 3456 [3334-3504] | 3401 [3248-3479] | 1.00, no | 1.02, no |
 
 Network atomics (`network_atomics`, `NetworkAtomicArray<usize>` with 16384 ops from PE 0 to random elements, half of
 them remote):
-- The rows without "blocking" are µs per op amortized: the ops are spawned, then `wait_all`.
-- `blocking_fetch_add` is the per-op latency of `fetch_add(...).block()`.
-- Both backends use NIC atomics for these ops, with one exception: `libfabric` sends `load` as an active message with a
-  CPU atomic.
+- The rows without "blocking" are µs per op amortized: the ops are spawned, then `wait_all`. The blocking rows are the
+  per-op latency of `.block()`.
+- How each backend carries the ops:
+  - `rofi_c` uses NIC atomics for all of these.
+  - `libfabric` uses NIC atomics except for `load`, which goes as an active message with a CPU atomic.
+  - `ucx` uses NIC atomics, but emulates `mul` with a compare-and-swap loop.
+- The last row uses an element type with no NIC atomic support, so every op is an active message.
 
-| Operation | Size | libfabric | rofi_c | libfabric speedup | Disjoint |
-|---|---|---|---|---|---|
-| `fetch_add`, µs/op | 8 B | 1.17 [1.16-1.19] | 5.69 [5.36-6.09] | 4.84 | yes, libfabric faster |
-| `add_unmanaged`, µs/op | 8 B | 0.293 [0.290-0.299] | 2.01 [1.99-2.03] | 6.85 | yes, libfabric faster |
-| `compare_exchange`, µs/op | 8 B | 4.25 [4.21-4.50] | 6.27 [5.94-6.70] | 1.48 | yes, libfabric faster |
-| `load`, µs/op | 8 B | 4.41 [4.37-4.50] | 5.95 [5.69-6.24] | 1.35 | yes, libfabric faster |
-| `blocking_fetch_add`, µs | 8 B | 2.99 [2.97-3.01] | 4.51 [4.47-4.67] | 1.51 | yes, libfabric faster |
+| Operation | Size | ucx | libfabric | rofi_c | ucx vs libfabric | libfabric vs rofi_c |
+|---|---|---|---|---|---|---|
+| `fetch_add`, µs/op | 8 B | 1.01 [0.941-1.07] | 1.19 [1.18-1.21] | 5.23 [4.92-5.62] | 1.18, **ucx faster** | 4.39, **libfabric faster** |
+| `add_unmanaged`, µs/op | 8 B | 0.702 [0.697-0.718] | 0.276 [0.274-0.286] | 2.05 [2.03-2.07] | 0.39, **libfabric faster** | 7.43, **libfabric faster** |
+| `store_unmanaged`, µs/op | 8 B | 0.901 [0.892-0.906] | 0.309 [0.304-0.334] | 2.08 [2.06-2.15] | 0.34, **libfabric faster** | 6.73, **libfabric faster** |
+| `compare_exchange`, µs/op | 8 B | 4.22 [4.12-4.33] | 4.16 [4.09-4.39] | 6.34 [5.85-6.71] | 0.99, no | 1.53, **libfabric faster** |
+| `load`, µs/op | 8 B | 0.945 [0.929-0.970] | 4.44 [4.33-4.58] | 5.78 [4.84-5.92] | 4.69, **ucx faster** | 1.30, **libfabric faster** |
+| `fetch_mul`, µs/op | 8 B | 4.41 [4.34-4.69] | 1.19 [1.18-1.21] | 5.14 [4.79-5.66] | 0.27, **libfabric faster** | 4.30, **libfabric faster** |
+| `blocking_fetch_add`, µs | 8 B | 2.54 [2.50-2.61] | 2.86 [2.84-2.88] | 4.41 [4.32-4.52] | 1.13, **ucx faster** | 1.54, **libfabric faster** |
+| `blocking_load`, µs | 8 B | 2.35 [2.28-2.38] | 36.3 [35.0-37.7] | 4.70 [4.62-4.78] | 15.47, **ucx faster** | 0.13, **rofi_c faster** |
+| `blocking_fetch_add` on an AM-only element type, µs | 8 B | 27.4 [25.4-30.6] | 32.5 [30.9-34.2] | 30.3 [29.8-30.9] | 1.19, **ucx faster** | 0.93, **rofi_c faster** |
 
 Barrier and collectives (`coll_latency`: mean µs over 5000 barriers, and `sum_all`/`gather_all` on a
 SharedMemoryRegion; the example has no broadcast):
 
-| Operation | Size | libfabric | rofi_c | libfabric speedup | Disjoint |
-|---|---|---|---|---|---|
-| barrier, µs | - | 3.24 [3.22-3.29] | 3.45 [3.40-3.57] | 1.06 | yes, libfabric faster |
-| `sum_all`, µs | 8 B | 4.83 [4.80-4.96] | 4.82 [4.78-4.92] | 1.00 | no |
-| `sum_all`, µs | 4 KiB | 8.09 [8.00-8.28] | 9.21 [8.92-9.48] | 1.14 | yes, libfabric faster |
-| `gather_all`, µs | 8 B | 4.75 [4.67-4.86] | 4.72 [4.63-4.87] | 1.00 | no |
-| `gather_all`, µs | 4 KiB | 6.38 [6.25-6.62] | 6.92 [6.69-7.32] | 1.09 | yes, libfabric faster |
+| Operation | Size | ucx | libfabric | rofi_c | ucx vs libfabric | libfabric vs rofi_c |
+|---|---|---|---|---|---|---|
+| barrier, µs | - | 2.25 [2.24-2.28] | 2.96 [2.93-2.97] | 3.16 [3.08-3.21] | 1.31, **ucx faster** | 1.07, **libfabric faster** |
+| `sum_all`, µs | 8 B | 1.81 [1.71-1.87] | 4.72 [4.64-4.79] | 4.92 [4.90-5.00] | 2.61, **ucx faster** | 1.04, **libfabric faster** |
+| `sum_all`, µs | 4 KiB | 6.50 [6.46-6.61] | 7.88 [7.82-8.08] | 9.53 [9.10-9.77] | 1.21, **ucx faster** | 1.21, **libfabric faster** |
+| `sum_all`, µs | 32 KiB | 13.5 [12.8-13.9] | 28.2 [27.6-28.9] | 24.0 [23.7-25.8] | 2.09, **ucx faster** | 0.85, **rofi_c faster** |
+| `gather_all`, µs | 8 B | 1.85 [1.77-1.86] | 4.59 [4.45-4.61] | 4.83 [4.75-4.91] | 2.49, **ucx faster** | 1.05, **libfabric faster** |
+| `gather_all`, µs | 4 KiB | 3.75 [3.72-3.90] | 6.06 [5.98-6.35] | 6.97 [6.90-7.21] | 1.62, **ucx faster** | 1.15, **libfabric faster** |
+| `gather_all`, µs | 32 KiB | 9.59 [9.40-10.1] | 12.6 [12.5-15.4] | 13.1 [12.9-14.4] | 1.31, **ucx faster** | 1.04, no |
 
-Mid-size and bulk bandwidth (MB/s as the examples report them; both backends reach the link's limit):
+Mid-size and bulk bandwidth (MB/s as the examples report them):
 
-| Operation | Size | libfabric | rofi_c | libfabric speedup | Disjoint |
-|---|---|---|---|---|---|
-| `put_bw` | 64 KiB | 11770 [11769-11771] | 11737 [11733-11737] | 1.00 | yes, libfabric faster (0.3%) |
-| `put_bw` | 1 MiB | 11773 [11772-11773] | 11770 [11770-11771] | 1.00 | yes, libfabric faster (<0.1%) |
-| `put_bw` | 64 MiB | 11772 [11770-11773] | 11772 [11772-11773] | 1.00 | no |
-| `get_bw` | 64 KiB | 11773 [11772-11774] | 11772 [11772-11774] | 1.00 | no |
-| `get_bw` | 1 MiB | 11774 [11772-11774] | 11773 [11772-11773] | 1.00 | no |
-| `get_bw` | 64 MiB | 11773 [11772-11774] | 11773 [11772-11773] | 1.00 | no |
-| `am_bw` | 64 KiB | 7237 [6187-10289] | 7162 [6005-9071] | 1.01 | no |
-| `am_bw` | 1 MiB | 8774 [5381-9514] | 7790 [5836-9346] | 1.13 | no |
-| `am_bw` | 64 MiB | 3489 [3476-3499] | 3490 [3473-3497] | 1.00 | no |
+| Operation | Size | ucx | libfabric | rofi_c | ucx vs libfabric | libfabric vs rofi_c |
+|---|---|---|---|---|---|---|
+| `put_bw`, MB/s | 64 KiB | 11727 [11726-11728] | 11770 [11769-11771] | 11736 [11731-11737] | 1.00, **libfabric faster** | 1.00, **libfabric faster** |
+| `put_bw`, MB/s | 1 MiB | 11727 [11726-11728] | 11773 [11772-11773] | 11771 [11770-11771] | 1.00, **libfabric faster** | 1.00, **libfabric faster** |
+| `put_bw`, MB/s | 64 MiB | 11726 [11720-11728] | 11773 [11771-11773] | 11773 [11772-11773] | 1.00, **libfabric faster** | 1.00, no |
+| `get_bw`, MB/s | 64 KiB | 10553 [10548-10567] | 11773 [11773-11774] | 11773 [11772-11774] | 0.90, **libfabric faster** | 1.00, no |
+| `get_bw`, MB/s | 1 MiB | 10550 [10542-10564] | 11773 [11773-11774] | 11773 [11772-11773] | 0.90, **libfabric faster** | 1.00, no |
+| `get_bw`, MB/s | 64 MiB | 10548 [10544-10564] | 11773 [11772-11774] | 11773 [11772-11773] | 0.90, **libfabric faster** | 1.00, no |
+| `am_bw`, MB/s | 64 KiB | 9687 [8518-10759] | 8754 [7457-10013] | 9774 [9375-10621] | 1.11, no | 0.90, no |
+| `am_bw`, MB/s | 1 MiB | 8660 [5806-9527] | 7441 [5230-9277] | 9001 [7212-9904] | 1.16, no | 0.83, no |
+| `am_bw`, MB/s | 64 MiB | 3479 [3434-3493] | 3493 [3477-3513] | 3485 [3471-3494] | 1.00, no | 1.00, no |
 
 Application kernels:
 - `histo` is the runtime example: the timed phase of 1M random `batch_add` per PE on an `AtomicArray`.
@@ -165,48 +199,55 @@ Application kernels:
   `--local-size 1000000 --local-updates 20000000 --iterations 5 --array-distribution block`; randperm `--local-size 100000`
   (push-dart) and `--local-size 4000000` (AtomicArray).
 
-| Operation | Size | libfabric | rofi_c | libfabric speedup | Disjoint |
-|---|---|---|---|---|---|
-| `histo` example, ms | 8 B updates | 26.0 [25.7-29.4] | 25.0 [23.7-25.4] | 0.96 | **yes, rofi_c faster** |
-| bale `histo` safe-am, MUPS | 8 B updates | 1.72 [1.67-1.75] | 1.63 [1.58-1.68] | 1.05 | no |
-| bale `histo` AtomicArray, MUPS | 4 B updates | 227 [213-233] | 232 [225-237] | 0.98 | no |
-| bale `index_gather` safe-am, MUPS | 8 B gathers | 1.13 [1.10-1.17] | 1.14 [1.11-1.16] | 1.00 | no |
-| bale `index_gather` ReadOnlyArray, MUPS | 4 B gathers | 163 [158-169] | 159 [151-167] | 1.03 | no |
-| bale `randperm` push-dart, s/iter | 100k per PE | 0.308 [0.296-0.312] | 0.297 [0.289-0.306] | 0.96 | no |
-| bale `randperm` AtomicArray, s/iter | 4M per PE | 0.458 [0.441-0.494] | 0.424 [0.407-0.461] | 0.93 | no |
+| Operation | Size | ucx | libfabric | rofi_c | ucx vs libfabric | libfabric vs rofi_c |
+|---|---|---|---|---|---|---|
+| `histo` example, ms | 8 B updates | 26.4 [24.6-34.9] | 25.6 [25.3-26.0] | 24.7 [23.0-26.1] | 0.97, no | 0.96, no |
+| bale `histo` safe-am, MUPS | 8 B updates | 1.67 [1.65-1.75] | 1.73 [1.68-1.77] | 1.61 [1.58-1.65] | 0.97, no | 1.07, **libfabric faster** |
+| bale `histo` AtomicArray, MUPS | 4 B updates | 233 [205-240] | 235 [223-242] | 235 [232-239] | 0.99, no | 1.00, no |
+| bale `index_gather` safe-am, MUPS | 8 B gathers | 1.14 [1.08-1.15] | 1.14 [1.10-1.17] | 1.13 [1.11-1.16] | 1.00, no | 1.01, no |
+| bale `index_gather` ReadOnlyArray, MUPS | 4 B gathers | 155.4 [141.9-165.5] | 164.2 [158.5-168.6] | 160.8 [154.9-164.8] | 0.95, no | 1.02, no |
+| bale `randperm` push-dart, s/iter | 100k per PE | 0.298 [0.295-0.309] | 0.307 [0.301-0.313] | 0.304 [0.294-0.311] | 1.03, no | 0.99, no |
+| bale `randperm` AtomicArray, s/iter | 4M per PE | 0.439 [0.428-0.449] | 0.450 [0.433-0.467] | 0.412 [0.400-0.443] | 1.03, no | 0.91, no |
 
 ### Results, 4 nodes x 1 PE (collectives and latency)
 
 Same build, settings and method; point-to-point rows go from PE 0 to the last PE.
 
-| Operation | Size | libfabric | rofi_c | libfabric speedup | Disjoint |
-|---|---|---|---|---|---|
-| barrier, µs | - | 6.79 [6.69-6.83] | 8.80 [8.57-9.04] | 1.30 | yes, libfabric faster |
-| `sum_all`, µs | 8 B | 7.96 [7.80-8.04] | 8.16 [7.98-8.35] | 1.03 | no |
-| `sum_all`, µs | 4 KiB | 14.0 [13.8-14.3] | 14.8 [14.6-15.2] | 1.06 | yes, libfabric faster |
-| `gather_all`, µs | 8 B | 9.23 [9.12-9.42] | 10.8 [10.5-11.0] | 1.17 | yes, libfabric faster |
-| `gather_all`, µs | 4 KiB | 14.6 [14.4-14.8] | 16.0 [15.6-16.2] | 1.09 | yes, libfabric faster |
-| `exec_am_all` to neighbour, p50 µs | 8 B | 56.9 [56.2-57.3] | 58.9 [58.6-59.5] | 1.03 | yes, libfabric faster |
-| `exec_am_all` to neighbour, p50 µs | 4 KiB | 57.5 [57.1-58.0] | 60.2 [59.8-60.9] | 1.05 | yes, libfabric faster |
-| `exec_am_pe` P2P, p50 µs | 8 B | 31.1 [30.7-31.9] | 28.3 [27.8-28.9] | 0.91 | **yes, rofi_c faster** |
-| `exec_am_pe` P2P, p50 µs | 4 KiB | 32.3 [32.2-32.8] | 29.4 [29.1-30.2] | 0.91 | **yes, rofi_c faster** |
-| `put_buffer` UnsafeArray, p50 µs | 8 B | 4.56 [4.44-4.63] | 4.43 [4.33-4.56] | 0.97 | no |
-| `put_buffer` UnsafeArray, p50 µs | 4 KiB | 5.32 [5.25-5.37] | 5.45 [5.35-5.85] | 1.02 | no |
-| `put_buffer` AtomicArray, p50 µs | 8 B | 35.7 [35.1-36.0] | 32.7 [31.9-34.3] | 0.92 | **yes, rofi_c faster** |
-| `put_buffer` AtomicArray, p50 µs | 4 KiB | 45.5 [45.0-46.5] | 43.0 [42.3-44.0] | 0.95 | **yes, rofi_c faster** |
-| `batch_store` UnsafeArray, p50 µs | 8 B | 34.0 [33.8-34.6] | 31.4 [31.0-31.9] | 0.92 | **yes, rofi_c faster** |
-| `batch_store` AtomicArray, p50 µs | 8 B | 34.5 [34.3-35.2] | 32.8 [32.4-34.0] | 0.95 | **yes, rofi_c faster** |
-| `batch_fetch_add` AtomicArray, p50 µs | 8 B | 62.5 [61.9-64.5] | 60.5 [59.0-61.0] | 0.97 | **yes, rofi_c faster** |
-| `batch_fetch_add` UnsafeArray, p50 µs | 8 B | 62.5 [61.2-64.5] | 59.7 [57.3-60.7] | 0.95 | **yes, rofi_c faster** |
+| Operation | Size | ucx | libfabric | rofi_c | ucx vs libfabric | libfabric vs rofi_c |
+|---|---|---|---|---|---|---|
+| barrier, µs | - | 5.62 [5.60-6.16] | 7.12 [7.02-7.20] | 9.66 [9.57-9.71] | 1.27, **ucx faster** | 1.36, **libfabric faster** |
+| `sum_all`, µs | 8 B | 2.81 [2.77-2.84] | 8.32 [8.23-8.43] | 8.59 [8.50-8.83] | 2.96, **ucx faster** | 1.03, **libfabric faster** |
+| `sum_all`, µs | 4 KiB | 7.07 [7.02-7.09] | 14.5 [14.1-14.8] | 15.0 [14.7-15.2] | 2.05, **ucx faster** | 1.03, no |
+| `gather_all`, µs | 8 B | 2.74 [2.73-2.78] | 9.95 [9.80-10.2] | 11.3 [11.0-11.5] | 3.63, **ucx faster** | 1.14, **libfabric faster** |
+| `gather_all`, µs | 4 KiB | 8.90 [8.79-9.02] | 15.2 [15.0-15.8] | 16.8 [16.6-17.1] | 1.71, **ucx faster** | 1.10, **libfabric faster** |
+| `exec_am_all` to neighbour, p50 µs | 8 B | 43.0 [42.8-43.6] | 56.8 [56.4-57.1] | 60.8 [60.3-61.1] | 1.32, **ucx faster** | 1.07, **libfabric faster** |
+| `exec_am_all` to neighbour, p50 µs | 4 KiB | 44.1 [43.9-44.5] | 57.3 [56.8-57.5] | 62.2 [61.6-62.7] | 1.30, **ucx faster** | 1.09, **libfabric faster** |
+| `exec_am_pe` P2P, p50 µs | 8 B | 23.8 [23.6-24.2] | 30.9 [30.8-31.3] | 29.6 [28.9-30.1] | 1.30, **ucx faster** | 0.96, **rofi_c faster** |
+| `exec_am_pe` P2P, p50 µs | 4 KiB | 25.7 [25.6-26.0] | 32.1 [31.8-32.4] | 30.7 [30.2-31.4] | 1.25, **ucx faster** | 0.95, **rofi_c faster** |
+| `put_buffer` UnsafeArray, p50 µs | 8 B | 4.12 [4.03-4.39] | 4.62 [4.54-4.73] | 4.63 [4.55-4.67] | 1.12, **ucx faster** | 1.00, no |
+| `put_buffer` UnsafeArray, p50 µs | 4 KiB | 5.70 [5.51-5.80] | 5.51 [5.42-5.54] | 5.62 [5.57-5.87] | 0.97, no | 1.02, **libfabric faster** |
+| `put_buffer` AtomicArray, p50 µs | 8 B | 27.6 [27.2-28.5] | 35.5 [35.2-35.7] | 34.2 [33.4-35.1] | 1.29, **ucx faster** | 0.96, **rofi_c faster** |
+| `put_buffer` AtomicArray, p50 µs | 4 KiB | 38.3 [38.0-38.8] | 45.3 [45.1-45.6] | 45.0 [44.4-45.4] | 1.18, **ucx faster** | 0.99, no |
+| `batch_store` UnsafeArray, p50 µs | 8 B | 26.2 [25.9-26.6] | 34.0 [33.6-34.2] | 32.8 [32.0-33.5] | 1.30, **ucx faster** | 0.97, **rofi_c faster** |
+| `batch_store` AtomicArray, p50 µs | 8 B | 26.5 [26.3-26.9] | 34.6 [34.2-34.8] | 34.5 [33.7-35.5] | 1.30, **ucx faster** | 1.00, no |
+| `batch_fetch_add` AtomicArray, p50 µs | 8 B | 48.3 [47.6-50.5] | 64.7 [64.0-65.4] | 65.8 [62.3-66.2] | 1.34, **ucx faster** | 1.02, no |
+| `batch_fetch_add` UnsafeArray, p50 µs | 8 B | 47.7 [47.2-50.3] | 64.1 [63.1-65.0] | 63.2 [60.4-63.9] | 1.34, **ucx faster** | 0.99, no |
 
-### When `rofi_c` may still be the better choice
+### When another backend may be the better choice
 
-- **Single active-message round-trip latency** is 2-4% (2 nodes) to 9% (4 nodes) lower on `rofi_c`, and so is the
-  latency of AM-routed array operations. A workload dominated by blocking one-at-a-time AMs may run slightly faster on
-  `rofi_c`. Aggregated AM traffic (`am_bw`, the bale kernels) shows no difference.
-- **CXI (Slingshot):** CXI is not yet tested with the `libfabric` backend in this release. `libfabric` is the backend
-  intended to support CXI, pending that testing, and nothing here measures CXI performance. `rofi_c` has a CXI build
-  (`rofi-cxi`). See [The libfabric backend on CXI](#the-libfabric-backend-on-cxi).
+- **`libfabric` instead of `ucx` on InfiniBand:**
+  - workloads dominated by unmanaged NIC atomics, or by atomic operations that UCX emulates (`mul`, `div` and the
+    like): about 2.5-3.7x here;
+  - bulk gets: about 10%.
+- **`rofi_c` instead of `libfabric`:**
+  - blocking `load` of a `NetworkAtomicArray`;
+  - blocking atomics on AM-only element types;
+  - single blocking active messages and some AM-routed array operations on 4 nodes (3-5%).
+- **CXI (Slingshot):**
+  - CXI is not yet tested with the `libfabric` backend in this release.
+  - `libfabric` is the backend intended to support CXI, pending that testing, and nothing here measures CXI
+    performance.
+  - `rofi_c` has a CXI build (`rofi-cxi`). See [The libfabric backend on CXI](#the-libfabric-backend-on-cxi).
 
 ## Prerequisites
 
