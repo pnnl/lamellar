@@ -1101,14 +1101,12 @@ impl<T: Dist + 'static> AtomicLocalData<T> {
     /// local_data.at_ref(0).fetch_add(1);
     ///```
     pub fn at_ref(&self, index: usize) -> AtomicElementRef<'_, T> {
-        match (self.cache, &self.array) {
-            (Some((ptr, len)), AtomicArray::NativeAtomicArray(array)) => {
-                assert!(index < len, "AtomicLocalData index {index} out of bounds");
-                return AtomicElementRef::NativeAtomicElementRef(
-                    array.get_element_ref_cached(index, ptr, len),
-                );
-            }
-            _ => {}
+        if let (Some((ptr, len)), AtomicArray::NativeAtomicArray(array)) = (self.cache, &self.array)
+        {
+            assert!(index < len, "AtomicLocalData index {index} out of bounds");
+            return AtomicElementRef::NativeAtomicElementRef(
+                array.get_element_ref_cached(index, ptr, len),
+            );
         }
         let Some(val) = self.array.get_element_ref(index) else {
             panic!("AtomicLocalData index {index} out of bounds");
@@ -1118,15 +1116,13 @@ impl<T: Dist + 'static> AtomicLocalData<T> {
 
     /// Like [`at_ref`](AtomicLocalData::at_ref), but returns `None` if `index` is out of bounds.
     pub fn get_ref(&self, index: usize) -> Option<AtomicElementRef<'_, T>> {
-        match (self.cache, &self.array) {
-            (Some((ptr, len)), AtomicArray::NativeAtomicArray(array)) => {
-                return (index < len).then(|| {
-                    AtomicElementRef::NativeAtomicElementRef(
-                        array.get_element_ref_cached(index, ptr, len),
-                    )
-                });
-            }
-            _ => {}
+        if let (Some((ptr, len)), AtomicArray::NativeAtomicArray(array)) = (self.cache, &self.array)
+        {
+            return (index < len).then(|| {
+                AtomicElementRef::NativeAtomicElementRef(
+                    array.get_element_ref_cached(index, ptr, len),
+                )
+            });
         }
         self.array.get_element_ref(index)
     }

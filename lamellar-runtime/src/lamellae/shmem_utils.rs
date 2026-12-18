@@ -560,10 +560,10 @@ fn attach_memfd(
         let (pid, fd): (u32, i32) = loop {
             if let Ok(s) = std::fs::read_to_string(&side) {
                 let mut it = s.split_whitespace();
-                if let (Some(p), Some(f)) = (it.next(), it.next()) {
-                    if let (Ok(p), Ok(f)) = (p.parse(), f.parse()) {
-                        break (p, f);
-                    }
+                if let (Some(p), Some(f)) = (it.next(), it.next())
+                    && let (Ok(p), Ok(f)) = (p.parse(), f.parse())
+                {
+                    break (p, f);
                 }
             }
             if start.elapsed().as_secs() > 120 {
