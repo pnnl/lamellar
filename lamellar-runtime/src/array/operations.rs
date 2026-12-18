@@ -597,6 +597,88 @@ impl<'a, T: Dist> OpInputEnum<'a, T> {
 //     }
 // }
 
+/// How a batched array operation splits its input into tasks (PERF-BATCH1).
+///
+/// A batch op packs its input (indices, values) into one message per destination PE, and it can do the packing in
+/// several tasks at once. Each task costs a spawn and its own message to every PE it touches, so the number of tasks
+/// is sized by the work as well as by the thread cap:
+///
+/// - a batch of fewer than [`BATCH_OP_SPLIT_MIN_LEN`] elements is one task (as before);
+/// - a larger one is `clamp(len / BATCH_OP_MIN_PER_TASK, 1, cap)` tasks, where `cap` is `LAMELLAR_BATCH_OP_THREADS`
+///   if set (0 counts as 1), otherwise `LAMELLAR_THREADS / 2` (at least 1).
+///
+/// The input is cut into contiguous parts whose lengths differ by at most one; the index input and the value input of a
+/// many-values op have the same length and so are cut at the same places.
+///
+/// Before this rule every batch of 1000 or more elements was split into exactly `cap` tasks: at the 64 threads per PE
+/// that are the default on a 64-core node that is 32 tasks of 31 indices for a 1000-index batch, and a 1-PE
+/// `batch_add` of 1000 indices took 848 µs against 137 µs as one task. A `cap` larger than the batch, or 0, divided by
+/// zero.
+///
+/// Choice of the values (PERF-BATCH1, `examples/array_examples/batch_op_latency.rs` on 1 PE and on 2 and 4 PEs over
+/// libfabric verbs and ucx, 4, 16 and 64 threads per PE): on 1 PE a task pays for itself at about 250 elements (a
+/// many-values `batch_add` of 1000 elements at 16 threads: 60 µs in 4 tasks, 83 µs in 2, 141 µs in 1). On 2 or more
+/// PEs each task adds a message to every PE, so `batch_add`/`batch_load` of up to a few thousand indices are fastest
+/// as one task, while a many-values `batch_add` still gains from a second task at 1500 elements, and splitting a
+/// batch of fewer than 1000 elements is slower. Of the values tried (250, 500, 1000, 2000) only 250, with the
+/// 1000-element floor, was not slower than the old rule in any measured case: it never uses more tasks than the old
+/// rule, and fewer only below `cap * 250` elements, where fewer tasks were measured to be faster.
+pub(crate) const BATCH_OP_MIN_PER_TASK: usize = 250;
+
+/// Batches shorter than this are never split (see [`BATCH_OP_MIN_PER_TASK`]).
+pub(crate) const BATCH_OP_SPLIT_MIN_LEN: usize = 1000;
+
+/// The most tasks one batched array operation splits its input into (see [`BATCH_OP_MIN_PER_TASK`]).
+// The one place the batch-op split reads the worker-thread count. TODO: switch `config().threads` to
+// `crate::env_var::threads()` (the effective count after placement, which honours `set_num_threads` and
+// `LAMELLAR_THREADS=auto`) once that lands.
+fn batch_op_task_cap() -> usize {
+    match config().batch_op_threads {
+        Some(n) => n,
+        None => config().threads / 2,
+    }
+    .max(1)
+}
+
+/// Cuts `len` elements into contiguous ranges whose lengths differ by at most one: one range if `len < min_len`,
+/// otherwise `clamp(len / min_per_task, 1, cap)` ranges (never more than `len`). Empty for `len == 0`.
+fn split_batch(
+    len: usize,
+    cap: usize,
+    min_len: usize,
+    min_per_task: usize,
+) -> Vec<std::ops::Range<usize>> {
+    if len == 0 {
+        return Vec::new();
+    }
+    let num = if len < min_len {
+        1
+    } else {
+        (len / min_per_task.max(1)).clamp(1, cap.max(1)).min(len)
+    };
+    let base = len / num;
+    let extra = len % num;
+    let mut start = 0;
+    (0..num)
+        .map(|i| {
+            let end = start + base + usize::from(i < extra);
+            let r = start..end;
+            start = end;
+            r
+        })
+        .collect()
+}
+
+/// The parts one batched operation's input of `len` elements is split into, one task each.
+fn batch_op_ranges(len: usize) -> Vec<std::ops::Range<usize>> {
+    split_batch(
+        len,
+        batch_op_task_cap(),
+        BATCH_OP_SPLIT_MIN_LEN,
+        BATCH_OP_MIN_PER_TASK,
+    )
+}
+
 /// This trait is used to represent the input to a batched LamellarArray element-wise operation.
 ///
 /// # Contents
@@ -666,28 +748,10 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a [T] {
     fn as_op_input(self) -> (Vec<OpInputEnum<'a, T>>, usize) {
         // println!("slice as op input");
         let len = self.len();
-        let mut iters = vec![];
-        if len == 0 {
-            return (iters, len);
-        }
-        let num = if len < 1000 {
-            1
-        } else {
-            match config().batch_op_threads {
-                Some(n) => n,
-                None => std::cmp::max(1, config().threads / 2),
-            }
-        };
-        let num_per_batch = len / num;
-        for i in 0..num {
-            let temp = &self[(i * num_per_batch)..((i + 1) * num_per_batch)];
-            iters.push(OpInputEnum::Slice(temp));
-        }
-        let rem = len % num_per_batch;
-        if rem > 0 {
-            let temp = &self[(num * num_per_batch)..];
-            iters.push(OpInputEnum::Slice(temp));
-        }
+        let iters = batch_op_ranges(len)
+            .into_iter()
+            .map(|r| OpInputEnum::Slice(&self[r]))
+            .collect();
         (iters, len)
     }
 }
@@ -721,34 +785,8 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a mut [T] {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn as_op_input(self) -> (Vec<OpInputEnum<'a, T>>, usize) {
         // println!("slice as mut op input");
-        let len = self.len();
-        let mut iters = vec![];
-        if len == 0 {
-            return (iters, len);
-        }
-
-        if len == 0 {
-            return (iters, len);
-        }
-        let num = if len < 1000 {
-            1
-        } else {
-            match config().batch_op_threads {
-                Some(n) => n,
-                None => std::cmp::max(1, config().threads / 2),
-            }
-        };
-        let num_per_batch = len / num;
-        for i in 0..num {
-            let temp = &self[(i * num_per_batch)..((i + 1) * num_per_batch)];
-            iters.push(OpInputEnum::Slice(temp));
-        }
-        let rem = len % num_per_batch;
-        if rem > 0 {
-            let temp = &self[(num * num_per_batch)..];
-            iters.push(OpInputEnum::Slice(temp));
-        }
-        (iters, len)
+        let slice: &'a [T] = self;
+        slice.as_op_input()
     }
 }
 
@@ -773,24 +811,10 @@ impl<'a, T: Dist> OpInput<'a, T> for Vec<T> {
     fn as_op_input(self) -> (Vec<OpInputEnum<'a, T>>, usize) {
         // println!("vec as op input");
         let len = self.len();
-        if len == 0 {
-            return (vec![], len);
-        }
-        let num = if len < 1000 {
-            1
-        } else {
-            match config().batch_op_threads {
-                Some(n) => n,
-                None => std::cmp::max(1, config().threads / 2),
-            }
-        };
-        let num_per_batch = len / num;
-        let iters = self
-            .chunks(num_per_batch)
-            .map(|c| OpInputEnum::Vec(c.to_vec()))
-            .collect::<_>();
-
-        // iters.reverse(); //the indice slices get pushed in from the back, but we want to return in order
+        let iters = batch_op_ranges(len)
+            .into_iter()
+            .map(|r| OpInputEnum::Vec(self[r].to_vec()))
+            .collect();
         (iters, len)
     }
 }
@@ -881,7 +905,6 @@ impl<'a, T: Dist> OpInput<'a, T> for Vec<T> {
 impl<'a, T: Dist> OpInput<'a, T> for &'a LocalLockLocalData<T> {
     // //#[tracing::instrument(skip_all)]
     fn as_op_input(self) -> (Vec<OpInputEnum<'a, T>>, usize) {
-        // println!("LocalLockLocalData as_op_input {:?}", self.deref());
         let len = self.len();
         let mut iters = vec![];
         if len == 0 {
@@ -889,28 +912,8 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a LocalLockLocalData<T> {
         }
         let my_pe = self.array.my_pe();
         if let Some(_start_index) = self.array.array.inner.start_index_for_pe(my_pe) {
-            let num = if len < 1000 {
-                1
-            } else {
-                match config().batch_op_threads {
-                    Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 2),
-                }
-            };
-            let num_per_batch = len / num;
-            // println!("num: {} len {:?} npb {:?}", num, len, num_per_batch);
-            for i in 0..num {
-                // let sub_array = self.sub_array((start_index+(i*num_per_batch))..(start_index+((i+1)*num_per_batch)));
-                let sub_data = self
-                    .clone()
-                    .into_sub_data(i * num_per_batch, (i + 1) * num_per_batch);
-                // println!("sub_data: {:?}", sub_data.deref());
-                iters.push(OpInputEnum::LocalLockLocalData(sub_data));
-            }
-            let rem = len % num_per_batch;
-            if rem > 0 {
-                // let sub_array = self.sub_array((start_index+(num*num_per_batch))..(start_index+(num*num_per_batch) + rem));
-                let sub_data = self.clone().into_sub_data(num * num_per_batch, len);
+            for r in batch_op_ranges(len) {
+                let sub_data = self.clone().into_sub_data(r.start, r.end);
                 iters.push(OpInputEnum::LocalLockLocalData(sub_data));
             }
         }
@@ -921,7 +924,6 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a LocalLockLocalData<T> {
 impl<'a, T: Dist> OpInput<'a, T> for &'a GlobalLockLocalData<T> {
     // //#[tracing::instrument(skip_all)]
     fn as_op_input(self) -> (Vec<OpInputEnum<'a, T>>, usize) {
-        // println!("GlobalLockLocalData as_op_input");
         let len = self.len();
         let mut iters = vec![];
         if len == 0 {
@@ -929,31 +931,11 @@ impl<'a, T: Dist> OpInput<'a, T> for &'a GlobalLockLocalData<T> {
         }
         let my_pe = self.array.my_pe();
         if let Some(_start_index) = self.array.array.inner.start_index_for_pe(my_pe) {
-            let num = if len < 1000 {
-                1
-            } else {
-                match config().batch_op_threads {
-                    Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 2),
-                }
-            };
-            let num_per_batch = len / num;
-            // println!("num: {} len {:?} npb {:?}", num, len, num_per_batch);
-            for i in 0..num {
-                // let sub_array = self.sub_array((start_index+(i*num_per_batch))..(start_index+((i+1)*num_per_batch)));
-                let sub_data = self
-                    .clone()
-                    .into_sub_data(i * num_per_batch, (i + 1) * num_per_batch);
-                iters.push(OpInputEnum::GlobalLockLocalData(sub_data));
-            }
-            let rem = len % num_per_batch;
-            if rem > 0 {
-                // let sub_array = self.sub_array((start_index+(num*num_per_batch))..(start_index+(num*num_per_batch) + rem));
-                let sub_data = self.clone().into_sub_data(num * num_per_batch, len);
+            for r in batch_op_ranges(len) {
+                let sub_data = self.clone().into_sub_data(r.start, r.end);
                 iters.push(OpInputEnum::GlobalLockLocalData(sub_data));
             }
         }
-
         (iters, len)
     }
 }
@@ -993,8 +975,6 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for AtomicLocalData<T> {
 impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__GenericAtomicLocalData<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn as_op_input(self) -> (Vec<OpInputEnum<'a, T>>, usize) {
-        // let slice = unsafe { self.__local_as_slice() };
-
         let local_data = self.clone();
         let len = local_data.len();
         let mut iters = vec![];
@@ -1003,24 +983,8 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__GenericAtomicLocalData<T> {
         }
         let my_pe = self.array.my_pe();
         if let Some(_start_index) = self.array.array.inner.start_index_for_pe(my_pe) {
-            let num = if len < 1000 {
-                1
-            } else {
-                match config().batch_op_threads {
-                    Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 2),
-                }
-            };
-            let num_per_batch = len / num;
-            for i in 0..num {
-                // let sub_array = self.sub_array((start_index+(i*num_per_batch))..(start_index+((i+1)*num_per_batch)));
-                let sub_data = local_data.sub_data(i * num_per_batch, (i + 1) * num_per_batch);
-                iters.push(OpInputEnum::GenericAtomicLocalData(sub_data));
-            }
-            let rem = len % num_per_batch;
-            if rem > 0 {
-                // let sub_array = self.sub_array((start_index+(num*num_per_batch))..(start_index+(num*num_per_batch) + rem));
-                let sub_data = local_data.sub_data(num * num_per_batch, len);
+            for r in batch_op_ranges(len) {
+                let sub_data = local_data.sub_data(r.start, r.end);
                 iters.push(OpInputEnum::GenericAtomicLocalData(sub_data));
             }
         }
@@ -1037,9 +1001,6 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for __GenericAtomicLocalData<T> {
 impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__NativeAtomicLocalData<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn as_op_input(self) -> (Vec<OpInputEnum<'a, T>>, usize) {
-        // let slice = unsafe { self.__local_as_slice() };
-        // let len = slice.len();
-        // let local_data = self.local_data();
         let local_data = self.clone();
         let len = local_data.len();
         let mut iters = vec![];
@@ -1048,28 +1009,8 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__NativeAtomicLocalData<T> {
         }
         let my_pe = self.array.my_pe();
         if let Some(_start_index) = self.array.array.inner.start_index_for_pe(my_pe) {
-            let num = if len < 1000 {
-                1
-            } else {
-                match config().batch_op_threads {
-                    Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 2),
-                }
-            };
-            let num_per_batch = len / num;
-            // println!("num: {} len {:?} npb {:?}", num, len, num_per_batch);
-            for i in 0..num {
-                // let sub_array = self.sub_array((start_index+(i*num_per_batch))..(start_index+((i+1)*num_per_batch)));
-                let sub_data = local_data.sub_data(i * num_per_batch, (i + 1) * num_per_batch);
-                // for j in sub_data.clone().into_iter() {
-                //     println!("{:?} {:?}",i, j);
-                // }
-                iters.push(OpInputEnum::NativeAtomicLocalData(sub_data));
-            }
-            let rem = len % num_per_batch;
-            if rem > 0 {
-                // let sub_array = self.sub_array((start_index+(num*num_per_batch))..(start_index+(num*num_per_batch) + rem));
-                let sub_data = local_data.sub_data(num * num_per_batch, len);
+            for r in batch_op_ranges(len) {
+                let sub_data = local_data.sub_data(r.start, r.end);
                 iters.push(OpInputEnum::NativeAtomicLocalData(sub_data));
             }
         }
@@ -1086,9 +1027,6 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for __NativeAtomicLocalData<T> {
 impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__NetworkAtomicLocalData<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn as_op_input(self) -> (Vec<OpInputEnum<'a, T>>, usize) {
-        // let slice = unsafe { self.__local_as_slice() };
-        // let len = slice.len();
-        // let local_data = self.local_data();
         let local_data = self.clone();
         let len = local_data.len();
         let mut iters = vec![];
@@ -1097,28 +1035,8 @@ impl<'a, T: Dist + ElementOps> OpInput<'a, T> for &__NetworkAtomicLocalData<T> {
         }
         let my_pe = self.array.my_pe();
         if let Some(_start_index) = self.array.array.inner.start_index_for_pe(my_pe) {
-            let num = if len < 1000 {
-                1
-            } else {
-                match config().batch_op_threads {
-                    Some(n) => n,
-                    None => std::cmp::max(1, config().threads / 2),
-                }
-            };
-            let num_per_batch = len / num;
-            // println!("num: {} len {:?} npb {:?}", num, len, num_per_batch);
-            for i in 0..num {
-                // let sub_array = self.sub_array((start_index+(i*num_per_batch))..(start_index+((i+1)*num_per_batch)));
-                let sub_data = local_data.sub_data(i * num_per_batch, (i + 1) * num_per_batch);
-                // for j in sub_data.clone().into_iter() {
-                //     println!("{:?} {:?}",i, j);
-                // }
-                iters.push(OpInputEnum::NetworkAtomicLocalData(sub_data));
-            }
-            let rem = len % num_per_batch;
-            if rem > 0 {
-                // let sub_array = self.sub_array((start_index+(num*num_per_batch))..(start_index+(num*num_per_batch) + rem));
-                let sub_data = local_data.sub_data(num * num_per_batch, len);
+            for r in batch_op_ranges(len) {
+                let sub_data = local_data.sub_data(r.start, r.end);
                 iters.push(OpInputEnum::NetworkAtomicLocalData(sub_data));
             }
         }
@@ -1217,3 +1135,78 @@ impl ArrayOps for bool {}
 impl ElementBitWiseOps for bool {}
 impl ElementCompareEqOps for bool {}
 impl ElementCompareEqOps for Option<bool> {}
+
+#[cfg(test)]
+mod split_batch_tests {
+    use super::split_batch;
+
+    // contiguous, covering 0..len, no empty part, lengths within one of each other
+    fn check(len: usize, cap: usize, min_len: usize, min: usize) -> Vec<std::ops::Range<usize>> {
+        let r = split_batch(len, cap, min_len, min);
+        let ctx = format!("len {len} cap {cap} min_len {min_len} min {min}: {r:?}");
+        let mut next = 0;
+        for p in r.iter() {
+            assert_eq!(p.start, next, "{ctx}");
+            assert!(p.end > p.start, "empty part: {ctx}");
+            next = p.end;
+        }
+        assert_eq!(next, len, "{ctx}");
+        let lens = r.iter().map(|p| p.len());
+        if let (Some(lo), Some(hi)) = (lens.clone().min(), lens.max()) {
+            assert!(hi - lo <= 1, "unbalanced: {ctx}");
+        }
+        r
+    }
+
+    #[test]
+    fn empty_input_has_no_parts() {
+        assert!(check(0, 8, 0, 1).is_empty());
+        assert!(check(0, 0, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn cap_larger_than_len() {
+        // the old split divided by zero here (len / cap == 0)
+        assert_eq!(check(5, 64, 0, 1).len(), 5);
+        assert_eq!(check(1, 64, 0, 1), vec![0..1]);
+        assert_eq!(check(1000, 4096, 0, 1).len(), 1000);
+        assert_eq!(check(1000, 4096, 1000, 250).len(), 4);
+    }
+
+    #[test]
+    fn cap_zero_counts_as_one() {
+        // LAMELLAR_BATCH_OP_THREADS=0: the old split divided by zero
+        assert_eq!(check(10_000, 0, 1000, 250), vec![0..10_000]);
+        assert_eq!(check(7, 0, 0, 0), vec![0..7]);
+    }
+
+    #[test]
+    fn exactly_divisible() {
+        assert_eq!(
+            check(8000, 4, 1000, 1000),
+            vec![0..2000, 2000..4000, 4000..6000, 6000..8000]
+        );
+        assert_eq!(check(12, 3, 0, 1), vec![0..4, 4..8, 8..12]);
+    }
+
+    #[test]
+    fn with_remainder() {
+        assert_eq!(check(10, 3, 0, 1), vec![0..4, 4..7, 7..10]);
+        assert_eq!(check(10_007, 2, 1000, 250), vec![0..5004, 5004..10_007]);
+        // the old split gave 64 parts of 15 and one of 40 here, a `Vec` input 66 parts of 15 and one of 10
+        assert_eq!(check(1000, 64, 0, 1).len(), 64);
+    }
+
+    #[test]
+    fn sized_by_work() {
+        // below min_len: one part, whatever the cap
+        assert_eq!(check(999, 32, 1000, 250), vec![0..999]);
+        // from min_len: one part per min_per_task elements, up to the cap
+        assert_eq!(check(1000, 32, 1000, 250).len(), 4);
+        assert_eq!(check(1999, 32, 1000, 250).len(), 7);
+        assert_eq!(check(8000, 32, 1000, 250).len(), 32);
+        assert_eq!(check(1_000_000, 32, 1000, 250).len(), 32);
+        assert_eq!(check(1000, 2, 1000, 250).len(), 2);
+        assert_eq!(check(1_000_000, 2, 1000, 250).len(), 2);
+    }
+}
