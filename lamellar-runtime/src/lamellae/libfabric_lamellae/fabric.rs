@@ -343,6 +343,122 @@ pub(crate) struct CommGroup {
 unsafe impl Send for CommGroup {}
 unsafe impl Sync for CommGroup {}
 
+/// LFWAIT1-COST1: successful polls of `wait_for_cntr` between two reads of the counter's error count.
+const CNTR_ERR_CHECK_POLLS: u32 = 64;
+
+/// The loop of `CommGroup::wait_for_cntr`, separated from libfabric so it can be unit tested. `read` is the cheap
+/// locked counter read; `try_poll(check_err)` progresses and returns the success count, `None` on lock contention, or
+/// `Err(failed)` when `check_err` was set and the error count is non-zero. Returns `Err(failed)` instead of finishing
+/// once an error is seen.
+///
+/// Why reading the error count only every [`CNTR_ERR_CHECK_POLLS`] polls cannot miss an error (AUDIT-LFWAIT1): a
+/// failed operation is counted in `pending` but never in the success count, so `cur_cnt < expected_cnt` holds for
+/// the rest of this wait and the loop cannot finish. It keeps polling, and the poll count reaches the next multiple
+/// within [`CNTR_ERR_CHECK_POLLS`] successful polls, where the error count is read and returned. A wait that does
+/// finish saw every operation it waited for succeed, so skipping the read there loses nothing. The check is
+/// periodic, not tied to a stall of the success count, so other threads' completions on the same counter cannot
+/// postpone it.
+fn cntr_wait_loop(
+    pending: &AtomicU64,
+    mut read: impl FnMut() -> u64,
+    mut try_poll: impl FnMut(bool) -> Option<Result<u64, u64>>,
+) -> Result<(), u64> {
+    let mut prev_expected_cnt = pending.load(Ordering::SeqCst);
+    let mut old_cnt = read();
+    let mut expected_cnt = pending.load(Ordering::SeqCst);
+    let mut cur_cnt = read();
+    let mut polls: u32 = 0;
+
+    while cur_cnt < expected_cnt || prev_expected_cnt < expected_cnt || cur_cnt != old_cnt {
+        prev_expected_cnt = expected_cnt;
+        old_cnt = cur_cnt;
+
+        loop {
+            let check_err = polls % CNTR_ERR_CHECK_POLLS == CNTR_ERR_CHECK_POLLS - 1;
+            if let Some(r) = try_poll(check_err) {
+                polls = polls.wrapping_add(1);
+                cur_cnt = r?;
+                break;
+            }
+            std::thread::yield_now();
+        }
+        expected_cnt = pending.load(Ordering::SeqCst);
+        std::thread::yield_now();
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod cntr_wait_tests {
+    use super::{CNTR_ERR_CHECK_POLLS, cntr_wait_loop};
+    use std::cell::Cell;
+    use std::sync::atomic::AtomicU64;
+
+    /// A fake counter: `ops` issued, `ok` of them complete one per poll, the rest fail. Returns the wait's result,
+    /// the number of successful polls and the number of error-count reads.
+    fn run(ops: u64, ok: u64, contended_every: u32) -> (Result<(), u64>, u32, u32) {
+        let pending = AtomicU64::new(ops);
+        let done = Cell::new(0u64);
+        let (polls, err_reads, tries) = (Cell::new(0u32), Cell::new(0u32), Cell::new(0u32));
+        let res = cntr_wait_loop(
+            &pending,
+            || done.get(),
+            |check_err| {
+                tries.set(tries.get() + 1);
+                if contended_every != 0 && tries.get() % contended_every == 0 {
+                    return None;
+                }
+                polls.set(polls.get() + 1);
+                if done.get() < ok {
+                    done.set(done.get() + 1);
+                }
+                if check_err {
+                    err_reads.set(err_reads.get() + 1);
+                    let failed = ops - ok;
+                    // the fake reports a failure only once the successful ones have finished
+                    if failed != 0 && done.get() == ok {
+                        return Some(Err(failed));
+                    }
+                }
+                Some(Ok(done.get()))
+            },
+        );
+        (res, polls.get(), err_reads.get())
+    }
+
+    #[test]
+    fn all_succeed_finishes_without_error_reads_on_short_waits() {
+        let (res, polls, err_reads) = run(3, 3, 0);
+        assert_eq!(res, Ok(()));
+        assert!(polls < CNTR_ERR_CHECK_POLLS);
+        assert_eq!(err_reads, 0);
+    }
+
+    #[test]
+    fn long_wait_reads_error_count_periodically() {
+        let n = 10 * CNTR_ERR_CHECK_POLLS as u64;
+        let (res, polls, err_reads) = run(n, n, 0);
+        assert_eq!(res, Ok(()));
+        assert_eq!(err_reads, polls / CNTR_ERR_CHECK_POLLS);
+    }
+
+    #[test]
+    fn failed_op_is_reported_not_hung() {
+        for (ops, ok) in [(1, 0), (5, 4), (1000, 999)] {
+            let (res, polls, _) = run(ops, ok, 0);
+            assert_eq!(res, Err(ops - ok));
+            // seen within one check period of the success count stalling
+            assert!(polls as u64 <= ok + CNTR_ERR_CHECK_POLLS as u64);
+        }
+    }
+
+    #[test]
+    fn failed_op_is_reported_under_lock_contention() {
+        let (res, _, _) = run(10, 7, 2);
+        assert_eq!(res, Err(3));
+    }
+}
+
 impl CommGroup {
     fn wait_for_join_event(&self, ctx: *mut std::ffi::c_void) {
         // `fi_eq_read` targets `self.eq`, a separate fabric object from the CQ -- it needs
@@ -567,27 +683,33 @@ impl CommGroup {
     /// `self.lock` like `progress()`; unlocked reads raced the CQ path and double-freed
     /// coll work items (glibc heap corruption). Returns None on lock contention.
     ///
-    /// AUDIT-LFWAIT1: also reads the counter's error count, and panics (the way `progress` reports a CQ error) once
-    /// an operation counted on it has failed. A failed operation never increments the success count, so a wait for
-    /// `cntr >= pending` would spin forever, and every later blocking op, `wait_all` and barrier with it, whenever the
-    /// error is not seen as a CQ error entry by this thread (the provider reports it on the counter only, or another
-    /// thread's `progress` read the entry). It runs only on the polling path, after the cheap first check in
-    /// `wait_for_cntr` found work outstanding: one `fi_cntr_readerr` more per poll, under the lock already held.
-    fn try_progress_read_cntr(&self, cntr: *mut libfabric_sys::fid_cntr, dir: &str) -> Option<u64> {
+    /// AUDIT-LFWAIT1: with `check_err` it also reads the counter's error count and returns it as `Err` once an
+    /// operation counted on it has failed (the caller panics). A failed operation never increments the success count,
+    /// so a wait for `cntr >= pending` would otherwise spin forever, and every later blocking op, `wait_all` and barrier
+    /// with it, whenever the error is not seen as a CQ error entry by this thread (the provider reports it on the counter
+    /// only, or another thread's `progress` read the entry).
+    ///
+    /// LFWAIT1-COST1: `fi_cntr_readerr` is not a plain memory read. In the util counter (rxm) it runs
+    /// `cntr->progress` first, a full endpoint progress pass, just like `fi_cntr_read`. Reading it on every poll cost
+    /// about 4% of the barrier, so `wait_for_cntr` asks for it only every [`CNTR_ERR_CHECK_POLLS`] polls.
+    fn try_progress_read_cntr(
+        &self,
+        cntr: *mut libfabric_sys::fid_cntr,
+        check_err: bool,
+    ) -> Option<Result<u64, u64>> {
         let _lock = self.lock.try_lock()?;
         self.progress();
         // SAFETY: `cntr` is one of this CommGroup's open counters (`put_cntr`/`get_cntr`), and `self.lock` is held, as
         // every counter access needs (see above).
         let done = unsafe { libfabric_sys::inlined_fi_cntr_read(cntr) as u64 };
-        // SAFETY: as for `fi_cntr_read` just above.
-        let failed = unsafe { libfabric_sys::inlined_fi_cntr_readerr(cntr) };
-        if failed != 0 {
-            panic!(
-                "libfabric: {failed} {dir} operation(s) completed in error, so waiting for them would never end ({})",
-                self.decode_cq_error()
-            );
+        if check_err {
+            // SAFETY: as for `fi_cntr_read` just above.
+            let failed = unsafe { libfabric_sys::inlined_fi_cntr_readerr(cntr) };
+            if failed != 0 {
+                return Some(Err(failed));
+            }
         }
-        Some(done)
+        Some(Ok(done))
     }
 
     fn read_cntr_locked(&self, cntr: *mut libfabric_sys::fid_cntr) -> u64 {
@@ -599,25 +721,16 @@ impl CommGroup {
     // timeout, starving other waiters -- the old starvation hang). Whoever gets the lock
     // progresses the CQ and reads the cntr; everyone else yields and retries.
     fn wait_for_cntr(&self, pending: &AtomicU64, cntr: *mut libfabric_sys::fid_cntr, dir: &str) {
-        let mut prev_expected_cnt = pending.load(Ordering::SeqCst);
-        let mut old_cnt = self.read_cntr_locked(cntr);
-        let mut expected_cnt = pending.load(Ordering::SeqCst);
-        let mut cur_cnt = self.read_cntr_locked(cntr);
-
-        while cur_cnt < expected_cnt || prev_expected_cnt < expected_cnt || cur_cnt != old_cnt {
-            prev_expected_cnt = expected_cnt;
-            old_cnt = cur_cnt;
-
-            loop {
-                // AUDIT-LFWAIT1: panics if an operation on this counter failed
-                if let Some(c) = self.try_progress_read_cntr(cntr, dir) {
-                    cur_cnt = c;
-                    break;
-                }
-                std::thread::yield_now();
-            }
-            expected_cnt = pending.load(Ordering::SeqCst);
-            std::thread::yield_now();
+        let res = cntr_wait_loop(
+            pending,
+            || self.read_cntr_locked(cntr),
+            |check_err| self.try_progress_read_cntr(cntr, check_err),
+        );
+        if let Err(failed) = res {
+            panic!(
+                "libfabric: {failed} {dir} operation(s) completed in error, so waiting for them would never end ({})",
+                self.decode_cq_error()
+            );
         }
     }
 
