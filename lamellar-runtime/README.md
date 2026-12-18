@@ -344,20 +344,37 @@ source lamellar_env.sh
 
 ### UCX and libfabric environment setup
 
-When UCX and libfabric support are linked into the same program, UCX's load-time
-memory hooks can invalidate libfabric's memory-registration cache. Self-launched
-`#[lamellar::main]` programs using `libfabric*` or `rofi_c` set `UCX_MEM_EVENTS=no`
-in the child environment unless it was already set. If hooks are explicitly
-left enabled and no `FI_MR_CACHE_MONITOR` or `FI_MR_CACHE_MAX_COUNT` override was
-provided, the launcher instead sets child `FI_MR_CACHE_MAX_COUNT=0`.
+When UCX and libfabric support are linked into the same program (`enable-ucx` or
+`enable-ucx-basic` together with `enable-libfabric*` or `enable-rofi-c`), the UCX
+library installs memory hooks while the program loads, before `main`, whichever
+backend is chosen afterwards. Those hooks break libfabric's memory-registration
+cache and can produce wrong results, so they must be switched off for the
+`libfabric*` and `rofi_c` backends. That is only possible in the environment the
+program starts with; Lamellar never changes it at runtime.
 
-External launchers, already-launched processes, `#[lamellar::test]`, and dynamic
-backend choices missed by the launcher must receive these settings **before
-process startup**, for example by exporting `UCX_MEM_EVENTS=no` (or
-`FI_MR_CACHE_MAX_COUNT=0`) in the job environment. Runtime initialization now
-rejects the conflicting default configuration rather than mutating process
-environment after PMI or application threads may have started. Explicit MR-cache
-overrides remain the user's responsibility.
+- **Self-launched** `#[lamellar::main]` programs (run without `srun`, `prterun` or
+  `mpirun`): the built-in launcher sets `UCX_MEM_EVENTS=no` for the PEs it starts
+  when the backend is `libfabric*` or `rofi_c`, unless it is already set. If
+  hooks are explicitly left enabled and no `FI_MR_CACHE_MONITOR` or
+  `FI_MR_CACHE_MAX_COUNT` override was provided, it instead sets
+  `FI_MR_CACHE_MAX_COUNT=0` for them.
+- **`srun`, `prterun`, `mpirun`, `#[lamellar::test]`**: export the setting yourself
+  so every PE gets it, for example
+  ```
+  export UCX_MEM_EVENTS=no
+  srun ... ./program                      # with --export=<list>, add UCX_MEM_EVENTS=no
+  prterun -x UCX_MEM_EVENTS ... ./program
+  mpirun -x UCX_MEM_EVENTS ... ./program  # Open MPI; MPICH/Hydra: -genv UCX_MEM_EVENTS no
+  ```
+  If none of `UCX_MEM_EVENTS`, `UCX_MEM_MMAP_HOOK_MODE`, `FI_MR_CACHE_MONITOR` and
+  `FI_MR_CACHE_MAX_COUNT` is set, the world builder stops with an error that says
+  this before the fabric starts. If the hooks are enabled explicitly (for example
+  `UCX_MEM_EVENTS=yes`) without an MR-cache override, or a shared system UCX
+  (`UCX_DIR`) is used with them on, the libfabric fabric refuses to open.
+  `FI_MR_CACHE_MAX_COUNT=0` (cache off) also avoids the conflict, at a cost.
+  Explicit MR-cache overrides remain the user's responsibility.
+- **UCX backend**: `LAMELLAR_BACKEND=ucx` (the default when it is compiled in)
+  needs none of this and keeps UCX's hooks.
 
 For self-launched `libfabric*` programs, an unset `FI_MR_CACHE_MAX_SIZE` defaults
 to the launching parent's physical memory. On heterogeneous allocations, set it

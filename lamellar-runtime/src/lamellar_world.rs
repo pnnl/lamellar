@@ -724,6 +724,32 @@ fn backend_has_own_pmi(backend: &Backend) -> bool {
     }
 }
 
+/// The `LAMELLAR_BACKEND` name of `backend` if it opens a libfabric endpoint (the libfabric backends and rofi_c).
+#[cfg(all(
+    any(feature = "enable-ucx-basic", feature = "enable-ucx"),
+    any(
+        feature = "enable-libfabric-safe-basic",
+        feature = "enable-libfabric-basic",
+        feature = "enable-libfabric",
+        feature = "enable-rofi-c"
+    )
+))]
+// the deprecated libfabric-basic / libfabric-safe-basic still start until 0.10
+#[allow(deprecated)]
+fn libfabric_family_backend(backend: &Backend) -> Option<&'static str> {
+    match backend {
+        #[cfg(feature = "enable-rofi-c")]
+        Backend::RofiC => Some("rofi_c"),
+        #[cfg(feature = "enable-libfabric-basic")]
+        Backend::LibfabricBasic => Some("libfabric-basic"),
+        #[cfg(feature = "enable-libfabric")]
+        Backend::Libfabric => Some("libfabric"),
+        #[cfg(feature = "enable-libfabric-safe-basic")]
+        Backend::LibfabricSafeBasic => Some("libfabric-safe-basic"),
+        _ => None,
+    }
+}
+
 /// An implementation of the Builder design pattern, used to construct an instance of a LamellarWorld.
 ///
 /// Allows for customizing the way the world is built.
@@ -1048,6 +1074,19 @@ impl LamellarWorldBuilder {
             self.primary_lamellae,
             Backend::Local | Backend::ShmemDistEmu | Backend::Shmem
         );
+        // UCX-LF-COEXIST1: UCX's load-time memory hooks break libfabric's MR cache; say what to set before anything starts
+        #[cfg(all(
+            any(feature = "enable-ucx-basic", feature = "enable-ucx"),
+            any(
+                feature = "enable-libfabric-safe-basic",
+                feature = "enable-libfabric-basic",
+                feature = "enable-libfabric",
+                feature = "enable-rofi-c"
+            )
+        ))]
+        if let Some(name) = libfabric_family_backend(&self.primary_lamellae) {
+            crate::lamellae::comm::ofi_mr_cache::check_ucx_hooks_before_start(name);
+        }
         if !single_node {
             // ask the process manager which PEs share this node, once, for every network backend: the executor threads of
             // co-located PEs must not all pin to the same cores, and no backend should have to remember to say so

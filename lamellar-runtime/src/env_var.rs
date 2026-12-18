@@ -145,6 +145,12 @@
 //!   target PE. For example `bulk:65536`
 //! - `LAMELLAR_UCX_FENCE_PUT_MAX` - (ucx backend) a blocking put of at most this many bytes is preceded by a `ucp_worker_fence`, so UCX does not
 //!   reorder it behind earlier small puts to the same peer, default: 8, 0 turns the fence off
+//! - `UCX_MEM_EVENTS` (UCX's own variable) - in a build with UCX and a libfabric-based backend (`libfabric*`, `rofi_c`), UCX
+//!   installs memory hooks while the program loads, whichever backend runs, and they break libfabric's memory-registration
+//!   cache. Starting a libfabric-based backend there fails with an error, before the fabric starts, unless `UCX_MEM_EVENTS=no`
+//!   (or `UCX_MEM_MMAP_HOOK_MODE=none`, or an explicit `FI_MR_CACHE_MONITOR` / `FI_MR_CACHE_MAX_COUNT`) is in the environment
+//!   the program starts with. Export it for `srun`, `prterun` and `mpirun` launches; the self-launching `#[lamellar::main]`
+//!   sets it for the PEs it starts. Lamellar never changes it itself. The `ucx` backends keep UCX's hooks
 //! - `LAMELLAR_UCC_OOB_INIT_BUFFER_SIZE` - bytes per PE of the buffer UCC uses to exchange its out-of-band bootstrap data, default: 16384
 //! - `LAMELLAR_CMD_BUF` - the batched command queue's buffers, `<len>[:<cnt>]`: commands per buffer and buffers per PE, default: `50000:2`
 //!   (only used with `LAMELLAR_CMD_QUEUE=batched`)
