@@ -1144,6 +1144,10 @@ name = "array_batch_add"
 path = "examples/array_examples/array_batch_add.rs"
 
 [[example]]
+name = "batch_op_latency"
+path = "examples/array_examples/batch_op_latency.rs"
+
+[[example]]
 name = "array_ops"
 path = "examples/array_examples/array_ops.rs"
 
