@@ -946,7 +946,7 @@ impl Ofi {
         };
 
         my_pmi
-            .put(&format!("epname"), &address_bytes)
+            .put("epname", &address_bytes)
             .expect("PMI put failed during epname exchange");
         my_pmi
             .exchange()
@@ -957,7 +957,7 @@ impl Ofi {
             .iter()
             .map(|r| {
                 my_pmi
-                    .get(&format!("epname"), &r)
+                    .get("epname", &r)
                     .expect("PMI get failed during epname exchange")
             })
             .collect();
@@ -2233,10 +2233,12 @@ impl Ofi {
     pub(crate) fn local_addr(&self, remote_pe: usize, remote_addr: usize) -> usize {
         self.alloc_manager
             .local_addr(remote_pe, remote_addr)
-            .expect(&format!(
-                "Local address not found from remote PE {}, remote addr: {:x}",
-                remote_pe, remote_addr
-            ))
+            .unwrap_or_else(|| {
+                panic!(
+                    "Local address not found from remote PE {}, remote addr: {:x}",
+                    remote_pe, remote_addr
+                )
+            })
     }
 
     pub(crate) fn one_sided_alloc_from_remote_pe_and_addr(
@@ -2264,7 +2266,7 @@ impl Ofi {
     pub(crate) fn remote_addr(&self, pe: usize, local_addr: usize) -> usize {
         self.alloc_manager
             .remote_addr(pe, local_addr)
-            .expect(&format!("Remote address not found for PE {}", pe))
+            .unwrap_or_else(|| panic!("Remote address not found for PE {}", pe))
     }
 
     /// One-sided operations only (see [`CommGroup::wait_rma`]); does not wait for collectives.
@@ -3245,10 +3247,10 @@ impl LibfabricBasicAlloc {
             }
             return;
         }
-        let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
-            "PE {} is not part of the sub allocation group",
-            pe
-        ));
+        let remote_alloc_info = self
+            .remote_allocs
+            .get(&pe)
+            .unwrap_or_else(|| panic!("PE {} is not part of the sub allocation group", pe));
 
         // SAFETY: the assert above bounds `offset + len * size_of::<T>()` by `num_bytes()`, so the address stays inside the remote allocation's registered range (it is a remote address and is only offset, never dereferenced locally).
         let mut remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
@@ -3363,10 +3365,10 @@ impl LibfabricBasicAlloc {
             }
             return;
         }
-        let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
-            "PE {} is not part of the sub allocation group",
-            pe
-        ));
+        let remote_alloc_info = self
+            .remote_allocs
+            .get(&pe)
+            .unwrap_or_else(|| panic!("PE {} is not part of the sub allocation group", pe));
 
         // SAFETY: the assert above bounds `offset + len * size_of::<T>()` by `num_bytes()`, so the address stays inside the remote allocation's registered range (it is a remote address and is only offset, never dereferenced locally).
         let mut remote_src_addr = unsafe { remote_alloc_info.mem_address.add(offset) };
@@ -3488,10 +3490,10 @@ impl LibfabricBasicAlloc {
             }
             return;
         }
-        let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
-            "PE {} is not part of the sub allocation group",
-            pe
-        ));
+        let remote_alloc_info = self
+            .remote_allocs
+            .get(&pe)
+            .unwrap_or_else(|| panic!("PE {} is not part of the sub allocation group", pe));
 
         // SAFETY: the assert above bounds `offset + len * size_of::<T>()` by `num_bytes()`, so the address stays inside the remote allocation's registered range (it is a remote address and is only offset, never dereferenced locally).
         let remote_src_addr = unsafe { remote_alloc_info.mem_address.add(offset) };
@@ -3531,10 +3533,10 @@ impl LibfabricBasicAlloc {
         }
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations, offset + 1 because atomics operate on a single element and we verifying we arent missaligned
-        let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
-            "PE {} is not part of the sub allocation group",
-            pe
-        ));
+        let remote_alloc_info = self
+            .remote_allocs
+            .get(&pe)
+            .unwrap_or_else(|| panic!("PE {} is not part of the sub allocation group", pe));
         let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
         let remote_key = remote_alloc_info.key();
 
@@ -3596,10 +3598,10 @@ impl LibfabricBasicAlloc {
 
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations, offset + 1 because atomics operate on a single element and we verifying we arent missaligned
-        let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
-            "PE {} is not part of the sub allocation group",
-            pe
-        ));
+        let remote_alloc_info = self
+            .remote_allocs
+            .get(&pe)
+            .unwrap_or_else(|| panic!("PE {} is not part of the sub allocation group", pe));
         let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
         let remote_key = remote_alloc_info.key();
 
@@ -3670,10 +3672,10 @@ impl LibfabricBasicAlloc {
 
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of::<T>() <= self.num_bytes());
-        let remote_alloc_info = self.remote_allocs.get(&pe).expect(&format!(
-            "PE {} is not part of the sub allocation group",
-            pe
-        ));
+        let remote_alloc_info = self
+            .remote_allocs
+            .get(&pe)
+            .unwrap_or_else(|| panic!("PE {} is not part of the sub allocation group", pe));
         let remote_dst_addr = unsafe { remote_alloc_info.mem_address().add(offset) };
         let remote_key = remote_alloc_info.key();
 
@@ -4055,11 +4057,13 @@ impl Drop for LibfabricBasicAlloc {
                 if rt_ref_count == 1 {
                     debug!(target: "libfabric-sys", "Freeing runtime LibfabricBasicAlloc: {:?}",  self);
 
-                    rt_alloc_table.free(*addr).expect(&format!(
-                        "[{:?}] Error removing from runtime alloc table {:x}",
-                        std::thread::current().id(),
-                        addr
-                    ));
+                    rt_alloc_table.free(*addr).unwrap_or_else(|e| {
+                        panic!(
+                            "[{:?}] Error removing from runtime alloc table {:x}: {e:?}",
+                            std::thread::current().id(),
+                            addr
+                        )
+                    });
                 }
                 if fabric_ref_count == 2 {
                     debug!(target: "libfabric-sys", "Dropping fabric LibfabricBasicAlloc from rt LibfabricBasicAlloc: {:?}", self);

@@ -232,10 +232,12 @@ impl CommMem for LibfabricSafeBasicComm {
     ) -> (CommAlloc, usize) {
         self.ofi
             .local_alloc_and_offset_from_remote_pe_and_addr(remote_pe, remote_addr)
-            .expect(&format!(
-                "local_alloc_and_offset_from_remote_pe_and_addr failed for pe: {} addr: {:x}",
-                remote_pe, remote_addr
-            ))
+            .unwrap_or_else(|| {
+                panic!(
+                    "local_alloc_and_offset_from_remote_pe_and_addr failed for pe: {} addr: {:x}",
+                    remote_pe, remote_addr
+                )
+            })
     }
 
     fn local_rt_alloc_from_local_addr(&self, addr: usize) -> AllocResult<CommAlloc> {

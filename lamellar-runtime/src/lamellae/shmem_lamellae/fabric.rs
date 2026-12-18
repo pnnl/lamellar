@@ -654,11 +654,13 @@ impl Drop for ShmemAlloc {
                 let rt_ref_count = self.decrement_rt_ref_count();
                 if rt_ref_count == 1 {
                     debug!(target: "shmem", "Dropping rt ShmemAlloc: {:?}", self);
-                    rt_alloc_table.free(*addr).expect(&format!(
-                        "[{:?}] Error removing from runtime alloc table {:x}",
-                        std::thread::current().id(),
-                        addr
-                    ));
+                    rt_alloc_table.free(*addr).unwrap_or_else(|e| {
+                        panic!(
+                            "[{:?}] Error removing from runtime alloc table {:x}: {e:?}",
+                            std::thread::current().id(),
+                            addr
+                        )
+                    });
                 }
                 if fabric_ref_count == 2 {
                     debug!(target: "shmem", "Dropping fabric ShmemAlloc: {:?}", self);
