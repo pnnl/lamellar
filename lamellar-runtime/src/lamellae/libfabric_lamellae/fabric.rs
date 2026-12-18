@@ -3479,7 +3479,7 @@ impl RemoteMemAddressInfo {
             mr_base: self.mr_base,
             virt_addr: self.virt_addr,
             len,
-            key: self.key.clone(),
+            key: self.key,
         }
     }
 }
@@ -3595,7 +3595,7 @@ impl Clone for LibfabricAlloc {
             same_node_bases: self.same_node_bases.clone(),
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
-            mr: self.mr.clone(),
+            mr: self.mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.clone(),
             remote_allocs: self.remote_allocs.clone(),
@@ -3759,7 +3759,7 @@ impl LibfabricAlloc {
             same_node_bases: self.shifted_same_node_bases(offset),
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
-            mr: self.mr.clone(),
+            mr: self.mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.start + offset..self.range.start + offset + data_bytes,
             remote_allocs: remote_allocs.clone(),
@@ -3816,7 +3816,7 @@ impl LibfabricAlloc {
             same_node_bases: self.same_node_bases.clone(),
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
-            mr: self.mr.clone(),
+            mr: self.mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.start..self.range.end - padding - std::mem::size_of::<AtomicUsize>(),
             fabric_ref_cnt_offset: self.fabric_ref_cnt_offset,
@@ -3863,7 +3863,7 @@ impl LibfabricAlloc {
             same_node_bases: self.shifted_same_node_bases(offset),
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
-            mr: self.mr.clone(),
+            mr: self.mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.start + offset..self.range.start + offset + len,
             remote_allocs,
@@ -4064,7 +4064,7 @@ impl LibfabricAlloc {
 
     #[expect(dead_code)]
     pub(crate) fn mr(&self) -> *mut libfabric_sys::fid_mr {
-        self.mr.clone()
+        self.mr
     }
 
     /// # Safety
@@ -4430,8 +4430,7 @@ impl LibfabricAlloc {
             unsafe { (*(*cg.info_entry).ep_attr).max_msg_size } / elem_size,
         );
         // SAFETY: `info_entry` points to the fi_info returned by libfabric at start-up and stays valid (with non-null attr sub-structs) for the lifetime of the comm group.
-        let rma_iov_limit = std::cmp::max(1, unsafe { (*(*cg.info_entry).tx_attr).rma_iov_limit }
-            as usize);
+        let rma_iov_limit = std::cmp::max(1, unsafe { (*(*cg.info_entry).tx_attr).rma_iov_limit });
 
         // Whole src_addr is one contiguous buffer (staged as a single pool block when
         // staged), so one lookup covers every segment in every batch below.
@@ -4551,8 +4550,7 @@ impl LibfabricAlloc {
             unsafe { (*(*cg.info_entry).ep_attr).max_msg_size } / elem_size,
         );
         // SAFETY: `info_entry` points to the fi_info returned by libfabric at start-up and stays valid (with non-null attr sub-structs) for the lifetime of the comm group.
-        let rma_iov_limit = std::cmp::max(1, unsafe { (*(*cg.info_entry).tx_attr).rma_iov_limit }
-            as usize);
+        let rma_iov_limit = std::cmp::max(1, unsafe { (*(*cg.info_entry).tx_attr).rma_iov_limit });
 
         let dst_ptr = dst_addr.as_mut_ptr();
         // Whole dst_addr is one contiguous buffer (staged as a single pool block when

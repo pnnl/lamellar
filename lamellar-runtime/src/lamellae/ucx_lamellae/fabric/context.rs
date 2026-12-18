@@ -99,11 +99,11 @@ impl Context {
             | ucp_params_field::UCP_PARAM_FIELD_ESTIMATED_NUM_PPN)
             .0 as u64;
         params.features = features.0 as u64;
-        params.estimated_num_eps = pmi.ranks().len() as usize;
+        params.estimated_num_eps = pmi.ranks().len();
         // Allow multiple workers to be created and used from different threads.
         // Setting this to 1 requests the UCP to support shared multi-threaded workers.
         params.mt_workers_shared = 1;
-        params.estimated_num_ppn = pmi.ranks_on_node(pmi.node()).len() as usize;
+        params.estimated_num_ppn = pmi.ranks_on_node(pmi.node()).len();
         params.request_size = 0;
         params.request_init = None;
         params.request_cleanup = None;

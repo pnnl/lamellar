@@ -278,7 +278,7 @@ impl CommGroup {
 
             self.progress();
             unsafe {
-                let ret = libfabric_sys::inlined_fi_cntr_wait(cntr, prev_expected_cnt as u64, -1);
+                let ret = libfabric_sys::inlined_fi_cntr_wait(cntr, prev_expected_cnt, -1);
                 if ret != 0 {
                     panic!(
                         "Error waiting on {} counter: {} ({})",
@@ -401,7 +401,7 @@ impl CommGroup {
         let cnt = self.put_cnt.fetch_add(1, Ordering::SeqCst) + 1;
         if blocking {
             unsafe {
-                let ret = libfabric_sys::inlined_fi_cntr_wait(self.put_cntr, cnt as u64, -1);
+                let ret = libfabric_sys::inlined_fi_cntr_wait(self.put_cntr, cnt, -1);
                 if ret != 0 {
                     panic!(
                         "Error waiting on put counter: {} ({})",
@@ -436,7 +436,7 @@ impl CommGroup {
 
         if blocking {
             unsafe {
-                let ret = libfabric_sys::inlined_fi_cntr_wait(self.get_cntr, new_cnt as u64, -1);
+                let ret = libfabric_sys::inlined_fi_cntr_wait(self.get_cntr, new_cnt, -1);
                 if ret != 0 {
                     panic!(
                         "Error waiting on get counter: {} ({})",
@@ -2625,7 +2625,7 @@ impl RemoteMemAddressInfo {
         Self {
             mem_address: unsafe { self.mem_address.add(start) },
             len,
-            key: self.key.clone(),
+            key: self.key,
         }
     }
 }
@@ -2737,7 +2737,7 @@ impl Clone for LibfabricBasicAlloc {
             same_node_bases: self.same_node_bases.clone(),
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
-            mr: self.mr.clone(),
+            mr: self.mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.clone(),
             remote_allocs: self.remote_allocs.clone(),
@@ -2901,7 +2901,7 @@ impl LibfabricBasicAlloc {
             same_node_bases: self.shifted_same_node_bases(offset),
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
-            mr: self.mr.clone(),
+            mr: self.mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.start + offset..self.range.start + offset + data_bytes,
             remote_allocs: remote_allocs.clone(),
@@ -2958,7 +2958,7 @@ impl LibfabricBasicAlloc {
             same_node_bases: self.same_node_bases.clone(),
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
-            mr: self.mr.clone(),
+            mr: self.mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.start..self.range.end - padding - std::mem::size_of::<AtomicUsize>(),
             fabric_ref_cnt_offset: self.fabric_ref_cnt_offset,
@@ -3005,7 +3005,7 @@ impl LibfabricBasicAlloc {
             same_node_bases: self.shifted_same_node_bases(offset),
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
-            mr: self.mr.clone(),
+            mr: self.mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.start + offset..self.range.start + offset + len,
             remote_allocs,
@@ -3206,7 +3206,7 @@ impl LibfabricBasicAlloc {
 
     #[expect(dead_code)]
     pub(crate) fn mr(&self) -> *mut libfabric_sys::fid_mr {
-        self.mr.clone()
+        self.mr
     }
 
     /// # Safety

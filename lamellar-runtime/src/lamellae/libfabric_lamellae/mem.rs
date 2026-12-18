@@ -249,7 +249,7 @@ impl CommMem for LibfabricComm {
                 return Ok(comm_alloc);
             }
         }
-        Err(AllocError::LocalNotFound(CommAllocAddr(addr.into())))
+        Err(AllocError::LocalNotFound(CommAllocAddr(addr)))
     }
 
     #[tracing::instrument(skip(self), level = "debug")]

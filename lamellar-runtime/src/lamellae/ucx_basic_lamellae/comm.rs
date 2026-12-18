@@ -64,7 +64,7 @@ impl UcxBasicComm {
         };
         ucx_basic_comm.runtime_allocs.write()[0]
             .1
-            .init(alloc_info.start().into(), total_mem);
+            .init(alloc_info.start(), total_mem);
         ucx_basic_comm
     }
 }

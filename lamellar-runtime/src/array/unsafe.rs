@@ -2616,7 +2616,7 @@ impl UnsafeArrayInner {
             );
         let start_index = self.local_start_index_for_pe(self.data.my_pe);
         // SAFETY: `start_index * elem_size` is within this PE's local allocation of the region.
-        unsafe { ptr.offset((start_index * self.elem_size) as isize) }
+        unsafe { ptr.add(start_index * self.elem_size) }
     }
 
     pub(crate) fn barrier_handle(&self) -> BarrierHandle {

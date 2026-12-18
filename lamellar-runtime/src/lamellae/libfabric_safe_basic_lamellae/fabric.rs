@@ -479,7 +479,7 @@ impl CommGroup {
                     kind: libfabric::error::ErrorKind::IoError,
                 });
             }
-            let wait_result = cntr.wait(prev_expected_cnt as u64, -1);
+            let wait_result = cntr.wait(prev_expected_cnt, -1);
 
             match wait_result {
                 Ok(()) => {}
