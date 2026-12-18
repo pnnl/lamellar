@@ -9,6 +9,7 @@ use std::{
 };
 
 use super::{UcxBasicAlloc, UcxBasicBarrier, context::Context, endpoint::Endpoint, error::Error};
+use crate::lamellae::ucx_common::{RKeyBuffer, push_token, split_slot};
 use lamellar_ucx_sys::*;
 use pmi::pmi::Pmi;
 
@@ -52,31 +53,6 @@ pub(crate) struct MemoryHandle {
 }
 
 static MEMREGION_CNT: AtomicUsize = AtomicUsize::new(0);
-
-/// Bytes appended to the slot every PE writes in `exchange_key_pmi` / `exchange_key_alloc`: one `u64` token that the
-/// on-node shared-memory backing uses to hand a same-node peer what it needs to attach (the xpmem segid; 0 = nothing).
-/// A compile-time constant, so every PE uses the same slot size; zero (and no token at all) without `enable-on-node-shmem`.
-pub(crate) const SLOT_TOKEN_BYTES: usize = if cfg!(feature = "enable-on-node-shmem") {
-    8
-} else {
-    0
-};
-
-fn push_token(slot: &mut Vec<u8>, token: u64) {
-    if SLOT_TOKEN_BYTES > 0 {
-        slot.extend_from_slice(&token.to_ne_bytes());
-    }
-}
-
-/// Splits a received slot (`[addr][packed rkey][token]`) into the packed rkey and the token.
-fn split_slot(slot: &[u8]) -> (&[u8], u64) {
-    if SLOT_TOKEN_BYTES > 0 {
-        let (key, tok) = slot[8..].split_at(slot.len() - 8 - SLOT_TOKEN_BYTES);
-        (key, u64::from_ne_bytes(tok.try_into().unwrap()))
-    } else {
-        (&slot[8..], 0)
-    }
-}
 
 impl MemoryHandle {
     pub(crate) fn as_slice<T>(&self) -> &[T] {
@@ -461,27 +437,6 @@ impl Drop for MemoryHandleInner {
         // println!("dropping MemoryHandleInner {:x}", self.addr);
         unsafe { ucp_mem_unmap(self.context.handle, self.handle) };
         trace!(target: "drop", "end drop MemoryHandleInner");
-    }
-}
-
-/// An owned buffer containing remote access key.
-#[derive(Debug)]
-pub(crate) struct RKeyBuffer {
-    buf: *mut c_void,
-    len: usize,
-}
-
-impl AsRef<[u8]> for RKeyBuffer {
-    fn as_ref(&self) -> &[u8] {
-        unsafe { std::slice::from_raw_parts(self.buf as _, self.len as _) }
-    }
-}
-
-impl Drop for RKeyBuffer {
-    fn drop(&mut self) {
-        trace!(target: "drop", "begin drop RKeyBuffer");
-        unsafe { ucp_rkey_buffer_release(self.buf.cast()) }
-        trace!(target: "drop", "end drop RKeyBuffer");
     }
 }
 

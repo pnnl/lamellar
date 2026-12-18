@@ -45,6 +45,8 @@ pub(crate) mod libfabric_lamellae;
 pub(crate) mod ucc;
 #[cfg(feature = "enable-ucx-basic")]
 pub(crate) mod ucx_basic_lamellae;
+#[cfg(any(feature = "enable-ucx-basic", feature = "enable-ucx"))]
+pub(crate) mod ucx_common;
 #[cfg(feature = "enable-ucx")]
 pub(crate) mod ucx_lamellae;
 

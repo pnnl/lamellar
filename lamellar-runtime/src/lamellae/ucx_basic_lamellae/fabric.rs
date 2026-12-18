@@ -1,9 +1,10 @@
 use crate::lamellae::comm::atomic::AtomicOpType;
 mod context;
 mod endpoint;
-mod error;
 mod memory_region;
 mod worker;
+// The UCX error type is shared with the other UCX backend.
+use crate::lamellae::ucx_common::error;
 
 use super::ucc::UccLib;
 use crate::config;
@@ -12,11 +13,12 @@ use crate::lamellae::comm::staging::Try as StagingTry;
 pub(crate) use crate::lamellae::comm::ucx_staging::{
     GetWait, StagedGet, UcxSlabBacking, UcxStagingWait,
 };
+use crate::lamellae::ucx_common::SLOT_TOKEN_BYTES;
 use context::Context;
 use endpoint::ATOMIC_PUT_TMP;
 use endpoint::Endpoint;
 pub(crate) use endpoint::UcxBasicRequest;
-use memory_region::{MemoryHandle, MemoryHandleInner, RemoteAddressInfo, SLOT_TOKEN_BYTES};
+use memory_region::{MemoryHandle, MemoryHandleInner, RemoteAddressInfo};
 use worker::{FlushState, Worker};
 
 use crate::{
