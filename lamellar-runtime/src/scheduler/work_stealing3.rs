@@ -1,3 +1,12 @@
+//! Experimental work-stealing executor (`ExecutorType::LamellarWorkStealing3`, `LAMELLAR_EXECUTOR=lamellar3`), deprecated
+//! since 0.9.2 and to be removed in 0.10.
+//!
+//! Known unsoundness, deliberately not fixed here (BE-SCHED1): this executor's `block_on` still schedules a woken
+//! `block_on` future onto a queue that other worker threads drain, so a non-`Send` future can resume on another
+//! thread, and a panic that unwinds out of its wait loop can free borrows that the still-queued task uses. The
+//! default `lamellar` executor and `single_thread` run `block_on` futures on the calling thread only and abort on such
+//! an unwind (`scheduler::block_on`). Use the default executor.
+
 use crate::MAIN_THREAD;
 use crate::env_var::config;
 use crate::scheduler::{
@@ -257,7 +266,8 @@ impl LamellarExecutor for WorkStealing3 {
         // trace_span!("block_on").in_scope(|| {
         let work_inj = self.work_inj.clone();
         let schedule = move |runnable| work_inj.push(runnable);
-        // SAFETY: NOT fully justified, see BE-SCHED1. `spawn_unchecked` accepts a future that is neither `Send` nor
+        // SAFETY: NOT fully justified (BE-SCHED1, not fixed in this deprecated executor: see the module docs and
+        // `scheduler::block_on`). `spawn_unchecked` accepts a future that is neither `Send` nor
         // `'static`. Borrows: this fn returns only after the task finished, when the Runnable no longer exists,
         // except when a panic unwinds out of the wait loop below while the Runnable is queued or running elsewhere.
         // Threads: a non-`Send` future must be polled on this thread, but `schedule` pushes a woken Runnable to the
