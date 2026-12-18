@@ -61,7 +61,7 @@ pub(crate) enum RuntimeWarning<'a> {
     BlockOn,
     // AsyncDeadlockCustom(&'a str),
     BarrierTimeout(f64),
-    /// (threads this PE will run, cores available to it)
+    /// (threads this PE will run, cores in its share of the node: `placement::pe_share`)
     Oversubscribed(usize, usize),
     /// An AM's serialized size changed between sizing and encoding (the AM's type name).
     AmSizeChanged(&'a str),
@@ -112,8 +112,14 @@ impl<'a> RuntimeWarning<'a> {
                 RuntimeWarning::BarrierTimeout(elapsed) => {
                     elapsed > &config().deadlock_warning_timeout
                 }
-                RuntimeWarning::Oversubscribed(_, _)
-                | RuntimeWarning::AmSizeChanged(_)
+                // `LAMELLAR_LAYOUT_WARNING=0` silences it, for a layout that oversubscribes on purpose
+                RuntimeWarning::Oversubscribed(_, _) => {
+                    match std::env::var("LAMELLAR_LAYOUT_WARNING") {
+                        Ok(v) => crate::env_var::parse_flag(&v).unwrap_or(true),
+                        Err(_) => true,
+                    }
+                }
+                RuntimeWarning::AmSizeChanged(_)
                 | RuntimeWarning::FiProviderWithoutOffColl(_)
                 | RuntimeWarning::DeprecatedBackend(_) => true,
             }
@@ -163,8 +169,9 @@ impl<'a> RuntimeWarning<'a> {
                     If this is not the case, please file an issue on github. Set LAMELLAR_BLOCKING_CALL_WARNING=0 to disable this warning.".to_string()
                 }
                 RuntimeWarning::Oversubscribed(threads, cores) => {
-                    format!("[LAMELLAR WARNING] This PE will run {threads} threads but only {cores} cores are available to it, so threads will compete for cores. 
-                    Worker threads poll for work, so this can badly hurt performance. Reduce the thread count (LAMELLAR_THREADS or --threads-per-pe) or give each PE more cores.")
+                    format!("[LAMELLAR WARNING] This PE will run {threads} threads but its share of the node is only {cores} cores, so threads will compete for cores. 
+                    Worker threads poll for work, so this can badly hurt performance. Reduce the thread count (LAMELLAR_THREADS or set_num_threads; LAMELLAR_THREADS=auto uses the PE's share), run fewer PEs per node, or give each PE more cores. 
+                    Set LAMELLAR_LAYOUT_WARNING=0 to disable this warning.")
                 }
                 RuntimeWarning::AmSizeChanged(name) => {
                     format!("[LAMELLAR WARNING] The serialized size of active message {name} changed between sizing and encoding it for sending. 

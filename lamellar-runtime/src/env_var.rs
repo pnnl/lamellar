@@ -45,7 +45,19 @@
 //!           better than `rotate` for single-threaded PEs and much worse for multi-threaded ones
 //! - `LAMELLAR_NIC_NUMA` - the NUMA node of the network adapter, for when `/sys/class/infiniband/*/device/numa_node` cannot be read or names the wrong adapter
 //! - `LAMELLAR_PLACEMENT_REPORT` - set it (to anything) to print, on stderr, the cores each PE's executor threads were given and why
-//! - `LAMELLAR_THREADS` - The number of worker threads used within a lamellar PE, defaults to [std::thread::available_parallelism] if available or else 4
+//! - `LAMELLAR_THREADS` - The number of worker threads used within a lamellar PE, counting the main thread. [`set_num_threads`](crate::LamellarWorldBuilder::set_num_threads)
+//!   overrides it. A count is used as given, never reduced.
+//!     - unset -- [std::thread::available_parallelism] (the machine's cores, not the PE's share) if available, or else 4
+//!     - `auto` -- the cores of this PE's share of the node after placement (see `LAMELLAR_NIC_NEAR`; it follows a launcher binding
+//!       and the cgroup cpuset): 8 PEs on an unbound 64-core node run 8 threads each instead of 64, and a PE alone on its node
+//!       gets its whole share. When placement cannot tell the share (the node's PEs unknown and the launcher did not bind),
+//!       the machine's cores, with a note on stderr. Opt-in in 0.9.x; it becomes the default in 0.10
+//!     - Logical CPUs count as cores: placement does not know SMT siblings apart
+//!     - Helper threads are not counted. No backend runs a progress thread of Lamellar's own (libfabric and rofi_c use manual
+//!       progress driven by the executor; ucx, shmem and local too); the threads the libraries start (PMIx, UCX async, libfabric
+//!       connection management, the shmem xpmem free thread) sleep nearly all the time
+//!     - `LAMELLAR_LAYOUT_WARNING` - set to 0 to silence the warning, printed once per node, that a PE runs more threads than
+//!       the cores of its share. Default: on
 //! - `LAMELLAR_HEAP_SIZE` - Specify the initial size of the Runtime "RDMAable" memory pool, in bytes or with a `K`/`M`/`G`/`T` suffix (`512M`, `4G`). Defaults to 4GB
 //!     - Internally, Lamellar utilizes memory pools of RDMAable memory for Runtime data structures (e.g. [Darcs][crate::Darc],
 //!       [OneSidedMemoryRegion][crate::memregion::OneSidedMemoryRegion],etc), aggregation buffers, and message queues.
@@ -251,12 +263,87 @@ fn default_batcher() -> String {
     "auto".to_owned()
 }
 
+/// `LAMELLAR_THREADS` unset (and `auto`, until the PE is placed): the machine's cores. The world builder decides the count it runs
+/// with once the PE is placed (see [`threads`]).
 fn default_threads() -> usize {
     #[cfg(doctest)]
     return 1;
     match std::thread::available_parallelism() {
         Ok(n) => n.into(),
         Err(_) => 4,
+    }
+}
+
+/// Whether a `LAMELLAR_THREADS` that is unset (and no `set_num_threads`) means `auto`. Off in 0.9.x: the machine's cores, as every
+/// earlier release did, and `auto` is opt-in. The one switch for the 0.10 default flip (decided: DESIGN-REVIEW 3.25 PERF-TUNE1 B1
+/// and 4.1b; set it to `true` then, and update the `LAMELLAR_THREADS` docs above).
+pub(crate) const AUTO_THREADS_BY_DEFAULT: bool = false;
+
+/// `LAMELLAR_THREADS`: a number, or `auto` (the PE's share of cores after placement), which reads as the machine's cores in
+/// [`Config::threads`] until the world builder places the PE.
+fn deserialize_threads<'de, D>(deserializer: D) -> Result<usize, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let s = String::deserialize(deserializer)?;
+    parse_threads(&s)
+        .map(|t| t.unwrap_or_else(default_threads))
+        .ok_or_else(|| {
+            serde::de::Error::custom(format!(
+                "invalid LAMELLAR_THREADS: {s:?} (use a number of threads, or `auto` for the PE's share of cores)"
+            ))
+        })
+}
+
+/// `Some(Some(n))` for a thread count, `Some(None)` for `auto` (case-insensitive, surrounding whitespace ignored), `None` otherwise.
+fn parse_threads(value: &str) -> Option<Option<usize>> {
+    let value = value.trim();
+    if value.eq_ignore_ascii_case("auto") {
+        Some(None)
+    } else {
+        value.parse::<usize>().ok().map(Some)
+    }
+}
+
+/// How the thread count of this PE is chosen, from `LAMELLAR_THREADS` (`set_num_threads` overrides it, in the world builder).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ThreadsRequest {
+    /// `LAMELLAR_THREADS=<n>`
+    Explicit(usize),
+    /// `LAMELLAR_THREADS=auto`, or unset with [`AUTO_THREADS_BY_DEFAULT`]: the PE's share of cores after placement
+    Auto,
+    /// unset: the machine's cores ([`default_threads`])
+    Default,
+}
+
+pub(crate) fn threads_request() -> ThreadsRequest {
+    threads_request_from(std::env::var("LAMELLAR_THREADS").ok().as_deref())
+}
+
+fn threads_request_from(value: Option<&str>) -> ThreadsRequest {
+    match value.map(parse_threads) {
+        Some(Some(Some(n))) => ThreadsRequest::Explicit(n),
+        Some(Some(None)) => ThreadsRequest::Auto,
+        // unparsable values never get here: `config()` panics on them first
+        None | Some(None) if AUTO_THREADS_BY_DEFAULT => ThreadsRequest::Auto,
+        None | Some(None) => ThreadsRequest::Default,
+    }
+}
+
+/// The thread count a PE asked for before placement (an explicit count, else the machine's cores), then the one it runs with
+/// (set by the world builder once the PE is placed, before the executor starts).
+static THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub(crate) fn set_threads(n: usize) {
+    THREADS.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Worker threads per PE, including the main thread: what the world builder decided (`LAMELLAR_THREADS`, `set_num_threads` or
+/// `auto`), or `config().threads` before it did. Use this rather than `config().threads`, which ignores `set_num_threads` and `auto`.
+pub(crate) fn threads() -> usize {
+    match THREADS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => config().threads,
+        n => n,
     }
 }
 
@@ -575,7 +662,7 @@ pub struct Config {
     /// The batcher to use, default: 'auto' (stream on shmem, adaptive otherwise)
     #[serde(default = "default_batcher")]
     pub batcher: String,
-    #[serde(default = "default_threads")]
+    #[serde(default = "default_threads", deserialize_with = "deserialize_threads")]
     pub threads: usize,
     pub batch_op_threads: Option<usize>, //number of threads used to process array batch ops sending
     #[serde(deserialize_with = "deserialize_size_opt", default)]
@@ -665,8 +752,9 @@ pub fn config() -> &'static Config {
 #[cfg(test)]
 mod tests {
     use super::{
-        available_backends, default_backend, parse_collective_wait, parse_flag, parse_size,
-        select_default_backend,
+        AUTO_THREADS_BY_DEFAULT, ThreadsRequest, available_backends, default_backend,
+        parse_collective_wait, parse_flag, parse_size, parse_threads, select_default_backend,
+        threads_request_from,
     };
 
     #[test]
@@ -725,6 +813,25 @@ mod tests {
         assert_eq!(pick(&["rofi_c", "libfabric", "ucx"]), "ucx");
         // without ucx (e.g. a CXI build) libfabric is still the default
         assert_eq!(pick(&["libfabric", "ucx-basic", "local"]), "libfabric");
+    }
+
+    #[test]
+    fn threads_take_a_count_or_auto() {
+        assert_eq!(parse_threads("4"), Some(Some(4)));
+        assert_eq!(parse_threads(" 16 "), Some(Some(16)));
+        assert_eq!(parse_threads("auto"), Some(None));
+        assert_eq!(parse_threads(" AUTO "), Some(None));
+        for bad in ["", "four", "-1", "auto4"] {
+            assert_eq!(parse_threads(bad), None, "{bad:?}");
+        }
+        assert_eq!(threads_request_from(Some("4")), ThreadsRequest::Explicit(4));
+        assert_eq!(threads_request_from(Some("auto")), ThreadsRequest::Auto);
+        let unset = if AUTO_THREADS_BY_DEFAULT {
+            ThreadsRequest::Auto
+        } else {
+            ThreadsRequest::Default
+        };
+        assert_eq!(threads_request_from(None), unset);
     }
 
     #[test]

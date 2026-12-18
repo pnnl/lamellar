@@ -751,7 +751,8 @@ pub struct LamellarWorldBuilder {
     // secondary_lamellae: HashSet<Backend>,
     executor: ExecutorType,
     executor_source: ExecutorSource,
-    num_threads: usize,
+    /// `set_num_threads`; `None` leaves the count to `LAMELLAR_THREADS` (decided in `build`, once the PE is placed)
+    num_threads: Option<usize>,
     overrides: crate::env_var::Overrides,
 }
 
@@ -855,7 +856,8 @@ impl LamellarWorldBuilder {
             ),
         };
 
-        let num_threads = config().threads;
+        // `LAMELLAR_THREADS` (a count, `auto` or unset) is applied in `build`, once the PE is placed
+        let num_threads = None;
         let executor_source = if std::env::var_os("LAMELLAR_EXECUTOR").is_some() {
             ExecutorSource::Env
         } else {
@@ -940,7 +942,7 @@ impl LamellarWorldBuilder {
     ///```
     //#[tracing::instrument(skip_all, level = "debug")]
     pub fn set_num_threads(mut self, num_threads: usize) -> LamellarWorldBuilder {
-        self.num_threads = num_threads;
+        self.num_threads = Some(num_threads);
         self
     }
 
@@ -1031,26 +1033,16 @@ impl LamellarWorldBuilder {
         assert!(std::thread::current().id() == *MAIN_THREAD);
 
         crate::env_var::set_overrides(self.overrides);
+        // the count placement sizes a PE's share with until the real one is known: an explicit one, else the machine's cores
+        // (`LAMELLAR_THREADS=auto` reads as those until the PE is placed)
+        let provisional_threads = self.num_threads.unwrap_or(config().threads);
+        crate::env_var::set_threads(provisional_threads);
 
         // timer = std::time::Instant::now();
-        // The work stealing executor always adds a worker thread to the main thread, so a request for a single
-        // thread would run two busy threads on one core. Use the single thread executor for that case instead.
         #[cfg(feature = "tokio-executor")]
         #[allow(deprecated)]
         if matches!(self.executor, ExecutorType::Tokio) {
             warn_tokio_executor(self.executor_source);
-        }
-        let executor = match self.executor {
-            ExecutorType::LamellarWorkStealing if self.num_threads == 1 => {
-                ExecutorType::SingleThread
-            }
-            executor => executor,
-        };
-        let max_num_threads = Scheduler::max_threads(&executor, self.num_threads);
-        if let Ok(cores) = std::thread::available_parallelism()
-            && max_num_threads > cores.get()
-        {
-            RuntimeWarning::Oversubscribed(max_num_threads, cores.get()).print();
         }
         let single_node = matches!(
             self.primary_lamellae,
@@ -1075,7 +1067,8 @@ impl LamellarWorldBuilder {
                 crate::scheduler::placement::bind_existing_threads_to_share(pe);
             }
         }
-        let mut lamellae_builder = create_lamellae(self.primary_lamellae, max_num_threads);
+        // (the thread count is not known yet when it is the default; the builder does not use it)
+        let mut lamellae_builder = create_lamellae(self.primary_lamellae, provisional_threads);
         trace!("lamellae created");
         // println!("{:?}: init_lamellae", timer.elapsed());
 
@@ -1089,6 +1082,53 @@ impl LamellarWorldBuilder {
             crate::scheduler::placement::bind_existing_threads_to_share(my_pe);
         }
         trace!("lamellae fabric initited");
+
+        // The thread count, now that the PE is placed (PERF-TUNE1 B1): `set_num_threads`, then an explicit `LAMELLAR_THREADS`, as
+        // given; `LAMELLAR_THREADS=auto` the cores of this PE's share (8 PEs on a 64-core node: 8 each, not 64; a PE alone on its
+        // node still gets its whole share); unset the machine's cores, as before (unless `AUTO_THREADS_BY_DEFAULT`). Helper
+        // threads are not counted: none of them polls, see `placement::share_from`.
+        let share = crate::scheduler::placement::pe_share(my_pe);
+        let request = crate::env_var::threads_request();
+        let (num_threads, requested) = crate::scheduler::placement::decide_threads(
+            self.num_threads,
+            request,
+            provisional_threads,
+            share,
+        );
+        crate::env_var::set_threads(num_threads);
+        let first_on_node = crate::scheduler::placement::node_rank(my_pe) == 0;
+        if self.num_threads.is_none()
+            && request == crate::env_var::ThreadsRequest::Auto
+            && share.1 != crate::scheduler::placement::ShareSource::Placement
+            && first_on_node
+        {
+            eprintln!(
+                "[LAMELLAR INFO] LAMELLAR_THREADS=auto: placement could not tell this PE's share of the node (the PEs sharing it are unknown and the launcher did not bind them), so each PE runs {num_threads} threads, the machine's cores. Bind the PEs in the launcher, or set LAMELLAR_THREADS to a count."
+            );
+        }
+        // The work stealing executor always adds a worker thread to the main thread, so a request for a single
+        // thread would run two busy threads on one core. Use the single thread executor for that case instead.
+        let executor = match self.executor {
+            ExecutorType::LamellarWorkStealing if num_threads == 1 => ExecutorType::SingleThread,
+            executor => executor,
+        };
+        let max_num_threads = Scheduler::max_threads(&executor, num_threads);
+        crate::scheduler::placement::report_thread_count(
+            my_pe,
+            requested,
+            num_threads,
+            max_num_threads,
+            share,
+        );
+        // against the cores this PE was given, not the machine's (the machine's are shared with the node's other PEs); when
+        // placement gave no share, against the cores the process may run on after binding. Once per node.
+        let cores = match share.1 {
+            crate::scheduler::placement::ShareSource::Placement => share.0,
+            _ => crate::scheduler::placement::allowed_core_count(),
+        };
+        if first_on_node && cores > 0 && max_num_threads > cores {
+            RuntimeWarning::Oversubscribed(max_num_threads, cores).print();
+        }
         // println!("{:?}: init_fabric", timer.elapsed());
 
         // timer = std::time::Instant::now();
@@ -1103,7 +1143,7 @@ impl LamellarWorldBuilder {
             executor,
             num_pes,
             my_pe,
-            self.num_threads,
+            num_threads,
             panic.clone(),
             self.primary_lamellae,
         ));

@@ -297,6 +297,9 @@ impl UcxWorld {
             })
             .unwrap();
         let context = Context::new(my_pmi.clone()).unwrap();
+        // `config().threads`, not `env_var::threads()`: the fabric starts before the world builder decides the thread count
+        // (`set_num_threads`, `LAMELLAR_THREADS=auto`), and the worker count must be identical on every PE, which a per-PE share
+        // or a per-PE `set_num_threads` would not guarantee. Clamped to 4 by default, so only counts below 4 differ.
         let num_workers = config()
             .ucx_workers
             .unwrap_or_else(|| config().threads.clamp(1, DEFAULT_MAX_WORKERS))

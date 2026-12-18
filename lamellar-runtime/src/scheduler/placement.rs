@@ -418,13 +418,14 @@ fn cores_nearest_nic(allowed: &[usize]) -> Option<Vec<usize>> {
     (!ranked.is_empty()).then_some(ranked)
 }
 
-/// Executor threads per PE (the width of a PE's block of cores).
+/// Executor threads per PE (the width of a PE's block of cores): the count the world builder decided, or before it did the count
+/// asked for (an explicit `LAMELLAR_THREADS` / `set_num_threads`, else the machine's cores), see `crate::env_var::threads`.
 fn threads_per_pe() -> usize {
     let cfg = crate::config();
     if cfg.executor == "single_thread" {
         1
     } else {
-        cfg.threads.max(1)
+        crate::env_var::threads().max(1)
     }
 }
 
@@ -526,11 +527,24 @@ pub(crate) fn must_not_pin(peers_known: bool, allowed: usize, job: usize) -> boo
 
 /// The cores this PE's executor threads should spread over (thread `i` uses entry `i % len`). Empty: do not pin.
 pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
-    let allowed: Vec<usize> = core_affinity::get_core_ids()
+    share_cores(my_pe, report_enabled())
+        .into_iter()
+        .map(|id| CoreId { id })
+        .collect()
+}
+
+/// The cores the process may run on (`sched_getaffinity`, which includes a launcher binding and a cgroup cpuset).
+fn allowed_cores() -> Vec<usize> {
+    core_affinity::get_core_ids()
         .unwrap_or_default()
         .into_iter()
         .map(|c| c.id)
-        .collect();
+        .collect()
+}
+
+/// The decision of `core_ids_for`; `report` prints it (`LAMELLAR_PLACEMENT_REPORT`).
+fn share_cores(my_pe: usize, report: bool) -> Vec<usize> {
+    let allowed = allowed_cores();
     if allowed.is_empty() {
         return Vec::new();
     }
@@ -539,7 +553,7 @@ pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
     // A backend that never said which PEs share the node (`record_node_pes`) leaves every PE believing it is alone, and an unbound
     // PE alone on its node takes all the cores: all the PEs of a node would then pin to the same few. Leave such PEs to the OS.
     if must_not_pin(NODE_PES.get().is_some(), allowed.len(), job) {
-        if report_enabled() {
+        if report {
             eprintln!(
                 "PLACEMENT pe={my_pe} decision: policy=node peers unknown (not pinning) allowed({})={} job_cores={job}",
                 allowed.len(),
@@ -596,7 +610,7 @@ pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
             core_slice(&allowed, rank, size, job),
         )
     };
-    if report_enabled() {
+    if report {
         eprintln!(
             "PLACEMENT pe={my_pe} decision: policy={policy} node_rank={rank}/{size} allowed({})={} job_cores={job} threads_per_pe={} -> executor cores {}",
             allowed.len(),
@@ -605,7 +619,7 @@ pub(crate) fn core_ids_for(my_pe: usize) -> Vec<CoreId> {
             cores_text(&chosen)
         );
     }
-    chosen.into_iter().map(|id| CoreId { id }).collect()
+    chosen
 }
 
 /// Pins the calling thread to the first core of this PE's share when other PEs use the node (always with the NIC-near modes that
@@ -663,9 +677,172 @@ pub(crate) fn bind_existing_threads_to_share(my_pe: usize) {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn bind_existing_threads_to_share(_my_pe: usize) {}
 
+// ---- the default thread count (PERF-TUNE1 B1) ------------------------------------------------------------------------------------
+
+/// Where a PE's share of cores (the `auto` thread count, and the limit of the oversubscription warning) came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ShareSource {
+    /// the cores placement gives this PE's executor (`core_ids_for`, which already follows the launcher binding and the cgroup
+    /// cpuset through `sched_getaffinity`)
+    Placement,
+    /// placement has nothing to give (the node's PEs are unknown and the launcher did not bind, or more PEs than cores):
+    /// `std::thread::available_parallelism()`, the count of every earlier release
+    Machine,
+    /// nothing could be read
+    Fallback,
+}
+
+/// The thread count when nothing about the machine can be read (as in every earlier release).
+pub(crate) const FALLBACK_THREADS: usize = 4;
+
+/// The number of cores in a PE's share, by precedence: the placement slice (`placement` cores, 0 when placement has nothing to
+/// give); else the machine's `available_parallelism()`; else [`FALLBACK_THREADS`].
+///
+/// SMT: this counts logical CPUs, as `available_parallelism()` and the placement slice do. Placement does not know which logical
+/// CPUs are siblings of one core, so on a node with SMT the siblings count as cores (and executor threads may be pinned to two
+/// siblings of one core). Documented, not changed in 0.9.x.
+///
+/// Helper threads are not subtracted, because none of them polls. No backend has a progress thread of Lamellar's own: libfabric
+/// and rofi_c use `FI_PROGRESS_MANUAL` and make progress from the executor (the command queues' receive task), and ucx, shmem
+/// and local likewise. The threads the libraries start (PMIx client, UCX async, libfabric verbs/rxm connection management,
+/// the shmem xpmem free thread) and the runtime's helpers (`shm_sweep`, the placement report) wait in `epoll`/`poll`/condvars
+/// nearly all the time; per-thread CPU time measured on 2-node runs is in the `LAMELLAR_THREADS` entry of `env_var.rs`. A
+/// helper that busy-polled would have to be counted here.
+pub(crate) fn share_from(placement: usize, machine: Option<usize>) -> (usize, ShareSource) {
+    if placement > 0 {
+        return (placement, ShareSource::Placement);
+    }
+    match machine {
+        Some(n) if n > 0 => (n, ShareSource::Machine),
+        _ => (FALLBACK_THREADS, ShareSource::Fallback),
+    }
+}
+
+/// This PE's share of cores after placement (see [`share_from`]). Called by the world builder once the PE knows its rank and the
+/// node's PEs (after the fabric is up) and is bound, before the executor starts. `core_ids_for` sizes a lone PE's share (and the
+/// experimental `domain` blocks) by `threads_per_pe()`, which is then the count asked for: explicit, or the machine's cores.
+pub(crate) fn pe_share(my_pe: usize) -> (usize, ShareSource) {
+    share_from(
+        share_cores(my_pe, false).len(),
+        std::thread::available_parallelism().ok().map(|n| n.get()),
+    )
+}
+
+/// The cores the process may run on after binding (the oversubscription limit when placement has no share to give).
+pub(crate) fn allowed_core_count() -> usize {
+    allowed_cores().len()
+}
+
+/// The thread count a PE runs with, and who chose it: `set_num_threads` (`builder`), then an explicit `LAMELLAR_THREADS`, are used
+/// as given (never clamped; the world builder warns when they exceed the share). `auto` takes the PE's share, at most the
+/// `provisional` count placement sized the share with (the machine's cores); with no share from placement it keeps `provisional`
+/// (`auto_fell_back`). Unset is `auto` only with `AUTO_THREADS_BY_DEFAULT`, otherwise `provisional` as before.
+pub(crate) fn decide_threads(
+    builder: Option<usize>,
+    request: crate::env_var::ThreadsRequest,
+    provisional: usize,
+    share: (usize, ShareSource),
+) -> (usize, &'static str) {
+    use crate::env_var::ThreadsRequest;
+    match (builder, request) {
+        (Some(n), _) => (n, "set_num_threads"),
+        (None, ThreadsRequest::Explicit(n)) => (n, "LAMELLAR_THREADS"),
+        (None, ThreadsRequest::Auto) if share.1 == ShareSource::Placement => {
+            (provisional.min(share.0).max(1), "auto (the PE's share)")
+        }
+        (None, ThreadsRequest::Auto) => (
+            provisional,
+            "auto (no share from placement: the machine's cores)",
+        ),
+        (None, ThreadsRequest::Default) => (provisional, "default (the machine's cores)"),
+    }
+}
+
+/// This PE's rank among the PEs of its node (0 when the node's PEs are unknown): one PE per node prints the layout warning.
+pub(crate) fn node_rank(my_pe: usize) -> usize {
+    node_rank_and_size(my_pe).0
+}
+
+/// `LAMELLAR_PLACEMENT_REPORT`: how the PE's thread count was chosen.
+pub(crate) fn report_thread_count(
+    my_pe: usize,
+    requested: &str,
+    workers: usize,
+    executor_threads: usize,
+    share: (usize, ShareSource),
+) {
+    if report_enabled() {
+        eprintln!(
+            "PLACEMENT pe={my_pe} threads: requested={requested} workers={workers} executor_threads={executor_threads} share={} share_source={:?}",
+            share.0, share.1
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{core_slice, lone_share};
+    use super::{
+        FALLBACK_THREADS, ShareSource, core_slice, decide_threads, lone_share, share_from,
+    };
+    use crate::env_var::ThreadsRequest;
+
+    #[test]
+    fn explicit_counts_win_and_auto_takes_the_share() {
+        let placed = (8, ShareSource::Placement);
+        let unplaced = (64, ShareSource::Machine);
+        // set_num_threads first, then LAMELLAR_THREADS: as given, never clamped to the share
+        assert_eq!(
+            decide_threads(Some(16), ThreadsRequest::Explicit(4), 64, placed).0,
+            16
+        );
+        assert_eq!(
+            decide_threads(Some(16), ThreadsRequest::Auto, 64, placed).0,
+            16
+        );
+        assert_eq!(
+            decide_threads(None, ThreadsRequest::Explicit(4), 64, placed).0,
+            4
+        );
+        assert_eq!(
+            decide_threads(None, ThreadsRequest::Explicit(32), 64, placed).0,
+            32
+        );
+        // auto: the share (8 PEs on a 64-core node), at most the provisional count; the whole share for a lone PE
+        assert_eq!(decide_threads(None, ThreadsRequest::Auto, 64, placed).0, 8);
+        assert_eq!(
+            decide_threads(None, ThreadsRequest::Auto, 64, (64, ShareSource::Placement)).0,
+            64
+        );
+        assert_eq!(decide_threads(None, ThreadsRequest::Auto, 4, placed).0, 4);
+        // auto without a share from placement: the machine's cores, as before (not 4)
+        assert_eq!(
+            decide_threads(None, ThreadsRequest::Auto, 64, unplaced).0,
+            64
+        );
+        // unset (with auto off by default): the machine's cores, as before
+        assert_eq!(
+            decide_threads(None, ThreadsRequest::Default, 64, placed).0,
+            64
+        );
+    }
+
+    #[test]
+    fn the_share_follows_its_precedence() {
+        // 1. the placement slice wins (it already follows the launcher binding and the cpuset)
+        assert_eq!(share_from(8, Some(64)), (8, ShareSource::Placement));
+        assert_eq!(share_from(64, Some(64)), (64, ShareSource::Placement));
+        // 2. placement has nothing to give: the machine, as before
+        assert_eq!(share_from(0, Some(64)), (64, ShareSource::Machine));
+        // 3. nothing at all: the old fallback
+        assert_eq!(
+            share_from(0, None),
+            (FALLBACK_THREADS, ShareSource::Fallback)
+        );
+        assert_eq!(
+            share_from(0, Some(0)),
+            (FALLBACK_THREADS, ShareSource::Fallback)
+        );
+    }
 
     fn cores(n: usize) -> Vec<usize> {
         (0..n).collect()
