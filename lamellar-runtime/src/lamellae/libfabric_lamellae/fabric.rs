@@ -1785,7 +1785,15 @@ impl OptOfi {
         };
 
         let mut avail = true;
-        if matches!(op, AtomicOpKind::Cas) {
+        if matches!(op, AtomicOpKind::Read) {
+            // LF-LOAD1: `FI_ATOMIC_READ` is only defined as a fetching atomic (fi_atomic(3)); the non-fetch query rejects it
+            // (util `ofi_atomic_valid`, as used by rxm, and verbs both do), which sent every `NetworkAtomicArray` load down
+            // the active-message path. Ask only the fetch query, as `atomic_avail_inner` does.
+            let ret = unsafe {
+                libfabric_sys::inlined_fi_fetch_atomicvalid(cg.ep, data_type, fi_op, &raw mut count)
+            };
+            avail &= ret == 0;
+        } else if matches!(op, AtomicOpKind::Cas) {
             let ret = unsafe {
                 libfabric_sys::inlined_fi_compare_atomicvalid(
                     cg.ep,
