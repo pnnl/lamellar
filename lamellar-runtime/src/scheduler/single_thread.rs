@@ -1,10 +1,9 @@
 use async_task::Builder;
 use std::collections::VecDeque;
-use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll};
 
+use crate::scheduler::block_on::block_on_local;
 use crate::scheduler::{Executor, LamellarExecutor, LamellarTask, LamellarTaskInner};
 
 use tracing::{debug, trace};
@@ -157,59 +156,14 @@ impl LamellarExecutor for SingleThread {
         self.run_one_task();
     }
 
+    /// Runs `future` on the calling thread only (not through the shared queue, which another thread blocking on this
+    /// executor could pop), running queued tasks while it waits, and aborts the process if a panic unwinds out of the
+    /// wait loop while `future` is still live. See `scheduler::block_on` (BE-SCHED1).
     fn block_on<F: Future>(&self, future: F) -> F::Output {
         let task_id = TASK_ID.fetch_add(1, Ordering::Relaxed);
-        let queue = self.queue.clone();
-        let schedule = move |runnable| {
-            let mut guard = queue.lock().unwrap();
-            guard.push_back(runnable);
-            // trace!(
-            //     "block on Scheduled task {:?} on single thread executor",
-            //     task_id
-            // );
-        };
-        // SAFETY: NOT fully justified, see BE-SCHED1. `spawn_unchecked` accepts a future that is neither `Send` nor
-        // `'static`. Borrows: this fn returns only after the task finished, when the Runnable no longer exists,
-        // except when a panic unwinds out of the wait loop below while the Runnable is queued or running elsewhere.
-        // Threads: a non-`Send` future must be polled on this thread, but `schedule` pushes a woken Runnable to the
-        // executor's shared queue, which another thread blocking on the same executor may pop, and the public
-        // `block_on` accepts any `F: Future`.
-        let (runnable, mut task) = unsafe {
-            Builder::new().metadata(task_id).spawn_unchecked(
-                move |_task_id| async move {
-                    // trace!(
-                    //     "[{:?}] block on Running task {:?} on single thread executor",
-                    //     std::thread::current().id(),
-                    //     task_id
-                    // );
-                    let res = future.await;
-                    // trace!(
-                    //     "[{:?}] block on Completed task {:?} on single thread executor",
-                    //     std::thread::current().id(),
-                    //     task_id
-                    // );
-                    res
-                },
-                schedule,
-            )
-        };
-
-        let waker = runnable.waker();
-        runnable.run();
-        while !task.is_finished() {
+        block_on_local(future, task_id, || {
             self.run_one_task();
-        }
-        let cx = &mut Context::from_waker(&waker);
-        if let Poll::Ready(output) = Pin::new(&mut task).poll(cx) {
-            output
-        } else {
-            println!(
-                "[{:?}] single_thread block on failed --  task id{:?}",
-                std::thread::current().id(),
-                task.metadata()
-            );
-            panic!("Task should be ready");
-        }
+        })
     }
 
     fn num_workers(&self) -> usize {

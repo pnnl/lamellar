@@ -453,7 +453,11 @@ const BACKEND_SHUTDOWN_WAIT: std::time::Duration = std::time::Duration::from_sec
 /// at most `BACKEND_SHUTDOWN_WAIT`. Returns whether a live world was found. The process must end right after: the
 /// handles taken here are leaked rather than dropped, so a last reference is never released on this thread (dropping the
 /// scheduler joins its workers, and this may be one of them).
-fn force_shutdown_world(my_pe: usize) -> bool {
+///
+/// `stop_executor` false skips the executor step: the panic flag still tells its workers to stop, but this thread
+/// neither waits for them nor runs queued tasks (on a thread outside the executor that wait can be unbounded, see
+/// `LamellarWorld::drop`).
+fn force_shutdown_world(my_pe: usize, stop_executor: bool) -> bool {
     let Some(world) = WORLD_SHUTDOWN.get() else {
         return false;
     };
@@ -470,7 +474,9 @@ fn force_shutdown_world(my_pe: usize) -> bool {
         .compare_exchange(0, 1, Ordering::SeqCst, Ordering::SeqCst)
         .is_ok();
     // on this thread: an executor worker that panicked takes itself out of the executor's count
-    scheduler.force_shutdown();
+    if stop_executor {
+        scheduler.force_shutdown();
+    }
     if first {
         let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
         let helper = std::thread::Builder::new()
@@ -497,7 +503,7 @@ fn force_shutdown_world(my_pe: usize) -> bool {
 
 /// Shut the runtime down (see `force_shutdown_world`) and end the process with status 101.
 fn shut_down_and_exit(my_pe: usize, why: &str, hint: bool) -> ! {
-    if !force_shutdown_world(my_pe) {
+    if !force_shutdown_world(my_pe, true) {
         println!("[PE {my_pe}] unable to shutdown Lamellar Runtime gracefully: no live world");
     }
     exit_after_panic(my_pe, why, hint)
@@ -615,6 +621,20 @@ fn exit_after_panic(my_pe: usize, why: &str, hint: bool) -> ! {
     let _ = std::io::stdout().flush();
     let _ = std::io::stderr().flush();
     std::process::exit(101)
+}
+
+/// BE-SCHED1: a panic is unwinding out of a `block_on` whose future is still live (see `scheduler::block_on`), so the
+/// unwind must not go on. With a live world, take the panic shutdown (set the panic flag, tell the other PEs, bounded
+/// local cleanup) and exit with 101; this never returns. The executor step runs only on an executor worker (where it just
+/// takes the worker out of the count): on the main thread or a program's own thread it would wait for the workers and
+/// run queued tasks on this thread (`single_thread`'s queue may never drain), so it is skipped there; the flag still stops
+/// the workers. Returns only when there is no live world (none built yet, or already gone), and then the caller aborts.
+/// Runs during unwinding: never panics on purpose.
+pub(crate) fn exit_with_live_block_on(why: &str) {
+    let my_pe = PANIC_HOOK_PE.load(Ordering::SeqCst);
+    if force_shutdown_world(my_pe, on_runtime_thread()) {
+        exit_after_panic(my_pe, why, false)
+    }
 }
 
 /// Whether the current thread is one the runtime itself created (an executor's worker): nobody can catch a panic on it, so

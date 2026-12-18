@@ -45,6 +45,7 @@ thread_local! {
     pub static LAMELLAR_THREAD_ID: usize = LAMELLAR_THREAD_ID_COUNTER.fetch_add(1, Ordering::SeqCst);
 }
 
+pub(crate) mod block_on;
 pub(crate) mod placement;
 pub(crate) mod work_stealing;
 use work_stealing::WorkStealing;

@@ -1769,9 +1769,16 @@ pub trait ActiveMessaging {
     #[doc(alias("One-sided", "onesided"))]
     /// Run a future to completion on the current thread
     ///
-    /// This function will block the caller until the given future has completed, the future is executed within the Lamellar threadpool
+    /// This function will block the caller until the given future has completed. With the default (`lamellar`) and
+    /// `single_thread` executors the future is polled only on the calling thread, so it need not be `Send` and may
+    /// borrow from the caller; while it waits, the calling thread also runs other Lamellar tasks and active messages.
     ///
     /// Users can await any future, including those returned from lamellar remote operations
+    ///
+    /// # Panics
+    /// A panic inside `f` propagates to the caller. If instead another task or active message that this thread runs
+    /// while it waits panics, and nothing catches it, the process ends (the world's panic shutdown, exit status 101):
+    /// `f` may borrow from the stack, so the runtime cannot unwind past it while it is still pending.
     ///
     /// # One-sided Operation
     /// this is not a distributed synchronization primitive and only blocks the calling thread until the given future has completed on the calling PE

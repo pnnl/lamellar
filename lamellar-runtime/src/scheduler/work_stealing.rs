@@ -1,6 +1,7 @@
 use crate::LAMELLAR_THREAD_ID;
 use crate::active_messaging::batching::simple_batcher::io_task_stats;
 use crate::env_var::config;
+use crate::scheduler::block_on::block_on_local;
 use crate::scheduler::{
     Executor, LamellarExecutor, LamellarTask, LamellarTaskInner, ProgressHook, SchedulerStatus,
 };
@@ -14,12 +15,9 @@ use crossbeam_deque::Worker;
 use rand::prelude::*;
 use std::cell::Cell;
 use std::collections::BTreeMap;
-use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{LazyLock, OnceLock};
-use std::task::Context;
-use std::task::Poll;
 use tracing::{Instrument, debug, trace, trace_span};
 //, Weak};
 use std::thread;
@@ -551,6 +549,8 @@ impl LamellarExecutor for WorkStealing {
         // });
     }
 
+    /// Runs `fut` on the calling thread only, helping the pool (`exec_task`) while it waits, and aborts the process
+    /// if a panic unwinds out of the wait loop while `fut` is still live. See `scheduler::block_on` (BE-SCHED1).
     fn block_on<F: Future>(&self, fut: F) -> F::Output {
         stats!(
             TASKS_LAUNCHED
@@ -560,52 +560,22 @@ impl LamellarExecutor for WorkStealing {
         );
         let task_id = TASK_ID.fetch_add(1, Ordering::Relaxed);
         trace!(target: "collective", "executor block_on task id: {:?}", task_id);
-        // trace!("block on task id: {:?}", task_id);
-        // trace_span!("block_on").in_scope(|| {
-        let work_inj = self.work_inj.clone();
-        let schedule = move |runnable| work_inj.push(runnable);
-        // SAFETY: NOT fully justified, see BE-SCHED1. `spawn_unchecked` accepts a future that is neither `Send` nor
-        // `'static`. Borrows: this fn returns only after the task finished, when the Runnable no longer exists,
-        // except when a panic unwinds out of the wait loop below while the Runnable is queued or running elsewhere.
-        // Threads: a non-`Send` future must be polled on this thread, but `schedule` pushes a woken Runnable to the
-        // shared injector, which any worker thread may pop, and the public `block_on` accepts any `F: Future`.
-        let (runnable, mut task) =
-            unsafe {
-                Builder::new().metadata(task_id).spawn_unchecked(
-                    move |_task_id| {
-                        async move {
-                        trace!(target: "collective","starting block on task id: {:?} ", task_id);
-                        let res = fut.await;
-                        stats!(TASKS_FINISHED
-                            .get(&TaskType::BlockOn)
-                            .unwrap()
-                            .fetch_add(1, Ordering::Relaxed));
-                        trace!(target: "collective", "finished block on task id: {:?} ", task_id);
-                        res
-                    }
-                    .instrument(trace_span!("Block OnTask", task_id = task_id))
-                    },
-                    schedule,
-                )
-            };
-        let waker = runnable.waker();
-        runnable.run(); //try to run immediately
-        while !task.is_finished() {
-            self.exec_task(); //try to execute another task while this one is not ready
-        }
-        let cx = &mut Context::from_waker(&waker);
-        if let Poll::Ready(output) = Pin::new(&mut task).poll(cx) {
-            trace!(target: "collective", "executor block_on task id: {:?} finished", task_id);
-            output
-        } else {
-            println!(
-                "[{:?}] work stealing block on failed --  task id{:?}",
-                std::thread::current().id(),
-                task.metadata()
+        let fut = async move {
+            trace!(target: "collective","starting block on task id: {:?} ", task_id);
+            let res = fut.await;
+            stats!(
+                TASKS_FINISHED
+                    .get(&TaskType::BlockOn)
+                    .unwrap()
+                    .fetch_add(1, Ordering::Relaxed)
             );
-            panic!("task not ready");
+            trace!(target: "collective", "finished block on task id: {:?} ", task_id);
+            res
         }
-        // })
+        .instrument(trace_span!("Block OnTask", task_id = task_id));
+        let output = block_on_local(fut, task_id, || self.exec_task());
+        trace!(target: "collective", "executor block_on task id: {:?} finished", task_id);
+        output
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
