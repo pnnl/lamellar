@@ -337,10 +337,13 @@ path = "src/lib.rs"
 
 # Local testing against process_management/* and communication_frameworks/*
 # from the lamellar-repo monorepo instead of the published crates.io versions.
-# Uncomment the [patch.crates-io] header and exactly one variant below.
-# The crates below are published on crates.io, so the build uses those. To build them from this checkout
-# instead (while editing one of them, say), uncomment this section.
-# [patch.crates-io]
+# The crates below are published on crates.io, so the build uses those. To build one of them from this checkout
+# instead (while editing it, say), uncomment its line in one variant below.
+[patch.crates-io]
+# ROFI: this branch's ROFI fixes are not on crates.io yet (crates.io has rofisys 0.5.2, the ROFI of lamellar 0.9.1),
+# so builds inside this checkout use the ROFI in communication_frameworks/rofi-sys. Remove this line once rofisys 0.5.3
+# is published and the rofisys dependency above points at it.
+rofisys = { path = "../communication_frameworks/rofi-sys" }
 
 # --- Variant A: GitHub-hosted lamellar-repo (works from any checkout) ---
 # pmi = { git = "https://github.com/pnnl/lamellar", branch = "master" }
@@ -372,7 +375,7 @@ path = "src/lib.rs"
 # hpc_launch_codegen = { path = "../process_management/hpc_launch_codegen" }
 # openpmix-src = { path = "../process_management/openpmix-src" }
 # prrte-src = { path = "../process_management/prrte-src" }
-# rofisys = { path = "../communication_frameworks/rofi-sys" }
+# rofisys: uncommented above
 # lamellar-libfabric = { path = "../communication_frameworks/libfabric" }
 # lamellar-libfabric-sys = { path = "../communication_frameworks/libfabric-sys" }
 # lamellar-libfabric-src = { path = "../communication_frameworks/libfabric-src" }

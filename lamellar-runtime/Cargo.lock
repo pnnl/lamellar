@@ -1557,8 +1557,6 @@ dependencies = [
 [[package]]
 name = "rofisys"
 version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51a076d525abe65ee3492743a6332f4caac7ee0fa0761e6fca51f69c12610ecd"
 dependencies = [
  "autotools",
  "bindgen",
