@@ -30,9 +30,9 @@ pub(crate) static AMS_IDS: LazyLock<HashMap<&'static str, AmId>> = LazyLock::new
     let mut temp = HashMap::new();
     let mut duplicates = vec![];
     for am in ams {
-        if !temp.contains_key(&am) {
+        if let std::collections::hash_map::Entry::Vacant(e) = temp.entry(am) {
             // println!("{:?}", am);
-            temp.insert(am, cnt);
+            e.insert(cnt);
             cnt += 1;
         } else {
             duplicates.push(am);

@@ -225,7 +225,7 @@ impl<T: Dist + ArrayOps, A: AsyncTeamFrom<(Vec<T>, Distribution)> + SyncSend + '
                         return Poll::Pending;
                     }
                 }
-                vals.sort_by(|a, b| a.0.cmp(&b.0));
+                vals.sort_by_key(|a| a.0);
                 let local_vals = vals.iter_mut().map(|v| v.1).collect();
                 let mut collect = Box::pin(Self::async_create_array(
                     local_vals,
