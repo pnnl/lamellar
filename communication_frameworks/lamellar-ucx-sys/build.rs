@@ -12,6 +12,14 @@ mod compiler_probe;
 /// release (v1.20.0), NOT a git checkout. It ships with `configure` already
 /// generated, so no Flex/Autoconf/Automake/Libtool/autogen.sh is required to
 /// build it.
+///
+/// Local patch carried in the vendored tree. It is edited in place, so it is applied exactly once and needs no `patch`
+/// tool; a system UCX selected with `UCX_DIR` is never built here and so is never patched:
+/// - `ucx/src/ucs/sys/netlink.c`: end a netlink dump on `NLMSG_DONE` in any message of a datagram, not only the first.
+///   Without it UCX 1.20.0 to 1.23.2 hang in `ucs_netlink_send_request` (inside `ucp_ep_create`) on kernels that append
+///   `NLMSG_DONE` to the last data datagram, e.g. linux-azure 5.15.0-1123 and later. Issue
+///   https://github.com/openucx/ucx/issues/12070; backport of https://github.com/openucx/ucx/pull/12182 (in UCX 1.24).
+///   Reference copy and provenance: `patches/ucx-1.20.0-netlink-dump-done.patch`. Drop it when moving to UCX 1.24.
 const UCX_VERSION: &str = "1.20.0";
 
 /// Use the compiler underneath a wrapper (Cray `cc`, `mpicc`, ...) when the wrapper fails a test link; see

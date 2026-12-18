@@ -348,6 +348,11 @@ rofisys = { path = "../communication_frameworks/rofi-sys" }
 # yet either. A patch replaces the crate for every dependent (lamellar-libfabric, rofisys), so the build still has one
 # libfabric-sys. Remove this line once lamellar-libfabric-sys 0.1.4 is published and the dependencies point at it.
 lamellar-libfabric-sys = { path = "../communication_frameworks/libfabric-sys" }
+# lamellar-ucx-sys: the netlink hang fix for the vendored UCX 1.20.0 (openucx/ucx issue 12070, linux-azure 5.15.0-1123
+# and later) is not on crates.io yet. A patch replaces the crate for every dependent (lamellar, lamellar-ucc-sys), so the
+# build still has one lamellar-ucx-sys. Remove this line once lamellar-ucx-sys 0.1.3 is published and the dependencies
+# point at it.
+lamellar-ucx-sys = { path = "../communication_frameworks/lamellar-ucx-sys" }
 
 # --- Variant A: GitHub-hosted lamellar-repo (works from any checkout) ---
 # pmi = { git = "https://github.com/pnnl/lamellar", branch = "master" }
@@ -383,7 +388,7 @@ lamellar-libfabric-sys = { path = "../communication_frameworks/libfabric-sys" }
 # lamellar-libfabric = { path = "../communication_frameworks/libfabric" }
 # lamellar-libfabric-sys: uncommented above
 # lamellar-libfabric-src = { path = "../communication_frameworks/libfabric-src" }
-# lamellar-ucx-sys = { path = "../communication_frameworks/lamellar-ucx-sys" }
+# lamellar-ucx-sys: uncommented above
 # lamellar-ucc-sys = { path = "../communication_frameworks/lamellar-ucc-sys" }
 # lamellar-xpmem-sys = { path = "../communication_frameworks/lamellar-xpmem-sys" }
 

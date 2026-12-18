@@ -842,8 +842,6 @@ dependencies = [
 [[package]]
 name = "lamellar-ucx-sys"
 version = "0.1.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "de5e94ca43f9f677450da9690fdb5bd49468b456a33a66db99cce429d9991cce"
 dependencies = [
  "autotools",
  "bindgen",

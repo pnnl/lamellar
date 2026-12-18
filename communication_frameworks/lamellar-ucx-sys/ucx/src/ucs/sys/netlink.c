@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <linux/rtnetlink.h>
 #include <pthread.h>
+#include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -77,27 +78,58 @@ err:
     return status;
 }
 
+/*
+ * LAMELLAR PATCH (lamellar-ucx-sys, vendored UCX 1.20.0): end a netlink dump on
+ * NLMSG_DONE (or stop on NLMSG_ERROR) found in ANY message of a received
+ * datagram, not only in the first one. Some kernels (Ubuntu 5.15.0-198 and the
+ * linux-azure 5.15.0-1123+ kernels based on it) append NLMSG_DONE to the
+ * datagram that carries the last IPv6 routes; stock 1.20.0 then missed the end
+ * of the dump and blocked in recv() forever inside ucp_ep_create().
+ * Upstream issue: https://github.com/openucx/ucx/issues/12070
+ * Backport of the parse loop of https://github.com/openucx/ucx/pull/12182
+ * (commit 32c7a90a45c739c38ebf18d03673b7cb20fea79e, in UCX 1.24), without that
+ * PR's VRF support, NLM_F_DUMP_INTR reporting and err_log_level argument.
+ * Drop this patch when the vendored UCX moves to 1.24 or later.
+ * Reference copy: lamellar-ucx-sys/patches/ucx-1.20.0-netlink-dump-done.patch
+ */
 static ucs_status_t
 ucs_netlink_parse_msg(const void *msg, size_t msg_len,
-                      ucs_netlink_parse_cb_t parse_cb, void *arg)
+                      ucs_netlink_parse_cb_t parse_cb, void *arg,
+                      int *msg_done_p)
 {
-    ucs_status_t status        = UCS_INPROGRESS;
-    const struct nlmsghdr *nlh = (const struct nlmsghdr *)msg;
+    const struct nlmsghdr *nlh;
+    ucs_status_t status;
+    int err;
 
-    while ((status == UCS_INPROGRESS) && NLMSG_OK(nlh, msg_len) &&
-           !ucs_netlink_is_msg_done(nlh)) {
-        if (nlh->nlmsg_type == NLMSG_ERROR) {
-            struct nlmsgerr *err = (struct nlmsgerr *)NLMSG_DATA(nlh);
-            ucs_error("received error response from netlink err=%d: %s\n",
-                      err->error, strerror(-err->error));
-            return UCS_ERR_IO_ERROR;
+    *msg_done_p = 0;
+
+    for (nlh = msg; NLMSG_OK(nlh, msg_len); nlh = NLMSG_NEXT(nlh, msg_len)) {
+        if (ucs_netlink_is_msg_done(nlh) || (nlh->nlmsg_type == NLMSG_ERROR)) {
+            err = (nlh->nlmsg_len >= NLMSG_LENGTH(sizeof(int))) ?
+                          *(const int*)NLMSG_DATA(nlh) :
+                          0;
+            if (ucs_netlink_is_msg_done(nlh)) {
+                *msg_done_p = 1;
+                if (err >= 0) {
+                    break;
+                }
+            }
+
+            goto err;
         }
 
         status = parse_cb(nlh, arg);
-        nlh    = NLMSG_NEXT(nlh, msg_len);
+        if (status != UCS_INPROGRESS) {
+            return status;
+        }
     }
 
     return UCS_OK;
+
+err:
+    ucs_error("received error response from netlink err=%d: %s", err,
+              strerror(-err));
+    return UCS_ERR_IO_ERROR;
 }
 
 ucs_status_t
@@ -164,10 +196,11 @@ ucs_netlink_send_request(int protocol, unsigned short nlmsg_type,
             goto out;
         }
 
-        status   = ucs_netlink_parse_msg(recv_msg, recv_msg_len, parse_cb, arg);
-        msg_done = ucs_netlink_is_msg_done((const struct nlmsghdr *)recv_msg);
+        /* LAMELLAR PATCH (UCX issue 12070, see ucs_netlink_parse_msg) */
+        status = ucs_netlink_parse_msg(recv_msg, recv_msg_len, parse_cb, arg,
+                                       &msg_done);
         ucs_free(recv_msg);
-    } while ((nlmsg_flags & NLM_F_DUMP) && !msg_done);
+    } while ((nlmsg_flags & NLM_F_DUMP) && (status == UCS_OK) && !msg_done);
 
 out:
     ucs_close_fd(&netlink_fd);
