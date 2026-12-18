@@ -32,6 +32,7 @@ TODO
 /test_out*
 /test_results*
 /doc*
+!/docs/
 /archived_results
 *_CHANGELOG.md
 *.txt

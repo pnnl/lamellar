@@ -4,17 +4,12 @@ This system crate provides Rust language bindings (via the use of Bindgen) to th
 
 ## Dependencies
 
-**rofi-sys** has the following dependencies:
-
-* gcc 4.8.5
-* openmpi 2.1.1
-* clang 5.0.1
-* rust-ofi 0.4
-
-
-The **OFI_DIR** environment variable must be specified with the location of the OFI installation.
-
-The **ROFI_DIR** environment variable must be specified with the location of the Rust-OFI installation.
+**rofi-sys** builds the ROFI C library it bundles (in `rofi/`), against the libfabric that `lamellar-libfabric-sys`
+provides: the bundled libfabric 2.7.0, or the install that `OFI_DIR` points to. It needs a C compiler, `make` and
+clang/libclang (for `bindgen`); no autotools, since `rofi/configure` is pre-generated. Neither `OFI_DIR` nor `ROFI_DIR`
+is required: set `ROFI_DIR` only to use a ROFI you built yourself (see "Choosing which ROFI is used" below). A guide to
+installing and using ROFI with Lamellar is in
+[`lamellar-runtime/docs/rofi-and-libfabric.md`](../../lamellar-runtime/docs/rofi-and-libfabric.md).
 
 ## Provenance of `rofi/`
 
@@ -38,33 +33,22 @@ The nested `libfabric` submodule has been removed entirely — `build.rs` never 
 
 ## Choosing which ROFI is used
 
-Each `rofisys` release bundles one ROFI. `rofisys` 0.5.2 bundles the ROFI that shipped with lamellar 0.9.1; fixes to
-ROFI ship as later `rofisys` releases, and ROFI's C API (`rofi.h`) stays the same across them, so lamellar builds
-against any of them. lamellar asks for `rofisys = "0.5.2"`, which Cargo reads as "0.5.2 or a later 0.5.x". Ways to
-choose, in your application:
+Each `rofisys` release bundles one ROFI; `rofisys` 0.5.2 on crates.io bundles the ROFI of lamellar 0.9.1. The fixed
+ROFI in this directory will be published as `rofisys` 0.5.3. Until then:
 
-1. **Pin a release.** Add `rofisys` to your application's own `[dependencies]` with an exact version; Cargo then
-   uses that version for lamellar as well:
+1. **Inside this repository** nothing is needed: `lamellar-runtime/Cargo.toml` patches `rofisys` to this directory.
+   `cargo tree --features enable-rofi-c -i rofisys` (in `lamellar-runtime/`) shows the path.
+2. **In your own application**, add the patch to its `Cargo.toml` (a `[patch]` is not inherited from dependencies):
 
    ```toml
-   rofisys = "=0.5.2"   # the ROFI of lamellar 0.9.1
+   [patch.crates-io]
+   rofisys = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
+   # or: rofisys = { path = "<path-to>/communication_frameworks/rofi-sys" }
    ```
 
-   Or, without editing `Cargo.toml`, record the version in `Cargo.lock`: `cargo update -p rofisys --precise 0.5.2`.
-   `cargo tree -i rofisys` shows which one is in use.
-2. **A prebuilt ROFI.** Set `ROFI_DIR` to a ROFI install prefix (with `include/rofi.h` and `lib/librofi.a` or
+3. **A prebuilt ROFI.** Set `ROFI_DIR` to a ROFI install prefix (with `include/rofi.h` and `lib/librofi.a` or
    `lib/librofi.so`); the bundled copy is then not built. The build prints which provider that library was compiled
-   for. With `rofisys` 0.5.2, changing or unsetting `ROFI_DIR` after a build is not noticed: run
-   `cargo clean -p rofisys` first (later releases rebuild by themselves).
-3. **This repository's ROFI** (development): patch `rofisys` to this directory, on the command line
-
-   ```bash
-   cargo build --config 'patch.crates-io.rofisys.path="<path-to>/communication_frameworks/rofi-sys"'
-   ```
-
-   or in a `[patch.crates-io]` section of your application's `Cargo.toml`. The patch only matches while the
-   version in this crate's `Cargo.toml` satisfies your requirement (an `=0.5.2` pin and a 0.5.3 tree do not match,
-   and Cargo warns that the patch is unused). Cargo records the patched path in `Cargo.lock`.
+   for, and rebuilds when `ROFI_DIR` changes.
 
 ## PMIx Support
 

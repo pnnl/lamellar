@@ -86,7 +86,7 @@ reference implementation for debugging and for measuring what the optimizations 
     - Both are always compiled in (no feature).
 - `rofi_c` - used for multi-PE (multi system, multi-process) distributed development, based on the Rust OpenFabrics Interface Transport Layer (ROFI) (<https://github.com/pnnl/lamellar/tree/master/communication_frameworks/rofi>).
     - Enabled by adding ```features = ["enable-rofi-c"]``` to the lamellar entry in your `Cargo.toml` file. This builds against ROFI's default PMI-1 backend; add the `rofi-pmix` feature to use ROFI's PMIx backend instead (ROFI has no PMI-2 client, so PMI-1/PMIx are the only choices), `rofi-shared` to link ROFI and libfabric as shared libraries, and `rofi-cxi` to build for the CXI (Slingshot) provider. The modifiers each switch ROFI on by themselves and combine freely.
-    - Choosing the ROFI version: the ROFI C library comes from the `rofisys` crate, one ROFI per `rofisys` release (0.5.2 is the one lamellar 0.9.1 shipped with), and ROFI's C API is the same across them. To stay on a given one, pin it in your application, `rofisys = "=0.5.2"` in `[dependencies]` (or `cargo update -p rofisys --precise 0.5.2`); to use a ROFI you built yourself, set `ROFI_DIR` to its install prefix (with `rofisys` 0.5.2, run `cargo clean -p rofisys` after changing it); to build against a ROFI checkout, patch `rofisys` to its `communication_frameworks/rofi-sys` directory (`--config 'patch.crates-io.rofisys.path="..."'`). `cargo tree -i rofisys` shows which one a build uses. Details in the [rofi-sys README](https://github.com/pnnl/lamellar/tree/master/communication_frameworks/rofi-sys).
+    - Choosing the ROFI version: the ROFI C library comes from the `rofisys` crate. `rofisys` 0.5.2 on crates.io has the ROFI of lamellar 0.9.1; the fixed ROFI of this branch is not on crates.io yet. Builds inside the repository use it automatically (a `[patch.crates-io]` in `lamellar-runtime/Cargo.toml`, which also points `lamellar-libfabric-sys` at the checkout); in your own application add the `rofisys` and `lamellar-libfabric-sys` lines under `[patch.crates-io]` (see "Using your clone from your own application" below). To use a ROFI you built yourself, set `ROFI_DIR` to its install prefix. `cargo tree -i rofisys` shows which one a build uses. Details in the [ROFI and libfabric guide](docs/rofi-and-libfabric.md).
 - `libfabric`, `libfabric-basic`, `libfabric-safe-basic` - used for multi-PE distributed development directly against [libfabric](https://ofiwg.github.io/libfabric/).
     - Enabled by adding ```features = ["enable-libfabric"]``` (or `enable-libfabric-basic`, `enable-libfabric-safe-basic`) to the lamellar entry in your `Cargo.toml` file
     - `libfabric` uses the raw `lamellar-libfabric-sys` bindings with a recycled staging-block pool and targets the verbs provider (and, untested, the CXI provider: see [libfabric on CXI (Slingshot)](#libfabric-on-cxi-slingshot-untested)); `libfabric-basic` uses the same bindings without the staging pool; `libfabric-safe-basic` goes through the safe `lamellar-libfabric` wrapper. `libfabric-basic` and `libfabric-safe-basic` are deprecated since 0.9.2 and will be removed in 0.10: use `libfabric`.
@@ -100,7 +100,7 @@ Choosing: one node, for speed: `shmem`. One node, to emulate a distributed run w
 The long term goal for lamellar is that you can develop using the `local` backend and then when you are ready to run distributed switch to a distributed backend (e.g. `rofi_c`, `libfabric`, `ucx`) with no changes to your code.
 Currently the inverse is true, if it compiles and runs using a distributed backend it will compile and run when using `local` and `shmem` with no changes.
 
-Additional information on using each of the lamellae backends can be found below in the `Running Lamellar Applications` section
+Additional information on using each of the lamellae backends can be found below in the `Running Lamellar Applications` section. For building, running and testing the `rofi_c` and `libfabric` backends (prerequisites, choosing the ROFI version, a system libfabric, verbs and CXI/Slingshot, launchers, troubleshooting), see the [ROFI and libfabric installation guide](docs/rofi-and-libfabric.md).
 
 ## Vendored Dependencies
 
@@ -199,22 +199,23 @@ If you come from C/C++/MPI, the mapping is roughly: `Cargo.toml` is the Makefile
 | `features = ["enable-libfabric"]` | `--features enable-libfabric` |
 | `default-features = false` | `--no-default-features` |
 
-Cargo will not fetch a different Lamellar: this repo's `Cargo.toml` has a `[patch.crates-io]` section (Variant B) that already points the supporting crates (`pmi`, `rofisys`, the libfabric and UCX crates, ...) at the sibling directories of this checkout. The only things downloaded are third-party Rust crates (`bindgen`, `tokio`, ...), cached under `~/.cargo`. On a machine without outbound network, run `cargo fetch` on a login node first, then build with `--offline`.
+Cargo builds `lamellar` itself from the clone. The supporting crates (`pmi`, the libfabric and UCX crates, ...) come from crates.io, except `rofisys` and `lamellar-libfabric-sys`: the `[patch.crates-io]` section at the bottom of `lamellar-runtime/Cargo.toml` points them at `communication_frameworks/rofi-sys` and `communication_frameworks/libfabric-sys` in the clone, because the ROFI fixes and the libfabric link fix on this branch are not on crates.io yet. `cargo tree --features enable-rofi-c -i rofisys` and `cargo tree --features enable-libfabric -i lamellar-libfabric-sys` show the checkout paths. To build another supporting crate from the clone, uncomment its Variant B line in that section. See the [ROFI and libfabric guide](docs/rofi-and-libfabric.md) for building and running `rofi_c` and `libfabric`. Downloaded crates are cached under `~/.cargo`. On a machine without outbound network, run `cargo fetch` on a login node first, then build with `--offline`.
 
-**Using your clone from your own application.** A `[patch]` section only takes effect in the top-level crate being built, so the one in this repo is *not* inherited by an application that depends on Lamellar. If you want your app to use the local clone instead of the versions on crates.io (otherwise Cargo downloads the published crates), point the dependency at the clone and repeat the patch section in your app's `Cargo.toml`:
+**Using your clone from your own application.** A `[patch]` section only takes effect in the top-level crate being built, so the one in this repo is *not* inherited by an application that depends on Lamellar, also when the dependency is a path into the clone. To get this branch's ROFI and libfabric bindings in your application, add both patches to your app's `Cargo.toml`:
 
 ```toml
 [dependencies]
-lamellar = { path = "/path/to/lamellar-repo/lamellar-runtime", features = ["enable-libfabric"] }
+lamellar = { path = "/path/to/lamellar-repo/lamellar-runtime", features = ["enable-rofi-c", "enable-libfabric"] }
 
-# Make the supporting crates come from the clone too, not crates.io.
 [patch.crates-io]
-pmi                    = { path = "/path/to/lamellar-repo/process_management/pmi" }
-pmi-sys                = { path = "/path/to/lamellar-repo/process_management/pmi-sys" }
-# ... and so on
+rofisys = { path = "/path/to/lamellar-repo/communication_frameworks/rofi-sys" }
+lamellar-libfabric-sys = { path = "/path/to/lamellar-repo/communication_frameworks/libfabric-sys" }
+# or take both from GitHub:
+# rofisys = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
+# lamellar-libfabric-sys = { git = "https://github.com/pnnl/lamellar", branch = "runtime/hardening-0.9" }
 ```
 
-Copy the full list from the `[patch.crates-io]` section at the bottom of `lamellar-runtime/Cargo.toml` (Variant B), replacing the `../` prefix with the absolute path of your clone. Variant A in the same file does the same thing using the GitHub repository instead of a local path. Skipping the patch section is not an error: the build still works, but with the published crate versions rather than your clone's code.
+Without them the build still works, but with the ROFI of `rofisys` 0.5.2 and the `lamellar-libfabric-sys` 0.1.3 build script from crates.io. To take other supporting crates from the clone as well, copy their lines from the Variant B list at the bottom of `lamellar-runtime/Cargo.toml`, replacing the `../` prefix with the absolute path of your clone (Variant A does the same with the GitHub repository).
 
 ### Build and run an example
 
@@ -260,7 +261,7 @@ The same pattern works for the other backends, e.g. `UCX_DIR`/`UCC_DIR` with `en
 
 Caveats:
 - Lamellar's bindings are only tested against specific library versions (for libfabric, see [libfabric-sys' README](../communication_frameworks/libfabric-sys/README.md)); other releases may mismatch.
-- After changing a `*_DIR` variable, run `cargo clean -p <crate>` (or just `cargo clean`) so the build script reruns.
+- After changing a `*_DIR` variable, run `cargo clean -p <crate>` (or just `cargo clean`) if the build script does not notice the change. `OFI_DIR` and `OFI_LINK` are noticed; `ROFI_DIR` is not noticed by the crates.io `rofisys` 0.5.2 (run `cargo clean -p rofisys`), and is by the `rofi-sys` in this checkout.
 - These variables are read by the crates' build scripts, not by `Cargo.toml`, so there is nothing to edit.
 
 ### "Vendored" libraries are a separate question

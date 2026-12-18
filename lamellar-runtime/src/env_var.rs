@@ -80,11 +80,13 @@
 //! - `LAMELLAR_AM_SIZE_THRESHOLD` - the threshold for an activemessage (in bytes) on whether it will be sent directly or aggregated, default: 100000
 //! - `LAMELLAR_SCALAR_INLINE_THRESHOLD` - the threshold (in bytes) below which a scalar (POD) array batch-op payload is inlined
 //!   directly into its active message instead of being allocated from the RDMAable memory pool and fetched via a GET, default: 524288
-//! - `LAMELLAR_ROFI_PROVIDER` - the provider for the rofi backend (only used with the rofi backend), default: the provider ROFI
+//! - `LAMELLAR_ROFI_PROVIDER` - the libfabric provider for the rofi_c backend, and for the libfabric backend (`cxi` selects its
+//!   CXI path, untested on CXI hardware; anything else its verbs path), default: the provider ROFI
 //!   was built for. That is "cxi" when libfabric has the CXI provider (rdma/fi_cxi_ext.h is installed), the `rofi-cxi` feature is
-//!   on (e.g. `rofi-cxi`) or `ROFI_OFI_PROVIDER=cxi` was set at build time, otherwise "verbs". The build itself is
+//!   on (e.g. `rofi-cxi`) or `ROFI_OFI_PROVIDER=cxi` was set at build time, otherwise "verbs" ("verbs" also in a build without
+//!   `enable-rofi-c`). The build itself is
 //!   not changed by this setting
-//! - `LAMELLAR_ROFI_DOMAIN` - the domain for the rofi backend (only used with the rofi backend), default: ""
+//! - `LAMELLAR_ROFI_DOMAIN` - the libfabric domain (device, e.g. `mlx5_0`) for the rofi_c and libfabric backends, default: "" (the first one libfabric offers)
 //! - `LAMELLAR_ON_NODE_SHM_BACKING` - how the same-node segments of the UCX/libfabric backends (and the `shmem-dist-emu` backend) are
 //!   backed, default: `posix` for each segment that fits (the segment size times the PEs of the node within three quarters of the
 //!   `/dev/shm` capacity) and `memfd` for the rest; with the opt-in `enable-xpmem` feature, `xpmem` instead when `/dev/xpmem` is usable
