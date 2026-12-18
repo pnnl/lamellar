@@ -6,12 +6,14 @@
 //!         - `local` -- default (if none of `enable-rofi-c`, `enable-libfabric`, `enable-libfabric-basic`, `enable-libfabric-safe-basic`, `enable-ucx` or `enable-ucx-basic` features are active)
 //!         - `shmem` -- single node, multi process; zero-copy mailbox over a universal-address shared heap. Always compiled in, never the default
 //!         - `shmem-dist-emu` -- single node, multi process; the command-queue active message path of the network backends, for emulating a distributed run on one node. Always compiled in, never the default
-//!         - `libfabric` -- only available with the `enable-libfabric` feature; default if active, checked first
-//!         - `rofi_c`  -- only available with the `enable-rofi-c` feature; default if active and `enable-libfabric` is not
-//!         - `ucx` -- only available with the `enable-ucx` feature; default if active and neither `enable-libfabric` nor `enable-rofi-c` are
-//!         - `ucx-basic` -- only available with the `enable-ucx-basic` feature; default if active and none of `enable-libfabric`, `enable-rofi-c`, `enable-ucx` are
-//!         - `libfabric-basic` -- **deprecated since 0.9.2, removed in 0.10** (slower than `libfabric`; use `libfabric` instead, it prints a one-time warning); only available with the `enable-libfabric-basic` feature; default only if no other network backend (`libfabric`, `rofi_c`, `ucx`, `ucx-basic`) is compiled in
-//!         - `libfabric-safe-basic` -- **deprecated since 0.9.2, removed in 0.10** (slower than `libfabric`; use `libfabric` instead, it prints a one-time warning); only available with the `enable-libfabric-safe-basic` feature; default only if no other network backend (`libfabric`, `rofi_c`, `ucx`, `ucx-basic`, `libfabric-basic`) is compiled in
+//!         - `ucx` -- only available with the `enable-ucx` feature; default if active, checked first (since 0.9.2; faster than
+//!           `libfabric` over verbs on most fine-grained operations and collectives on InfiniBand)
+//!         - `libfabric` -- only available with the `enable-libfabric` feature; default if active and `enable-ucx` is not
+//!           (CXI/Slingshot builds normally have no `enable-ucx`, so they still default to `libfabric`)
+//!         - `rofi_c`  -- only available with the `enable-rofi-c` feature; default if active and neither `enable-ucx` nor `enable-libfabric` are
+//!         - `ucx-basic` -- only available with the `enable-ucx-basic` feature; default if active and none of `enable-ucx`, `enable-libfabric`, `enable-rofi-c` are
+//!         - `libfabric-basic` -- **deprecated since 0.9.2, removed in 0.10** (slower than `libfabric`; use `libfabric` instead, it prints a one-time warning); only available with the `enable-libfabric-basic` feature; default only if no other network backend (`ucx`, `libfabric`, `rofi_c`, `ucx-basic`) is compiled in
+//!         - `libfabric-safe-basic` -- **deprecated since 0.9.2, removed in 0.10** (slower than `libfabric`; use `libfabric` instead, it prints a one-time warning); only available with the `enable-libfabric-safe-basic` feature; default only if no other network backend (`ucx`, `libfabric`, `rofi_c`, `ucx-basic`, `libfabric-basic`) is compiled in
 //! - `LAMELLAR_EXECUTOR` - the executor used during execution. Note that if a executor is explicitly set in the world builder, this variable is ignored.
 //!     - possible values
 //!         - `lamellar` -- default, work stealing backend
@@ -178,12 +180,14 @@ fn default_ucx_shard_mode() -> String {
 }
 
 /// The order in which the default backend is picked when several are compiled in and `LAMELLAR_BACKEND` is unset.
+/// `ucx` comes first: on InfiniBand it is faster than `libfabric` over verbs on most fine-grained operations and
+/// collectives. CXI/Slingshot builds normally do not compile in `ucx`, so they still pick `libfabric`.
 /// The deprecated `libfabric-basic` and `libfabric-safe-basic` come last, so they are the default only in a build that
 /// has no other network backend.
 const DEFAULT_BACKEND_ORDER: [&str; 6] = [
+    "ucx",
     "libfabric",
     "rofi_c",
-    "ucx",
     "ucx-basic",
     "libfabric-basic",
     "libfabric-safe-basic",
@@ -559,7 +563,7 @@ pub struct Config {
     pub panic_abort: Option<bool>,
 
     /// The lamellae backend to use (`LAMELLAR_BACKEND`; the values are listed at the top of this module).
-    /// Unset: the first compiled-in network backend in the order libfabric, rofi_c, ucx, ucx-basic, then the deprecated
+    /// Unset: the first compiled-in network backend in the order ucx, libfabric, rofi_c, ucx-basic, then the deprecated
     /// libfabric-basic and libfabric-safe-basic; `local` when no network backend is compiled in.
     #[serde(default = "default_backend")]
     pub backend: String, //rofi,shmem,local
@@ -671,7 +675,7 @@ mod tests {
         // always compiled in, never the default
         assert_eq!(pick(&["shmem", "shmem-dist-emu", "local"]), "local");
         assert_eq!(pick(&[]), "local");
-        // the non-deprecated order: libfabric, rofi_c, ucx, ucx-basic
+        // the non-deprecated order: ucx, libfabric, rofi_c, ucx-basic
         let all = [
             "rofi_c",
             "libfabric-basic",
@@ -682,8 +686,9 @@ mod tests {
             "shmem",
             "local",
         ];
-        assert_eq!(pick(&all), "libfabric");
-        assert_eq!(pick(&["rofi_c", "ucx", "ucx-basic"]), "rofi_c");
+        assert_eq!(pick(&all), "ucx");
+        assert_eq!(pick(&["rofi_c", "libfabric", "ucx-basic"]), "libfabric");
+        assert_eq!(pick(&["rofi_c", "ucx-basic"]), "rofi_c");
         assert_eq!(pick(&["ucx-basic", "ucx"]), "ucx");
         assert_eq!(pick(&["ucx-basic"]), "ucx-basic");
         // a deprecated backend is never picked over a non-deprecated one
@@ -709,6 +714,17 @@ mod tests {
         );
         // this build
         assert_eq!(default_backend(), pick(&available_backends()));
+    }
+
+    #[test]
+    fn default_backend_prefers_ucx_over_libfabric() {
+        let pick = |compiled: &[&str]| select_default_backend(compiled);
+        // in the order available_backends lists them, and reversed
+        assert_eq!(pick(&["libfabric", "ucx", "shmem", "local"]), "ucx");
+        assert_eq!(pick(&["ucx", "libfabric"]), "ucx");
+        assert_eq!(pick(&["rofi_c", "libfabric", "ucx"]), "ucx");
+        // without ucx (e.g. a CXI build) libfabric is still the default
+        assert_eq!(pick(&["libfabric", "ucx-basic", "local"]), "libfabric");
     }
 
     #[test]

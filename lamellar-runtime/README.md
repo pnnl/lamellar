@@ -57,8 +57,10 @@ More details can be found in the [Memory Region](https://docs.rs/lamellar/latest
 Lamellar relies on network providers called Lamellae to perform the transfer of data throughout the system.
 Pick a backend with a Cargo feature at build time and choose among the compiled-in backends at runtime with `LAMELLAR_BACKEND=<name>`
 (or `--lamellae <name>` with `#[lamellar::main]`, or `Backend::*` in the world builder). If you do not choose, the first available of
-`libfabric`, `rofi_c`, `ucx`, `ucx-basic` is used, then the deprecated `libfabric-basic` and `libfabric-safe-basic` (only when
-no other network backend is compiled in), otherwise `local`.
+`ucx`, `libfabric`, `rofi_c`, `ucx-basic` is used, then the deprecated `libfabric-basic` and `libfabric-safe-basic` (only when
+no other network backend is compiled in), otherwise `local`. `ucx` comes first because on InfiniBand it is faster than `libfabric`
+over verbs on most fine-grained operations and collectives; CXI/Slingshot builds normally do not include `enable-ucx`, so they
+still pick `libfabric`. Set `LAMELLAR_BACKEND=libfabric` to choose `libfabric` in a build that has both.
 
 **Deprecated (since 0.9.2, removed in 0.10):** `libfabric-basic` and `libfabric-safe-basic` (features `enable-libfabric-basic`,
 `enable-libfabric-safe-basic`; the 0.8 `libfabric-sys` and `libfabric` backends). They are slower than `libfabric` on every
@@ -741,7 +743,7 @@ Note: we do an explicit build instead of `cargo run --examples` as they are inte
 HISTORY
 -------
 - version 0.9.2 (unreleased)
-  - default backend order: when several backends are compiled in and `LAMELLAR_BACKEND` is unset, the deprecated `libfabric-basic` and `libfabric-safe-basic` are now picked last, only when no other network backend is compiled in (before, they came ahead of `ucx` and `ucx-basic`). The order is `libfabric`, `rofi_c`, `ucx`, `ucx-basic`, `libfabric-basic`, `libfabric-safe-basic`, else `local`. Builds with one network backend, or with `LAMELLAR_BACKEND` set, are unchanged
+  - default backend order: when several backends are compiled in and `LAMELLAR_BACKEND` is unset, `ucx` is now picked first (before, `libfabric` and `rofi_c` came ahead of it), since on InfiniBand it is faster than `libfabric` over verbs on most fine-grained operations and collectives; and the deprecated `libfabric-basic` and `libfabric-safe-basic` are now picked last, only when no other network backend is compiled in (before, they came ahead of `ucx` and `ucx-basic`). The order is `ucx`, `libfabric`, `rofi_c`, `ucx-basic`, `libfabric-basic`, `libfabric-safe-basic`, else `local`. This changes the backend only for builds with `enable-ucx` and `enable-libfabric` or `enable-rofi-c` both compiled in; `LAMELLAR_BACKEND=libfabric` (or `rofi_c`) restores the old choice. Builds with one network backend (CXI/Slingshot builds normally have no `enable-ucx`), or with `LAMELLAR_BACKEND` set, are unchanged
   - deprecated, to be removed in 0.10: the `libfabric-basic` and `libfabric-safe-basic` lamellae (`Backend::LibfabricBasic`, `Backend::LibfabricSafeBasic`, features `enable-libfabric-basic` / `enable-libfabric-safe-basic`; the 0.8 `libfabric-sys` and `libfabric` backends), which are slower than `libfabric` on every measured workload. Use `libfabric` instead. They still work as before; selecting one prints a one-time `[LAMELLAR WARNING]`
 - version 0.9.1
   - external memory registrations (`try_register_external_shared_mem_region`, used by `lamellar-openshmem` with `SHMEM_SYMMETRIC_VA`) now take part in the runtime collectives on the `ucx`, `ucx-basic`, `libfabric`, `libfabric-basic` and `libfabric-safe-basic` lamellae; before, a reduction, broadcast or all-gather on such a region panicked with "UCC team not initialized" / "No multicast group"
