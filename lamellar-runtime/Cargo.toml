@@ -440,6 +440,10 @@ name = "get_into_buffer_unmanaged_test"
 path = "tests/array/rdma/get_into_buffer_unmanaged_test.rs"
 
 [[example]]
+name = "rdma_local_mr_test"
+path = "tests/array/rdma/rdma_local_mr_test.rs"
+
+[[example]]
 name = "put_buffer_test"
 path = "tests/array/rdma/put_buffer_test.rs"
 
