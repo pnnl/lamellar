@@ -393,7 +393,6 @@ unsafe impl<T> Sync for DarcInner<T> {}
 ///     assert_eq!(darc_counter.load(Ordering::SeqCst),num_pes+my_pe); //NOTE: the value of darc_counter will be different on each PE
 /// }
 ///```
-
 pub struct Darc<T: 'static> {
     // inner: *mut DarcInner<T>,
     inner: DarcCommPtr<T>,

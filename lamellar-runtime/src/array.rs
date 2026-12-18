@@ -90,8 +90,8 @@
 //! - `into_atomic`, `into_read_only`, etc., convert between disributed array types.
 //! - `collect` and `collect_async` provide functionality analogous to the [collect](https://doc.rust-lang.org/std/iter/trait.Iterator.html#method.collect) method for Rust iterators
 //! - We also provided access directly to the underlying local data of an array using functions (and container types) that preserve the safety guarantees of a given array type
-//!     -`local_data`, `read_local_data`, `write_local_data`, etc. convert to slices and other data types.
-//!     - Consequently, these functions can be used to create valid inputs for batched operations,  see [OpInput] for details.
+//!   - `local_data`, `read_local_data`, `write_local_data`, etc. convert to slices and other data types.
+//!   - Consequently, these functions can be used to create valid inputs for batched operations,  see [OpInput] for details.
 //! ```
 //! use lamellar::array::prelude::*;
 //!
@@ -1477,13 +1477,13 @@ impl<T: Dist> LamellarEnv for LamellarReadArray<T> {
 #[derive(serde::Serialize, serde::Deserialize, Clone)]
 #[serde(bound = "T: Dist + serde::Serialize + serde::de::DeserializeOwned")]
 pub enum LamellarWriteArray<T: Dist> {
-    ///
+    /// An [`UnsafeArray`] that supports write operations.
     UnsafeArray(UnsafeArray<T>),
-    ///
+    /// An [`AtomicArray`] whose elements support atomic write operations.
     AtomicArray(AtomicArray<T>),
-    ///
+    /// A [`LocalLockArray`] protected by a per-PE read/write lock.
     LocalLockArray(LocalLockArray<T>),
-    ///
+    /// A [`GlobalLockArray`] protected by a single global read/write lock.
     GlobalLockArray(GlobalLockArray<T>),
 }
 
@@ -1970,7 +1970,7 @@ pub trait SubArray<T: Dist>: LamellarArray<T> {
     fn global_index(&self, sub_index: usize) -> usize;
 }
 
-/// Interface defining low level APIs for copying data from an array into a buffer or local variable
+// Interface defining low level APIs for copying data from an array into a buffer or local variable
 // pub trait LamellarArrayGet<T: Dist>: LamellarArrayInternalGet<T> {
 //     #[doc(alias("One-sided", "onesided"))]
 //     /// Performs an RDMA (Remote Direct Memory Access)  "Get" of the data in this array starting at the provided `index` into the specified `dst`
@@ -2107,7 +2107,7 @@ pub trait SubArray<T: Dist>: LamellarArray<T> {
 //     unsafe fn internal_at(&self, index: usize) -> ArrayAtHandle<T>;
 // }
 
-/// Interface defining low level APIs for copying data from a buffer or local variable into this array
+// Interface defining low level APIs for copying data from a buffer or local variable into this array
 // pub trait LamellarArrayPut<T: Dist>: LamellarArrayInternalPut<T> {
 //     #[doc(alias("One-sided", "onesided"))]
 //     /// Performs an (active message based) "Put" of the data in the specified `src` buffer into this array starting from the provided `index`

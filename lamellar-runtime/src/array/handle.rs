@@ -426,7 +426,7 @@ use super::{
 //         })
 //     }
 // }
-/// a task handle for an array rdma 'at' operation
+// a task handle for an array rdma 'at' operation
 // #[pin_project]
 // pub struct ArrayAtHandle<T: Dist> {
 //     pub(crate) array: LamellarByteArray, //prevents prematurely performing a local drop
