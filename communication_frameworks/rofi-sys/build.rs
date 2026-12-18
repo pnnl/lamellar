@@ -175,11 +175,30 @@ fn build_rofi(
         // the libfabric API. A static libfabric.a needs them on configure's link probes. A shared libfabric.so
         // (DEP_OFI_SHARED, e.g. a system OFI_DIR install) brings them as its own NEEDED entries, and on a host without
         // rdma-core (a Slingshot/CXI system) they do not exist, so they are passed only for a static libfabric.
-        let ofi_provider_libs = if ofi_shared {
-            ""
-        } else {
-            "-libverbs -lrdmacm "
-        };
+        // Which other libraries a static libfabric.a needs depends on the providers its configure built (libnl-3 for
+        // usnic, libefa for efa, libnuma and libuuid for psm3 and opx, ...). lamellar-libfabric-sys reads them from
+        // the libfabric.pc it installed and exports them as DEP_OFI_STATIC_LIBS; they follow the two above here.
+        println!("cargo::rerun-if-env-changed=DEP_OFI_STATIC_LIBS");
+        let mut ofi_provider_libs = String::new();
+        let mut ofi_provider_dirs = String::new();
+        if !ofi_shared {
+            ofi_provider_libs.push_str("-libverbs -lrdmacm ");
+            for flag in env::var("DEP_OFI_STATIC_LIBS")
+                .unwrap_or_default()
+                .split_whitespace()
+            {
+                if flag.starts_with("-L") {
+                    ofi_provider_dirs.push(' ');
+                    ofi_provider_dirs.push_str(flag);
+                } else if flag.starts_with("-l") && flag != "-libverbs" && flag != "-lrdmacm" {
+                    ofi_provider_libs.push_str(flag);
+                    ofi_provider_libs.push(' ');
+                }
+            }
+        }
+        if !ofi_provider_dirs.is_empty() {
+            config.ldflag(ofi_provider_dirs.trim());
+        }
         config.env(
             "LIBS",
             format!("{}-pthread -ldl -lrt{}", ofi_provider_libs, pmix_libs),

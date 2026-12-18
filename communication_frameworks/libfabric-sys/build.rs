@@ -104,6 +104,58 @@ fn main() {
         println!("cargo::rustc-link-lib=numa");
         println!("cargo::rustc-link-lib=uuid");
     }
+    // Which providers configure builds depends on the build host's development files: with libnl3 (usnic), the EFA
+    // headers (efa) or the Omni-Path ones (psm3, opx), libfabric.a also needs libnl-3, libefa, ... The installed
+    // libfabric.pc lists every library the providers that were built use (Libs.private), so a static link names those
+    // too, after the fixed list above. They are also exported as DEP_OFI_STATIC_LIBS for rofisys's configure probe,
+    // which links libfabric.a itself. Nothing changes for a shared libfabric.so.
+    let mut static_libs = String::new();
+    if static_only {
+        println!(
+            "cargo::rerun-if-changed={}",
+            artifacts.lib_dir().join("pkgconfig/libfabric.pc").display()
+        );
+        let named = [
+            "rt", "rdmacm", "ibverbs", "atomic", "pthread", "dl", "numa", "uuid",
+        ];
+        for flag in pkg_config_private_libs(&artifacts.lib_dir().join("pkgconfig/libfabric.pc")) {
+            if let Some(lib) = flag.strip_prefix("-l") {
+                if !named.contains(&lib) {
+                    println!("cargo::rustc-link-lib={lib}");
+                }
+            } else if let Some(dir) = flag.strip_prefix("-L") {
+                println!("cargo::rustc-link-search=native={dir}");
+            }
+            if !static_libs.is_empty() {
+                static_libs.push(' ');
+            }
+            static_libs.push_str(&flag);
+        }
+    }
+    println!("cargo::metadata=static_libs={static_libs}");
+}
+
+/// The `-l` and `-L` flags of the `Libs.private` line of a libfabric.pc (none if it is missing). Read directly rather
+/// than through pkg-config, which may not be installed and could find a different libfabric.
+fn pkg_config_private_libs(pc: &std::path::Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(pc) else {
+        return Vec::new();
+    };
+    let mut flags: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if let Some(rest) = line.trim_start().strip_prefix("Libs.private:") {
+            for flag in rest.split_whitespace() {
+                let keep = (flag.starts_with("-l") || flag.starts_with("-L"))
+                    && flag.len() > 2
+                    && !flag.contains('$')
+                    && flag != "-lfabric";
+                if keep && !flags.iter().any(|f| f == flag) {
+                    flags.push(flag.to_string());
+                }
+            }
+        }
+    }
+    flags
 }
 
 // libfabric's C API differs between releases: structs gain or lose fields (`xpu_ctx`, `max_group_id`, ...), fields move
