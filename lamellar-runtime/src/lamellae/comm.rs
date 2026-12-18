@@ -66,6 +66,8 @@ pub(crate) mod staging;
 ))]
 pub(crate) mod staging_rt;
 #[cfg(any(feature = "enable-ucx-basic", feature = "enable-ucx"))]
+pub(crate) mod ucx_setup;
+#[cfg(any(feature = "enable-ucx-basic", feature = "enable-ucx"))]
 pub(crate) mod ucx_staging;
 
 pub(crate) use alloc::*;

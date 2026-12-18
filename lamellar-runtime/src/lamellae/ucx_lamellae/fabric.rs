@@ -305,14 +305,34 @@ impl UcxWorld {
         let worker = workers[0].clone();
 
         let all_addresses = Worker::exchange_addresses(&workers, my_pmi.clone()).unwrap();
+        // UCX-TLS1: a peer that no enabled transport can reach (e.g. `UCX_TLS=rc_verbs` alone) used to panic here with a bare
+        // `Err(Unreachable)`; name the peer, the status and the UCX settings instead.
+        let my_rank = my_pmi.rank();
         let mut shards = workers
             .iter()
             .zip(all_addresses.iter())
-            .map(|(w, addrs)| Shard {
+            .enumerate()
+            .map(|(wi, (w, addrs))| Shard {
                 worker: w.clone(),
                 endpoints: addrs
                     .iter()
-                    .map(|a| Endpoint::new(w.clone(), a).unwrap())
+                    .enumerate()
+                    .map(|(pe, a)| {
+                        Endpoint::new(w.clone(), a).unwrap_or_else(|e| {
+                            panic!(
+                                "{}",
+                                crate::lamellae::comm::ucx_setup::endpoint_error_message_from_env(
+                                    "ucx",
+                                    my_rank,
+                                    pe,
+                                    wi,
+                                    &e,
+                                    &format!("{e:?}"),
+                                    e == error::Error::Unreachable,
+                                )
+                            )
+                        })
+                    })
                     .collect::<Vec<_>>(),
             })
             .collect::<Vec<_>>();
@@ -366,12 +386,21 @@ impl UcxWorld {
 
         Self::warmup_peer_puts(&worker, &extra_shards, &exchange_buffer, my_pe, num_pes);
         Self::warmup_peer_atomics(&worker, &extra_shards, &exchange_buffer, my_pe, num_pes);
-        // With software atomics (`UCX_ATOMIC_MODE=cpu`, or devices whose atomics UCX treats as coherent) the TARGET applies the
-        // warm-up atomics, so a PE that has finished its own and entered the next blocking PMI fence can no longer serve a peer's
-        // atomic, and that peer spins in `warmup_flush_all` forever. Keep progressing until every PE has finished its warm-up.
-        if crate::lamellae::ucx_atomic_domain() != crate::lamellae::AtomicDomain::DeviceOnly {
-            Self::progress_through_barrier(&worker, &extra_shards, &my_pmi);
-        }
+        // With CPU-executed atomics the TARGET applies the warm-up atomics, so a PE that has finished its own and entered the
+        // next blocking PMI fence can no longer serve a peer's atomic, and that peer spins in `warmup_flush_all` forever. Keep
+        // progressing until every PE has finished its warm-up.
+        //
+        // UCX-RCV1: this used to run only when `ucx_atomic_domain()` was not `DeviceOnly`, but that domain (from
+        // `UCX_ATOMIC_MODE`, `UCX_TLS` and the devices' `atomic_cap`) does not tell whether UCX found a transport for the
+        // atomics. UCP's default atomic mode picks device atomics when a transport has them, and then enables only the
+        // transports that support every operation of the requested features (AMO32 and AMO64: add, and, or, xor, swap,
+        // cswap). `rc_verbs` offers only 64-bit add and cswap, so with `UCX_TLS=rc_verbs,ud_verbs` (with or without
+        // self,sm) no transport qualifies ("no support for atomics" in UCX's debug log) and UCP emulates the atomics
+        // with active messages (the `amo_am` lane in its info log), which only the target's progress completes. The
+        // devices still said `DeviceOnly`, so start-up skipped this barrier and hung now and then: one PE spun in
+        // `warmup_flush_all` while its peers sat in the next PMI fence. Running the barrier with progress always costs
+        // one helper thread at start-up and is correct in every mode.
+        Self::progress_through_barrier(&worker, &extra_shards, &my_pmi);
 
         let barrier_buffer = Self::initial_alloc(
             false,

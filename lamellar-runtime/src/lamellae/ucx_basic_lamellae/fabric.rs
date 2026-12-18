@@ -274,9 +274,27 @@ impl UcxBasicWorld {
 
         let addresses = worker.exchange_address(my_pmi.clone()).unwrap();
 
+        // UCX-TLS1: name the unreachable peer, the status and the UCX settings instead of unwrapping a bare error.
+        let my_rank = my_pmi.rank();
         let endpoints = addresses
             .iter()
-            .map(|a| Endpoint::new(worker.clone(), a).unwrap())
+            .enumerate()
+            .map(|(pe, a)| {
+                Endpoint::new(worker.clone(), a).unwrap_or_else(|e| {
+                    panic!(
+                        "{}",
+                        crate::lamellae::comm::ucx_setup::endpoint_error_message_from_env(
+                            "ucx-basic",
+                            my_rank,
+                            pe,
+                            0,
+                            &e,
+                            &format!("{e:?}"),
+                            e == error::Error::Unreachable,
+                        )
+                    )
+                })
+            })
             .collect::<Vec<_>>();
 
         let my_pe = my_pmi.rank();
