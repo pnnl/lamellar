@@ -108,14 +108,10 @@ fn main() {
     // }
     println!("cargo::rustc-link-arg=-Wl,-rpath,$ORIGIN/shared_libs");
 
-    // Link system libraries required by libfabric/ROFI providers
-    // Some providers reference libnuma and libuuid symbols (e.g. uuid_unparse, numa_*).
-    // Ensure the linker includes those libraries when building with these features.
-    #[cfg(any(feature = "enable-rofi-c", feature = "enable-libfabric-safe-basic"))]
-    {
-        println!("cargo::rustc-link-lib=dylib=numa");
-        println!("cargo::rustc-link-lib=dylib=uuid");
-    }
+    // libnuma and libuuid are libfabric's dependencies (numa_*, uuid_unparse), not Lamellar's, so they are not named
+    // here. lamellar-libfabric-sys names them for a static libfabric.a, which every libfabric-based backend (including
+    // enable-rofi-c and enable-libfabric-safe-basic) links through, and leaves them to a shared libfabric.so's own
+    // NEEDED entries. This crate cannot tell which: DEP_OFI_SHARED only reaches libfabric-sys's direct dependents.
 
     // Generate a bash script with the library paths. It is written to OUT_DIR and
     // its location is exported as `cargo::metadata=env_script` metadata. Set

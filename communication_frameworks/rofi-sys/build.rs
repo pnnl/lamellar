@@ -54,6 +54,7 @@ fn build_rofi(
     pmix: Option<&PathBuf>,
     provider: &str,
     ofi_version: Option<&str>,
+    ofi_shared: bool,
 ) -> (PathBuf, bool, bool) {
     // The CXI code path includes <rdma/fi_cxi_ext.h>; say so up front rather than failing inside ROFI's compile
     if provider == "cxi" && !ofi_inc.join("rdma/fi_cxi_ext.h").exists() {
@@ -170,9 +171,18 @@ fn build_rofi(
         // libibverbs.so etc happened to work by luck before (shared libs
         // tolerate being scanned early far more often than static archives
         // do), but LIBS is the correct place for all of them regardless.
+        // -libverbs and -lrdmacm are libfabric's own dependencies (its verbs provider), not ROFI's: ROFI calls only
+        // the libfabric API. A static libfabric.a needs them on configure's link probes. A shared libfabric.so
+        // (DEP_OFI_SHARED, e.g. a system OFI_DIR install) brings them as its own NEEDED entries, and on a host without
+        // rdma-core (a Slingshot/CXI system) they do not exist, so they are passed only for a static libfabric.
+        let ofi_provider_libs = if ofi_shared {
+            ""
+        } else {
+            "-libverbs -lrdmacm "
+        };
         config.env(
             "LIBS",
-            format!("-libverbs -pthread -ldl -lrdmacm -lrt{}", pmix_libs),
+            format!("{}-pthread -ldl -lrt{}", ofi_provider_libs, pmix_libs),
         );
         config.cflag(format!("-O3 -I{}", ofi_inc.display()));
         config.cxxflag("-O3");
@@ -444,6 +454,7 @@ fn build_bindings() {
             pmix.as_ref(),
             provider,
             ofi_version.as_deref(),
+            ofi_shared,
         ),
     };
     // Exported as `rofisys::OFI_PROVIDER` so the runtime's default LAMELLAR_ROFI_PROVIDER matches this build
@@ -489,8 +500,14 @@ fn build_bindings() {
         exit(1);
     }
 
-    println!("cargo::rustc-link-lib=ibverbs");
-    println!("cargo::rustc-link-lib=rdmacm");
+    // Only a static libfabric.a needs its verbs provider's libraries named here (lamellar-libfabric-sys names them
+    // too, with libfabric's other helpers). A shared libfabric.so carries them as NEEDED entries, and a host without
+    // rdma-core (Slingshot/CXI) has no libibverbs.so to link, so they are left out when DEP_OFI_SHARED is set. ROFI
+    // itself makes no verbs or rdmacm calls.
+    if !ofi_shared {
+        println!("cargo::rustc-link-lib=ibverbs");
+        println!("cargo::rustc-link-lib=rdmacm");
+    }
     println!("cargo::rustc-link-lib=pmi_simple");
 
     let bindings = bindgen::Builder::default()
@@ -515,6 +532,9 @@ fn main() {
     println!("cargo::rerun-if-changed={}", "rofi");
     println!("cargo::rerun-if-env-changed=DEP_OFI_ROOT");
     println!("cargo::rerun-if-env-changed=DEP_OFI_VERSION");
+    // whether libfabric is linked shared decides which of its libraries are linked here and passed to ROFI's configure
+    println!("cargo::rerun-if-env-changed=DEP_OFI_SHARED");
+    println!("cargo::rerun-if-env-changed=DEP_OFI_LIB_DIR");
     println!("cargo::rerun-if-env-changed=DEP_PMIX_ROOT");
     // a different prebuilt ROFI (or switching between it and the bundled one) must relink: without this, cargo kept the
     // ROFI of the first build after ROFI_DIR was set, changed or unset

@@ -84,14 +84,26 @@ fn main() {
     } else {
         println!("cargo::rustc-link-lib=static=fabric");
     }
+    // The libraries libfabric itself uses. A static libfabric.a records no dependencies, so its providers' libraries
+    // (rdma-core's librdmacm and libibverbs for verbs) and its helpers (libatomic, libnuma, libuuid) have to be named
+    // at the final link. A shared libfabric.so carries them as its own NEEDED entries, so naming them again only makes
+    // the link fail on a host that lacks one of them: a Slingshot system libfabric with the CXI provider and no
+    // rdma-core has no libibverbs.so or librdmacm.so to link against. They are therefore named for a static link only,
+    // in the same order as before so the static link is unchanged. rt, pthread and dl stay on every link: libfabric.a
+    // calls shm_open, dlopen and the pthread API, and every glibc host provides them (Rust's std links them too).
+    let static_only = !artifacts.shared();
     println!("cargo::rustc-link-lib=rt");
-    println!("cargo::rustc-link-lib=rdmacm");
-    println!("cargo::rustc-link-lib=ibverbs");
-    println!("cargo::rustc-link-lib=atomic");
+    if static_only {
+        println!("cargo::rustc-link-lib=rdmacm");
+        println!("cargo::rustc-link-lib=ibverbs");
+        println!("cargo::rustc-link-lib=atomic");
+    }
     println!("cargo::rustc-link-lib=pthread");
     println!("cargo::rustc-link-lib=dl");
-    println!("cargo::rustc-link-lib=numa");
-    println!("cargo::rustc-link-lib=uuid");
+    if static_only {
+        println!("cargo::rustc-link-lib=numa");
+        println!("cargo::rustc-link-lib=uuid");
+    }
 }
 
 // libfabric's C API differs between releases: structs gain or lose fields (`xpu_ctx`, `max_group_id`, ...), fields move
