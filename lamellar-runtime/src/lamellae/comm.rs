@@ -370,7 +370,10 @@ pub(crate) fn install_peer_check(
         std::time::Duration::from_millis(1),
         std::time::Duration::from_millis(100),
     );
-    let interval_epochs = (interval.as_nanos().div_ceil(period.as_nanos()) as u64).max(1);
+    // At most about 50 for any deadline up to 5 s, and bounded by deadline / 1 ms beyond that; saturate rather than wrap.
+    let interval_epochs = u64::try_from(interval.as_nanos().div_ceil(period.as_nanos()))
+        .unwrap_or(u64::MAX)
+        .max(1);
     if let Err(e) = std::thread::Builder::new()
         .name("lamellar_peer_watch".into())
         .spawn(move || peer_watchdog(period))
