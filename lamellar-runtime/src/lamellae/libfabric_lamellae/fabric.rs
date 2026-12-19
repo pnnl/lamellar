@@ -267,15 +267,17 @@ impl Ticket {
     }
 }
 
-/// T-10: one EAGAIN retry of a one-sided post (`post_put`, `post_put_inject`, `post_get`, `post_ticketed`). rxm returns
+/// T-10: one EAGAIN retry of a post (`post_put`, `post_put_inject`, `post_get`, `post_ticketed`, `post_collective_ctx`
+/// and its blocking wait), with `what` naming it in the message. rxm returns
 /// EAGAIN for good when the target has died (it keeps trying to reconnect), so with `ROFI_WAIT_TIMEOUT_MS` set the
 /// retry loop runs the peer watch too (`watch` is created on the first retry, so a post that never retries pays
 /// nothing). A failed check panics, or, when the thread is already panicking (a `Drop` posting while it unwinds, e.g.
 /// a Darc's reference-count update), prints the message and aborts: the loop cannot return without its op posted, and
 /// a second panic would abort anyway, without the message.
+const POST_RETRY_WHAT: &str = "posting a libfabric operation (the provider keeps returning EAGAIN)";
+
 #[cold]
-fn post_retry_tick(watch: &mut Option<crate::lamellae::comm::PeerWatch>) {
-    let what = "posting a libfabric operation (the provider keeps returning EAGAIN)";
+fn post_retry_tick(watch: &mut Option<crate::lamellae::comm::PeerWatch>, what: &str) {
     if let Err(msg) = watch
         .get_or_insert_with(crate::lamellae::comm::PeerWatch::new)
         .try_tick(what)
@@ -1187,6 +1189,7 @@ impl CommGroup {
         // whole wait, making `completed >= cnt` exact.
         let mut coll_guard = Some(self.coll_lock.lock());
         let cnt = self.coll_cnt_issued.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut watch = None; // T-10, see `post_retry_tick`
         loop {
             let ret = {
                 let _lock = self.lock.lock();
@@ -1199,6 +1202,12 @@ impl CommGroup {
             if ret >= 0 {
                 break;
             } else if ret == -(libfabric_sys::FI_EAGAIN as isize) {
+                // Outside `self.lock` (released above): the peer check progresses with `try_lock`. `coll_lock` is
+                // still held, which the check does not take.
+                post_retry_tick(
+                    &mut watch,
+                    "posting a libfabric collective (the provider keeps returning EAGAIN)",
+                );
                 std::thread::yield_now();
             } else {
                 panic!("Error posting collective: {}", ret);
@@ -1208,6 +1217,7 @@ impl CommGroup {
             coll_guard.take();
         }
         if blocking {
+            let mut watch = None; // T-10
             loop {
                 if self.coll_cnt_completed.load(Ordering::SeqCst) >= cnt {
                     break;
@@ -1215,6 +1225,7 @@ impl CommGroup {
                 if let Some(_lock) = self.lock.try_lock() {
                     self.progress();
                 }
+                post_retry_tick(&mut watch, "waiting for a blocking libfabric collective");
                 std::thread::yield_now();
             }
         }
@@ -1255,7 +1266,7 @@ impl CommGroup {
                 if let Some(_lock) = self.lock.try_lock() {
                     self.progress();
                 }
-                post_retry_tick(&mut watch);
+                post_retry_tick(&mut watch, POST_RETRY_WHAT);
                 std::thread::yield_now();
             } else {
                 panic!("Error posting put: {}", ret);
@@ -1284,7 +1295,7 @@ impl CommGroup {
                 if let Some(_lock) = self.lock.try_lock() {
                     self.progress();
                 }
-                post_retry_tick(&mut watch);
+                post_retry_tick(&mut watch, POST_RETRY_WHAT);
                 std::thread::yield_now();
             } else {
                 panic!("Error posting put: {}", ret);
@@ -1315,7 +1326,7 @@ impl CommGroup {
                 if let Some(_lock) = self.lock.try_lock() {
                     self.progress();
                 }
-                post_retry_tick(&mut watch);
+                post_retry_tick(&mut watch, POST_RETRY_WHAT);
                 std::thread::yield_now();
             } else {
                 panic!("Error posting get: {}", ret);
@@ -1354,7 +1365,7 @@ impl CommGroup {
                 if let Some(_lock) = self.lock.try_lock() {
                     self.progress();
                 }
-                post_retry_tick(&mut watch);
+                post_retry_tick(&mut watch, POST_RETRY_WHAT);
                 std::thread::yield_now();
             } else {
                 panic!("Error posting ticketed op: {}", ret);
