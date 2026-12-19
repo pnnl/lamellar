@@ -1,11 +1,8 @@
 name: Runtime CI
 
-# Manual only: Lamellar does not run CI on GitHub. The checks run on a local cluster and on Azure before each release,
-# with lamellar-runtime/ci/local-checks.sh (see "Testing before a release" in lamellar-runtime/README.md). This workflow
-# can still be started by hand from the Actions tab. Keep the steps here and in local-checks.sh in sync.
-
-# lamellar-runtime lives under lamellar-runtime/ in this repo (it was previously a submodule),
-# so the jobs below run from that directory.
+# Manual only: Lamellar does not run CI on GitHub. This workflow runs lamellar-runtime/ci/local-checks.sh, the same
+# script used for the release checks on a local machine (usage in its header), so the step list lives in one place.
+# It can be started by hand from the Actions tab.
 
 on:
   workflow_dispatch:
@@ -20,170 +17,15 @@ defaults:
 # Runners are pinned to ubuntu-24.04 (CMake 3.x): ubuntu-latest is ubuntu-26.04, whose CMake 4
 # cannot build the bundled libevent-sys 0.4.0. Revert once fixed: https://github.com/pnnl/lamellar/issues/8
 jobs:
-  fmt:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-      - name: rustfmt check
-        # the workspace (lamellar, impl, lamellar_main, lamellar_main_impl) and the two rust-script
-        # runners, which are outside the workspace; style is set by ../rustfmt.toml
-        run: |
-          cargo fmt --all --check
-          rustfmt --check --edition 2024 --config-path ../rustfmt.toml run_examples.rs run_tests_on_nodes.rs
-
-  build:
-    runs-on: ubuntu-24.04
-    steps:
-    - uses: actions/checkout@v3
-    - name: Install pinned Rust toolchain
-      run: rustup show active-toolchain
-    - name: Build
-      run: rustup -V && cargo build --verbose
-
-  test:
+  local-checks:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v3
       - name: Install pinned Rust toolchain
         run: rustup show active-toolchain
-      - name: Build
-        run: rustup -V && cargo build --verbose
-      - name: Run tests
-        run: |
-          cd impl
-          cargo test --verbose
-      - name: Check downstream Rust editions
-        run: cargo test --profile release-dev --manifest-path tests/edition_compat/Cargo.toml --workspace --lib
-
-  # Unit tests of the runtime library, and the reproducer / regression tests under tests/ that run on one machine with no
-  # network fabric (default features; the Local and shmem backends). Ignored tests are not run (no `--ignored`): a
-  # reproducer whose finding is fixed loses its #[ignore] and is picked up here from then on.
-  # Cluster-only, not run here: the per-operation suites (add, fetch_add, get, put_*, *_all, *_scatter, ..., driven on
-  # Slurm by run_tests_on_nodes.rs) and every UCX / libfabric / ROFI backend run, which need a fabric and several nodes.
-  runtime-tests:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v3
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-      - name: library unit tests
-        run: cargo test --lib
-      - name: regression tests, one PE inside the test process (no launcher)
-        run: >-
-          cargo test
-          --test repro --test panic_hook_chain --test typed_handle_checks
-          --test array_reduce --test collective_nonzero_elem --test collective_ticket
-          --test glc_guard_pending --test global_lock_collective_guard
-          --test globalrw_darc_display --test pod_am --test sum_fast
-      - name: regression tests on the tokio executor
-        run: cargo test --features tokio-executor --test tokio_nested_block_on
-      - name: regression tests launched as 1-4 PE shmem jobs on this runner (vendored prterun)
-        env:
-          # what lamellar_main picks anyway with no network backend compiled in; set, so it does not say so on
-          # stderr (barrier_turn_wait asserts an empty stderr)
-          LAMELLAR_BACKEND: shmem
-        # Optimized: in a debug build one_sided_adapters on shmem-dist-emu outruns its 600 s launcher timeout on 4 cores.
-        # Its 4-PE shmem-dist-emu case (8 executor threads on the runner's 4 cores) still does, so it is left to the
-        # cluster runs.
-        run: >-
-          cargo test --profile release-dev
-          --test panic_recovery --test foreign_thread --test one_sided_adapters
-          --test weak_darc_wait_all --test barrier_turn_wait --test rdma_local_mr
-          -- --skip one_sided_adapters_shmem_dist_emu_4_pes
-
-  audit:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v3
-      - name: Install Cargo Audit
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-audit
-
-      - name: Run Cargo Audit
-        run: cargo audit
-
-  lint:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v3
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-      - name: impl clippy
-        run: |
-          cd impl
-          cargo clippy --all-features --tests -- -D warnings
-
-  # Clippy on the runtime library, with the lint levels in lamellar-runtime/Cargo.toml ([lints.clippy]).
-  # The tree still has deny-level errors (mut_from_ref, while_immutable_condition), so clippy's exit code
-  # is not the gate yet; the ratchet is: it fails if the count for any (lint, module) rises above
-  # ci/clippy-baseline.json. After a burn-down, regenerate the baseline with the two commands below and
-  # commit it (counts can only go down). Once the deny-level count is 0, switch to `-D warnings` for those.
-  clippy-ratchet:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain && rustup component add clippy
-      - name: Compile gate
-        run: cargo check --lib
-      - name: clippy (JSON)
-        run: cargo clippy --lib --message-format=json > clippy.json || true
-      - name: Ratchet against the committed baseline
-        run: python3 ci/clippy-ratchet.py clippy.json --check ci/clippy-baseline.json
-
-  # Licences, bans, sources and advisories, configured in lamellar-runtime/deny.toml.
-  deny:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
       - name: Install cargo-deny
         uses: taiki-e/install-action@v2
         with:
           tool: cargo-deny
-      - name: licences, bans, sources
-        run: cargo deny --all-features check licenses bans sources
-      - name: advisories
-        # Not gating until the lockfile moves off the yanked serde 1.0.229; remove continue-on-error then.
-        continue-on-error: true
-        run: cargo deny --all-features check advisories
-
-  # Public API compatibility of the lamellar crate against the last release.
-  semver:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-        with:
-          fetch-depth: 0   # the baseline is a tag
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-      - name: Install cargo-semver-checks
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-semver-checks
-      - name: semver-checks vs runtime/v0.9.1
-        # Move the baseline to each new release tag.
-        run: cargo semver-checks check-release -p lamellar --baseline-rev runtime/v0.9.1 --default-features
-
-  # The documented minimum supported Rust version (workspace rust-version) must still build.
-  msrv:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - name: Install Rust 1.100
-        run: rustup toolchain install 1.100 --profile minimal
-      - name: check on 1.100
-        run: cargo +1.100 check --lib
-
-  doc:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v3
-      - name: Install pinned Rust toolchain
-        run: rustup show active-toolchain
-      - name: cargo doc, warnings are errors
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: cargo doc --no-deps --lib
+      - name: Run the release checks
+        run: ci/local-checks.sh

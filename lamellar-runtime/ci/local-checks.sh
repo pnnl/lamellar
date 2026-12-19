@@ -10,6 +10,8 @@
 # Needs: the toolchain pinned in ../rust-toolchain.toml (rustup installs it on first use, with rustfmt and clippy),
 # python3 for the clippy ratchet, and the native build tools listed in ../NATIVE_DEPENDENCIES.md. cargo-deny is
 # optional: without it the deny steps are skipped with a message; with it they must pass.
+# On a shared network file system that does not support file locking (some NFS mounts), `cargo deny check advisories`
+# fails to lock its advisory database under $CARGO_HOME: point CARGO_HOME at local disk for that step.
 #
 # Builds go to $CARGO_TARGET_DIR if set, else ./target. The launched tests start 1-4 PE shmem jobs on this machine
 # through the vendored prterun (no network fabric needed); inside a Slurm allocation prterun uses the allocation, so

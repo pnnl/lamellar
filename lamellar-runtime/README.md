@@ -239,27 +239,6 @@ cargo run   --profile release-dev --features <backend-feature> --example <exampl
 
 For instance `--features enable-libfabric --example hello_world_am` with `--lamellae libfabric`. The executable lands in `target/release-dev/examples/<example-name>`. Distributed runs need an allocation first (see "Running Lamellar Applications"). The first build is slow because it compiles the bundled native libraries; later builds are incremental.
 
-### Testing before a release
-
-Lamellar does not run CI on GitHub (the workflows under `.github/workflows/` only run when started by hand). Before each
-release, run the checks of `runtime-ci.yml` on a local machine or cluster node and on Azure with `ci/local-checks.sh`, from
-anywhere in the checkout:
-
-```bash
-lamellar-runtime/ci/local-checks.sh                       # every step: fmt, build, tests, lint, doc, clippy ratchet, cargo-deny
-lamellar-runtime/ci/local-checks.sh --list                # the steps and their groups
-lamellar-runtime/ci/local-checks.sh --only runtime-tests  # one step or group; --skip doc,deny leaves some out
-```
-
-It prints each step's name and status, a summary at the end, and exits non-zero if any step failed. It needs no
-network fabric and no Slurm: the multi-PE tests start 1-4 PE shared-memory jobs on the machine through the vendored
-`prterun` (inside a Slurm job, run it directly in the batch script, not under a single-task `srun`). Builds go to
-`$CARGO_TARGET_DIR` if set, otherwise `./target`; the toolchain is the one pinned in `rust-toolchain.toml`. The
-`cargo-deny` steps are skipped with a message when cargo-deny is not installed (`deny-advisories` fails until the
-lockfile moves off the yanked serde 1.0.229). Four cores are enough: a full run takes about 25 minutes there (about 15 on
-a 64-core node), most of it building the vendored native libraries and running the launched shared-memory tests. The fabric backends and
-the per-operation test suites are not covered: run those on a cluster with the scripts below.
-
 ### Running every example or test as Slurm jobs (maintainer scripts)
 
 Three scripts in `lamellar-runtime/` run the whole example or test set across backends and configurations, one Slurm allocation per group, and collect each run's output in a results directory:
