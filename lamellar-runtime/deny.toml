@@ -9,8 +9,6 @@ all-features = true
 [advisories]
 # A vulnerability, an unsound or unmaintained notice, or a yanked version fails the check, unless it
 # is listed below with a reason. Re-examine each exception when the dependency is next upgraded.
-# Expected to fail until Cargo.lock moves off serde/serde_core/serde_derive 1.0.229 (yanked):
-# a dependency update, so it needs benchmarks before and after.
 yanked = "deny"
 ignore = [
     # Unmaintained, no known vulnerability. Used by the runtime's internal macros; a drop-in fork
