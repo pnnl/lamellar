@@ -114,11 +114,12 @@ fn fast_reductions_match_the_left_to_right_ones() {
         .with_lamellae(Backend::Local)
         .build();
 
-    // integers: the fast result must be identical, and equal to the plain iterator result
-    let int_sum_expected: usize = (0..SUM_LEN).map(|i| i % 5 + 1).sum();
-    for (name, [sum, sum_fast, _, _]) in
-        reductions!(world, usize, SUM_LEN, |i: usize| i % 5 + 1, true)
-    {
+    // integers: the fast result must be identical, and equal to the plain iterator result.
+    // `reductions!` also computes `prod` over this fill, so keep it mostly ones: 16 elements of 2-4 give a product of at
+    // most 4^16, which does not overflow `usize` (an overflow panics in a debug build).
+    let int_sum_fill = |i: usize| if i % 64 == 0 { 2 + i % 3 } else { 1 };
+    let int_sum_expected: usize = (0..SUM_LEN).map(int_sum_fill).sum();
+    for (name, [sum, sum_fast, _, _]) in reductions!(world, usize, SUM_LEN, int_sum_fill, true) {
         assert_eq!(sum, Some(int_sum_expected), "{name}: sum");
         assert_eq!(sum_fast, Some(int_sum_expected), "{name}: sum_fast");
     }
