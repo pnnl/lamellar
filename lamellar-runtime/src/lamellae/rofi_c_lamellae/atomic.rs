@@ -12,7 +12,7 @@ use crate::warnings::RuntimeWarning;
 use super::{
     Scheduler,
     fabric::{OneSidedRofiCAlloc, RofiCAlloc},
-    rofi::{rofi_c_atomic_fetch, rofi_c_atomic_op, rofi_c_compare_atomic},
+    rofi::{rofi_c_atomic_fetch, rofi_c_atomic_op, rofi_c_compare_atomic, rofi_c_park_pinned},
 };
 use pin_project::{pin_project, pinned_drop};
 use std::{
@@ -33,6 +33,38 @@ fn exec_rofi_atomic_op<T: Remote + Copy + 'static>(
     //     return;
     // }
     rofi_c_atomic_op(addr, op, pe).expect("rofi-c atomic op failed");
+}
+
+/// T-23a: keep the operand of an unmanaged atomic alive until a later `rofi_c_wait` has completed the atomic. `rofi_atomic`
+/// posts an `fi_atomic` (not `fi_inject_atomic`) and returns without waiting (`rofi_transport_atomic`), and libfabric
+/// lets the provider read a non-injected operand until the operation completes. `verbs;ofi_rxm` copies it into its send
+/// buffer while posting, but CXI's DMA path (non-optimized MR keys, or non-inject IDC disabled) has the NIC read it from
+/// the caller's memory later. The managed forms keep `op` in their future (or wait before returning); the unmanaged ones
+/// used to drop it as soon as the post returned. Parked like the source of an unmanaged non-injected put
+/// (`put_buffer_unmanaged`): the operand's own pinned box (what `operand_ptr` handed to rofi) is parked, so no allocation.
+fn park_operand<T: Remote>(op: AtomicOp<T>) {
+    let bytes = std::mem::size_of::<T>();
+    match op {
+        AtomicOp::Min(v)
+        | AtomicOp::Max(v)
+        | AtomicOp::Sum(v)
+        | AtomicOp::Sub(v)
+        | AtomicOp::Prod(v)
+        | AtomicOp::BitOr(v)
+        | AtomicOp::BitXor(v)
+        | AtomicOp::BitAnd(v)
+        | AtomicOp::Write(v)
+        | AtomicOp::FetchMin(v)
+        | AtomicOp::FetchMax(v)
+        | AtomicOp::FetchSum(v)
+        | AtomicOp::FetchSub(v)
+        | AtomicOp::FetchProd(v)
+        | AtomicOp::FetchBitOr(v)
+        | AtomicOp::FetchBitXor(v)
+        | AtomicOp::FetchBitAnd(v) => rofi_c_park_pinned(v, bytes),
+        AtomicOp::Read(zero) => rofi_c_park_pinned(zero, bytes),
+        AtomicOp::Cas => {}
+    }
 }
 
 fn exec_rofi_atomic_fetch<T: Remote + Copy + 'static>(
@@ -337,6 +369,7 @@ impl CommAllocAtomic for RofiCAlloc {
 
     fn atomic_op_unmanaged<T: Remote>(&self, op: AtomicOp<T>, pe: usize, offset: usize) {
         exec_rofi_atomic_op(self, pe, offset, &op);
+        park_operand(op);
     }
 
     fn atomic_op_all<T: Remote>(
@@ -364,6 +397,7 @@ impl CommAllocAtomic for RofiCAlloc {
         for pe in self.all_pes() {
             exec_rofi_atomic_op(self, pe, offset, &op);
         }
+        park_operand(op);
     }
 
     fn atomic_fetch_op<T: Remote>(

@@ -169,7 +169,7 @@ fn park_cap_bytes() -> usize {
 }
 
 struct Parked {
-    bufs: Vec<Box<dyn Any + Send>>,
+    bufs: Vec<std::pin::Pin<Box<dyn Any + Send>>>,
     bytes: usize,
 }
 
@@ -194,6 +194,12 @@ pub(crate) fn rofi_c_inject_size() -> usize {
 /// never before. `heap_bytes` is the Rust heap memory the owner holds (0 when it only refers to a registered memory region); it counts
 /// towards the optional cap (`LAMELLAR_ROFI_PARK_MB`).
 pub(crate) fn rofi_c_park(owner: Box<dyn Any + Send>, heap_bytes: usize) {
+    rofi_c_park_pinned(Box::into_pin(owner), heap_bytes);
+}
+
+/// [`rofi_c_park`] for an owner that is already a pinned box (an atomic's operand, see `park_operand` in atomic.rs), so
+/// parking it needs no allocation.
+pub(crate) fn rofi_c_park_pinned(owner: std::pin::Pin<Box<dyn Any + Send>>, heap_bytes: usize) {
     let cap = park_cap_bytes();
     let over_cap = {
         let mut parked = PARKED.lock().unwrap();
