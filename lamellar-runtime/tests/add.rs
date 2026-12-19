@@ -110,6 +110,12 @@ create_add_tests!(
     (4, 100, 2000)
 );
 
+// GlobalLockArray only at small lengths: add_test issues 50 single-element adds per element per PE (len * 50 * 2
+// spawned ops per PE), and every single-element op on a GlobalLockArray takes the array's global write lock, so they
+// all run one after another across the job (GLA-SLOW1; see the GlobalLockArray docs). The FIFO waiter queue made that
+// linear in the op count: len 1000 now takes about 4 s at 2 PEs on shmem, where before it len 100 took ~80 s on two
+// nodes and len 1000 did not finish in 15 min. Still, every op here is a serialized lock round trip, so these cases
+// stay small (this suite runs hundreds of cases); the other array types cover the large lengths.
 create_add_tests!(
     (GlobalLockArray),
     ("Block", "Cyclic"),
