@@ -313,6 +313,10 @@ impl<T: Sync + Send> LocalRwDarc<T> {
     /// Furthermore, the handle will not return while any additional references outside of the one making this call exist on each PE. It is not possible for the
     /// pointed to object to wrapped by both a Darc and a LocalRwDarc simultaneously (on any PE).
     ///
+    /// A [`WeakDarc`][crate::darc::WeakDarc] to the item taken before (or while) this conversion runs stops upgrading:
+    /// its [`upgrade`][crate::darc::WeakDarc::upgrade] returns `None` from then on, since the item now has a different
+    /// type, even if it is later converted back.
+    ///
     /// # Collective Operation
     /// Requires all PEs associated with the `darc` to await/block the handle otherwise deadlock will occur (i.e. team barriers are being called internally)
     ///
@@ -339,11 +343,7 @@ impl<T: Sync + Send> LocalRwDarc<T> {
             darc: self.into(),
             team,
             launched: false,
-            outstanding_future: Box::pin(DarcInner::block_on_outstanding(
-                inner,
-                DarcMode::GlobalRw,
-                0,
-            )),
+            outstanding_future: Box::pin(DarcInner::block_on_conversion(inner, DarcMode::GlobalRw)),
         }
     }
 }
@@ -357,6 +357,10 @@ impl<T: Send + Sync> LocalRwDarc<T> {
     ///
     /// Furthermore, the handle will not return while any additional references outside of the one making this call exist on each PE. It is not possible for the
     /// pointed to object to wrapped by both a Darc and a LocalRwDarc simultaneously (on any PE).
+    ///
+    /// A [`WeakDarc`][crate::darc::WeakDarc] to the item taken before (or while) this conversion runs stops upgrading:
+    /// its [`upgrade`][crate::darc::WeakDarc::upgrade] returns `None` from then on, since the item now has a different
+    /// type, even if it is later converted back.
     ///
     /// # Collective Operation
     /// Requires all PEs associated with the `darc` to await/block the handle otherwise deadlock will occur (i.e. team barriers are being called internally)
@@ -383,7 +387,7 @@ impl<T: Send + Sync> LocalRwDarc<T> {
             team,
             launched: false,
             outstanding_future: Box::pin(async move {
-                DarcInner::block_on_outstanding(inner, DarcMode::Darc, 0).await;
+                DarcInner::block_on_conversion(inner, DarcMode::Darc).await;
             }),
         }
     }

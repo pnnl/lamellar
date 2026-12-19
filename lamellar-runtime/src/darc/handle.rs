@@ -846,6 +846,8 @@ impl<T: Sync + Send> Future for IntoDarcHandle<T> {
         // SAFETY: the outstanding future has completed, so this new handle is the only one to the item and nothing
         // else reads or writes its `item` or `drop` (see `Darc::set_item_and_drop`).
         unsafe { darc.set_item_and_drop(Box::into_raw(Box::new(item)), None) };
+        // the new item is in place: `WeakDarc`s downgraded from here on upgrade (H-1 / CORE-1)
+        darc.inner().end_conversion();
         Poll::Ready(darc)
     }
 }
@@ -954,6 +956,8 @@ impl<T: Sync + Send> Future for IntoLocalRwDarcHandle<T> {
         unsafe {
             darc.set_item_and_drop(Box::into_raw(Box::new(Arc::new(RwLock::new(item)))), None)
         };
+        // the new item is in place: `WeakDarc`s downgraded from here on upgrade (H-1 / CORE-1)
+        darc.inner().end_conversion();
         Poll::Ready(LocalRwDarc { darc })
     }
 }
@@ -1060,6 +1064,8 @@ impl<T: Sync + Send> Future for IntoGlobalRwDarcHandle<T> {
         // SAFETY: the outstanding future has completed, so this new handle is the only one to the item and nothing
         // else reads or writes its `item` or `drop` (see `Darc::set_item_and_drop`).
         unsafe { darc.set_item_and_drop(item, Some(GlobalRwDarc::drop)) };
+        // the new item is in place: `WeakDarc`s downgraded from here on upgrade (H-1 / CORE-1)
+        darc.inner().end_conversion();
         Poll::Ready(GlobalRwDarc { darc })
     }
 }

@@ -322,6 +322,13 @@ pub struct DarcInner<T> {
     // once the item is freed), as `std::sync::Arc` does. Whoever brings it to zero releases the header and the team
     // reference (`release_darc_header`), so the drop AM never waits for WeakDarcs (DARC-WAIT1).
     weak_local_cnt: AtomicUsize,
+    // Type generation of the item, local to this PE (H-1 / CORE-1). Even while the item is stable, odd while a
+    // `into_darc` / `into_localrw` / `into_globalrw` conversion on this PE is in progress; each conversion moves it
+    // from even `g` to `g + 1` before it waits for the outstanding references and to `g + 2` once the new item is in
+    // place. A `WeakDarc` records it at `downgrade`, and `upgrade` succeeds only when it still reads the recorded,
+    // even value, so a weak handle from before (or during) a conversion can never be upgraded to the old item type.
+    // WeakDarcs are not serializable, so the counter never needs to agree across PEs.
+    generation: AtomicUsize,
     dist_cnt: AtomicUsize, // cnt of times weve cloned (serialized) for distributed access
     total_dist_cnt: AtomicUsize,
     ref_cnt_slice: CommSlice<usize>, // array of cnts for accesses from remote pes
@@ -495,6 +502,9 @@ impl<'de, T: 'static> Deserialize<'de> for Darc<T> {
 pub struct WeakDarc<T: 'static> {
     inner: DarcCommPtr<T>,
     src_pe: usize,
+    // `DarcInner::generation` as read by the `downgrade` that made this handle (copied by `clone`). `upgrade` fails
+    // unless the allocation still has this, even, generation (H-1 / CORE-1).
+    generation: usize,
 }
 // SAFETY: NOT fully justified, see BE-DARC2. A WeakDarc gives no access to `T` itself, but `upgrade` turns it into a
 // `Darc<T>`, so like `std::sync::Weak` it is sound to move or share only when `T: Send + Sync`. `Darc::new` requires
@@ -510,6 +520,13 @@ impl<T> WeakDarc<T> {
     ///
     /// Returns `None` if the value has been dropped.
     ///
+    /// Also returns `None` once the item this handle was created for has been converted: a `WeakDarc` taken
+    /// before or during a collective conversion ([`Darc::into_localrw`], [`Darc::into_globalrw`],
+    /// [`LocalRwDarc::into_darc`][crate::darc::local_rw_darc::LocalRwDarc::into_darc], and the other `into_*`
+    /// conversions) never upgrades afterwards, even after a round trip back to a [Darc] of the same type, because the
+    /// conversion moved the item into a new value. A `WeakDarc` downgraded from the [Darc] a conversion returns
+    /// upgrades as usual.
+    ///
     /// # Examples
     ///```
     /// use lamellar::darc::prelude::*;
@@ -522,9 +539,28 @@ impl<T> WeakDarc<T> {
     ///```
     pub fn upgrade(&self) -> Option<Darc<T>> {
         let inner = &*self.inner;
+        // Generation check (H-1 / CORE-1). An odd recorded generation means this handle was made while a conversion
+        // was in progress, so it can only refer to the item being replaced and never upgrades; a different current
+        // generation means the item has been (or is being) converted.
+        //
+        // Fast path, before touching the count: once a conversion has started, stale handles fail here without
+        // raising `local_cnt`, so threads retrying `upgrade` in a loop cannot keep the conversion's wait for the
+        // count from finishing. It is not sufficient on its own: the conversion may start right after it.
+        if self.generation & 1 == 1 || inner.generation.load(Ordering::SeqCst) != self.generation {
+            return None;
+        }
+        // The check that makes it sound: the count is raised, then `generation` is read again; a conversion bumps
+        // `generation` and then reads the count (`DarcInner::block_on_conversion`). All four accesses are SeqCst,
+        // so in their single total order either this load precedes the bump, and then the conversion's later loads
+        // of `local_cnt` see this increment and it waits for the Darc returned here to be dropped before it touches
+        // the item; or this load sees the bump and the upgrade fails. Acquire/Release would not do: each side is a
+        // store followed by a load of the other location (Dekker), which needs SeqCst to forbid both loads reading
+        // the old values.
         inner.local_cnt.fetch_add(1, Ordering::SeqCst);
         let id = inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
-        if inner.valid.load(Ordering::SeqCst) {
+        if inner.valid.load(Ordering::SeqCst)
+            && inner.generation.load(Ordering::SeqCst) == self.generation
+        {
             Some(Darc {
                 inner: self.inner.clone(),
                 src_pe: self.src_pe,
@@ -569,6 +605,8 @@ impl<T> Clone for WeakDarc<T> {
         WeakDarc {
             inner: self.inner.clone(),
             src_pe: self.src_pe,
+            // a clone refers to the same item as the original, stale or not
+            generation: self.generation,
         }
     }
 }
@@ -588,6 +626,34 @@ impl<T> crate::active_messaging::DarcSerde for Darc<T> {
 
 #[lamellar_prof::prof]
 impl<T: 'static> DarcInner<T> {
+    /// `block_on_outstanding` for the `into_darc` / `into_localrw` / `into_globalrw` conversions: first marks the
+    /// item's generation as "conversion in progress" (odd), so that no `WeakDarc` taken before or during the
+    /// conversion can upgrade from here on (H-1 / CORE-1), then waits for the outstanding references as before. The
+    /// conversion's handle calls `end_conversion` once the new item is in place.
+    ///
+    /// The bump is SeqCst and comes before every `local_cnt` load in `block_on_outstanding` (also SeqCst); with
+    /// `upgrade` raising `local_cnt` before reading `generation`, any upgrade that saw the old generation is counted
+    /// by those loads, so the conversion waits for that Darc to be dropped (see `WeakDarc::upgrade`).
+    ///
+    /// `fetch_or` rather than `fetch_add`: if an earlier conversion future was dropped part way (the generation is
+    /// already odd), this keeps it odd instead of making it look stable. The item was not replaced in that case,
+    /// but the weak handles taken before it stay invalid: conservative, and only after a cancelled collective.
+    pub(crate) async fn block_on_conversion(inner: DarcCommPtr<T>, state: DarcMode) {
+        inner.generation.fetch_or(1, Ordering::SeqCst);
+        DarcInner::block_on_outstanding(inner, state, 0).await;
+    }
+
+    /// Ends a conversion begun by `block_on_conversion`, after the new item and drop hook are in place: the
+    /// generation goes from odd to the next even value, so `WeakDarc`s downgraded from the converted Darc upgrade.
+    /// SeqCst (at least Release) so that a `downgrade` reading the new value also sees the new item.
+    pub(crate) fn end_conversion(&self) {
+        let prev = self.generation.fetch_add(1, Ordering::SeqCst);
+        debug_assert!(
+            prev & 1 == 1,
+            "end_conversion without block_on_conversion (generation {prev})"
+        );
+    }
+
     pub(crate) fn darc_rt_team(&self) -> Darc<LamellarTeamRT> {
         // SAFETY: `self.team` points to the team's live DarcInner for as long as this DarcInner exists.
         unsafe { Darc::cloned_team_from_raw(self.team) }
@@ -1203,6 +1269,7 @@ impl<T: 'static> fmt::Debug for DarcInner<T> {
         write!(f, "dc: {:?} ", self.dist_cnt.load(Ordering::SeqCst))?;
         // raw count: the WeakDarcs plus 1 until the drop AM has freed the item
         write!(f, "wc: {:?} ", self.weak_local_cnt.load(Ordering::SeqCst))?;
+        write!(f, "gen: {:?} ", self.generation.load(Ordering::SeqCst))?;
         write!(f, "ref_cnt: {:?} ", self.ref_cnt_slice.as_slice())?;
         write!(
             f,
@@ -1342,6 +1409,10 @@ impl Darc<LamellarTeamRT> {
 impl<T> Darc<T> {
     /// Downgrade a [Darc] to a [WeakDarc].
     ///
+    /// The returned handle refers to the item as it is now: if the item is later converted (for example by
+    /// [`Darc::into_localrw`]), or a conversion is already waiting for this Darc to be dropped, it will no longer
+    /// upgrade (see [`WeakDarc::upgrade`]).
+    ///
     /// # Examples
     ///```
     /// use lamellar::darc::prelude::*;
@@ -1354,14 +1425,21 @@ impl<T> Darc<T> {
     #[lamellar_prof::prof]
     pub fn downgrade(the_darc: &Darc<T>) -> WeakDarc<T> {
         trace!("downgrading darc {:?}", the_darc.id);
-        the_darc
-            .inner()
-            .weak_local_cnt
-            .fetch_add(1, Ordering::SeqCst);
+        // one `inner()` (it resolves the allocation's address through `CommAlloc`), not one per field
+        let inner = the_darc.inner();
+        // `the_darc` is a live `Darc<T>`, so no conversion can have completed since its item was put in place: the
+        // value read is that item's (even) generation, or that plus one if a conversion has started and is waiting
+        // for `the_darc` to go away, in which case the odd value makes this handle never upgrade. Read before the
+        // weak count is raised: the order does not matter (the weak count is not part of the conversion's
+        // protocol), and a load right after the locked increment of the same cache line measured ~14 ns slower.
+        // SeqCst like the other generation accesses (a plain load on x86).
+        let generation = inner.generation.load(Ordering::SeqCst);
+        inner.weak_local_cnt.fetch_add(1, Ordering::SeqCst);
 
         WeakDarc {
             inner: the_darc.inner.clone(),
             src_pe: the_darc.src_pe,
+            generation,
         }
     }
 
@@ -1696,6 +1774,7 @@ impl<T: Send + Sync> Darc<T> {
                 local_cnt: AtomicUsize::new(1),
                 total_local_cnt: AtomicUsize::new(1),
                 weak_local_cnt: AtomicUsize::new(1), // the strong side's implicit reference
+                generation: AtomicUsize::new(0),
                 dist_cnt: AtomicUsize::new(0),
                 total_dist_cnt: AtomicUsize::new(0),
                 ref_cnt_slice,
@@ -1767,6 +1846,10 @@ impl<T: Send + Sync> Darc<T> {
     /// Furthermore, the handle will not return while any additional references outside of the one making this call exist on each PE. It is not possible for the
     /// pointed to object to wrapped by both a Darc and a GlobalRwDarc simultaneously (on any PE).
     ///
+    /// A [`WeakDarc`][crate::darc::WeakDarc] to the item taken before (or while) this conversion runs stops upgrading:
+    /// its [`upgrade`][crate::darc::WeakDarc::upgrade] returns `None` from then on, since the item now has a different
+    /// type, even if it is later converted back.
+    ///
     /// # Collective Operation
     /// Requires all PEs associated with the `darc` to await/block the handle otherwise deadlock will occur (i.e. team barriers are being called internally)
     ///
@@ -1791,7 +1874,7 @@ impl<T: Send + Sync> Darc<T> {
             team,
             launched: false,
             outstanding_future: Box::pin(async move {
-                DarcInner::block_on_outstanding(inner, DarcMode::LocalRw, 0).await;
+                DarcInner::block_on_conversion(inner, DarcMode::LocalRw).await;
             }),
         }
     }
@@ -1804,6 +1887,10 @@ impl<T: Send + Sync> Darc<T> {
     ///
     /// Furthermore, the handle will not return while any additional references outside of the one making this call exist on each PE. It is not possible for the
     /// pointed to object to wrapped by both a Darc and a GlobalRwDarc simultaneously (on any PE).
+    ///
+    /// A [`WeakDarc`][crate::darc::WeakDarc] to the item taken before (or while) this conversion runs stops upgrading:
+    /// its [`upgrade`][crate::darc::WeakDarc::upgrade] returns `None` from then on, since the item now has a different
+    /// type, even if it is later converted back.
     ///
     /// # Collective Operation
     /// Requires all PEs associated with the `darc` to await/block the handle otherwise deadlock will occur (i.e. team barriers are being called internally)
@@ -1826,7 +1913,7 @@ impl<T: Send + Sync> Darc<T> {
             team,
             launched: false,
             outstanding_future: Box::pin(async move {
-                DarcInner::block_on_outstanding(inner, DarcMode::GlobalRw, 0).await;
+                DarcInner::block_on_conversion(inner, DarcMode::GlobalRw).await;
             }),
         }
     }

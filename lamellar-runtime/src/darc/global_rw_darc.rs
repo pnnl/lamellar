@@ -855,6 +855,10 @@ impl<T: Send> GlobalRwDarc<T> {
     /// Furthermore, the handle will not return while any additional references outside of the one making this call exist on each PE. It is not possible for the
     /// pointed to object to wrapped by both a Darc and a GlobalRwDarc simultaneously (on any PE).
     ///
+    /// A [`WeakDarc`][crate::darc::WeakDarc] to the item taken before (or while) this conversion runs stops upgrading:
+    /// its [`upgrade`][crate::darc::WeakDarc::upgrade] returns `None` from then on, since the item now has a different
+    /// type, even if it is later converted back.
+    ///
     /// # Collective Operation
     /// Requires all PEs associated with the `darc` to await/block the handle otherwise deadlock will occur (i.e. team barriers are being called internally)
     ///
@@ -894,7 +898,7 @@ impl<T: Send> GlobalRwDarc<T> {
                 while wrapped_lock.item().dirty_num_locks() != 0 {
                     crate::utils::yield_now().await;
                 }
-                DarcInner::block_on_outstanding(inner, DarcMode::Darc, 0).await;
+                DarcInner::block_on_conversion(inner, DarcMode::Darc).await;
             }),
         }
     }
@@ -907,6 +911,10 @@ impl<T: Send> GlobalRwDarc<T> {
     ///
     /// Furthermore, the handle will not return while any additional references outside of the one making this call exist on each PE. It is not possible for the
     /// pointed to object to wrapped by both a Darc and a LocalRwDarc simultaneously (on any PE).
+    ///
+    /// A [`WeakDarc`][crate::darc::WeakDarc] to the item taken before (or while) this conversion runs stops upgrading:
+    /// its [`upgrade`][crate::darc::WeakDarc::upgrade] returns `None` from then on, since the item now has a different
+    /// type, even if it is later converted back.
     ///
     /// # Collective Operation
     /// Requires all PEs associated with the `darc` to await/block the handle otherwise deadlock will occur (i.e. team barriers are being called internally)
@@ -943,7 +951,7 @@ impl<T: Send> GlobalRwDarc<T> {
                 while wrapped_lock.item().dirty_num_locks() != 0 {
                     crate::utils::yield_now().await;
                 }
-                DarcInner::block_on_outstanding(inner, DarcMode::LocalRw, 0).await;
+                DarcInner::block_on_conversion(inner, DarcMode::LocalRw).await;
             }),
         }
     }

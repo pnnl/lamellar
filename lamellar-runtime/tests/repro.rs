@@ -306,11 +306,12 @@ fn arr12_zero_length_transfers_and_arrays() {
     }
 }
 
-/// CORE-1 (reproduced): a `WeakDarc` taken before `into_localrw` can still be upgraded afterwards. The
-/// conversion waits for the strong count to drop but not the weak count, so the upgraded `Darc<T>` points at an
-/// item that has since been replaced by a `Box<Arc<RwLock<T>>>` - type confusion through safe code.
+/// CORE-1 (reproduced, FIXED by H-1): a `WeakDarc` taken before `into_localrw` could still be upgraded afterwards.
+/// The conversion waits for the strong count to drop but not the weak count, so the upgraded `Darc<T>` pointed at an
+/// item that had since been replaced by a `Box<Arc<RwLock<T>>>` - type confusion through safe code. Each conversion
+/// now bumps the allocation's generation and `upgrade` returns `None` for a weak handle from an older one (more cases,
+/// at 1 and 2 PEs: `tests/darc/weak_darc_generation_test.rs`).
 #[test]
-#[ignore = "CORE-1 / H-1: WeakDarc upgrades after into_localrw, to an item of a different type"]
 fn core1_weak_darc_does_not_upgrade_after_conversion() {
     let world = local_world();
     let darc = Darc::new(world, 7usize).block().expect("Darc::new");
