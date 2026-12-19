@@ -624,6 +624,14 @@ impl<T> crate::active_messaging::DarcSerde for Darc<T> {
     }
 }
 
+/// The current values of a Darc counter array (`ref_cnt_slice` and the like), read atomically: other threads of this PE
+/// update them atomically, and peers put into some of them (DARC-REVIEW1 C6; a plain read is a data race).
+fn load_counts(slice: &CommSlice<usize>) -> Vec<usize> {
+    (0..slice.len())
+        .map(|pe| slice.atomic_load_usize(pe, Ordering::SeqCst))
+        .collect()
+}
+
 #[lamellar_prof::prof]
 impl<T: 'static> DarcInner<T> {
     /// `block_on_outstanding` for the `into_darc` / `into_localrw` / `into_globalrw` conversions: first marks the
@@ -851,7 +859,7 @@ impl<T: 'static> DarcInner<T> {
                         inner.mode_slice.load_modes(),
                         inner.local_cnt.load(Ordering::SeqCst),
                         inner.dist_cnt.load(Ordering::SeqCst),
-                        inner.ref_cnt_slice,
+                        load_counts(&inner.ref_cnt_slice),
                         config().deadlock_warning_timeout,
                         std::backtrace::Backtrace::capture()
                     );
@@ -870,7 +878,7 @@ impl<T: 'static> DarcInner<T> {
                         inner.mode_slice.load_modes(),
                         inner.local_cnt.load(Ordering::SeqCst),
                         inner.dist_cnt.load(Ordering::SeqCst),
-                        inner.ref_cnt_slice,
+                        load_counts(&inner.ref_cnt_slice),
                         std::backtrace::Backtrace::capture()
                     );
                     return false;
@@ -1079,7 +1087,7 @@ impl<T: 'static> DarcInner<T> {
                     inner.as_ref()
                 );
 
-                let old_ref_cnts = inner.total_ref_cnt_slice.to_vec();
+                let old_ref_cnts = load_counts(&inner.total_ref_cnt_slice);
                 let old_local_cnt = inner.total_local_cnt.load(Ordering::SeqCst);
                 let old_dist_cnt = inner.total_dist_cnt.load(Ordering::SeqCst);
 
@@ -1130,9 +1138,15 @@ impl<T: 'static> DarcInner<T> {
                 outstanding_refs |= old_dist_cnt != inner.total_dist_cnt.load(Ordering::SeqCst);
 
                 let mut barrier_sum = 0;
-                for pe in 0..inner.num_pes {
-                    outstanding_refs |= old_ref_cnts[pe] != inner.total_ref_cnt_slice[pe];
-                    barrier_sum += inner.mode_ref_cnt_slice[pe];
+                for (pe, old_ref_cnt) in old_ref_cnts.iter().enumerate() {
+                    outstanding_refs |= *old_ref_cnt
+                        != inner
+                            .total_ref_cnt_slice
+                            .atomic_load_usize(pe, Ordering::SeqCst);
+                    // written by peers' puts, completed before the barrier above
+                    barrier_sum += inner
+                        .mode_ref_cnt_slice
+                        .atomic_load_usize(pe, Ordering::SeqCst);
                 }
                 outstanding_refs |= barrier_sum != old_dist_cnt;
 
@@ -1316,7 +1330,7 @@ impl<T: 'static> fmt::Debug for DarcInner<T> {
         // raw count: the WeakDarcs plus 1 until the drop AM has freed the item
         write!(f, "wc: {:?} ", self.weak_local_cnt.load(Ordering::SeqCst))?;
         write!(f, "gen: {:?} ", self.generation.load(Ordering::SeqCst))?;
-        write!(f, "ref_cnt: {:?} ", self.ref_cnt_slice.as_slice())?;
+        write!(f, "ref_cnt: {:?} ", load_counts(&self.ref_cnt_slice))?;
         write!(
             f,
             "am_cnt ({:?},{:?}) ",
@@ -2087,7 +2101,9 @@ impl<T: 'static> Drop for Darc<T> {
         if cnt == 1 {
             trace!("last local darc ref dropped on pe {:?}", inner.my_pe);
             //we are currently the last local ref, if it increases again it must mean someone else has come in and we can probably let them worry about cleaning up...
-            if self.inner().ref_cnt_slice.iter().any(|&x| x > 0) {
+            if (0..inner.ref_cnt_slice.len())
+                .any(|pe| inner.ref_cnt_slice.atomic_load_usize(pe, Ordering::SeqCst) > 0)
+            {
                 //if we have received and accesses from remote pes, send we are finished
                 trace!(
                     "last local darc ref dropped on pe {:?} need to send finished.",
@@ -2410,8 +2426,8 @@ impl LamellarAM for DroppedWaitAM {
                         std::thread::current().id(),
                         self.inner.mode_slice.load_modes(),
                         self.inner.local_cnt.load(Ordering::SeqCst),
-                        self.inner.ref_cnt_slice.as_slice(),
                         self.inner.dist_cnt.load(Ordering::SeqCst),
+                        load_counts(&self.inner.ref_cnt_slice),
                         config().deadlock_warning_timeout,
                         std::backtrace::Backtrace::capture()
                     );
@@ -2438,8 +2454,8 @@ impl LamellarAM for DroppedWaitAM {
                     std::thread::current().id(),
                     self.inner.mode_slice.load_modes(),
                     self.inner.local_cnt.load(Ordering::SeqCst),
-                    self.inner.ref_cnt_slice.as_slice(),
                     self.inner.dist_cnt.load(Ordering::SeqCst),
+                    load_counts(&self.inner.ref_cnt_slice),
                     config().deadlock_warning_timeout,
                     std::backtrace::Backtrace::capture()
                 );
