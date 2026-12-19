@@ -31,6 +31,13 @@ pub fn profile() -> String {
         .to_string()
 }
 
+/// Where cargo puts the example `name` for the current profile: `<target dir>/<profile>/examples/<name>`, with the
+/// target dir taken from `CARGO_TARGET_DIR` (as cargo does) and `./target` otherwise. The tests run from the crate root.
+pub fn example_path(name: &str) -> String {
+    let target = std::env::var("CARGO_TARGET_DIR").unwrap_or_else(|_| "./target".to_string());
+    format!("{target}/{}/examples/{name}", profile())
+}
+
 /// This crate's own `[features]` (Cargo.toml), kept in sync by hand — a test
 /// binary is a target of this same package, so `cfg!(feature = "..")` here
 /// reflects exactly the `--features`/`--no-default-features` the outer
@@ -92,11 +99,7 @@ pub fn ensure_example_built(name: &str) {
     // does not protect that reliably, and two builds writing the same artifacts leave one of them without its
     // `.rlib`. A runner that has already built every example sets this, and then nothing is built from in here.
     if std::env::var_os("LAMELLAR_TEST_EXAMPLES_PREBUILT").is_some() {
-        // The tests launch examples as `./target/<profile>/examples/<name>` from the crate root, so look there.
-        let built = std::path::Path::new("target")
-            .join(profile())
-            .join("examples")
-            .join(name);
+        let built = std::path::PathBuf::from(example_path(name));
         match built.exists().then_some(()) {
             Some(_) => return,
             None => panic!(

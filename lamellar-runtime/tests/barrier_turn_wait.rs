@@ -13,19 +13,16 @@ mod common;
 #[serial]
 fn barrier_turn_wait_keeps_waiting_past_the_timeout() {
     common::ensure_example_built("barrier_turn_wait_test");
-    let profile = common::profile();
-    let result = Command::new(format!(
-        "./target/{profile}/examples/barrier_turn_wait_test"
-    ))
-    .env("LAMELLAR_DEADLOCK_WARNING_TIMEOUT", "1")
-    .arg("--")
-    .arg("--pes")
-    .arg("2")
-    .arg("--threads-per-pe")
-    .arg("4")
-    .arg("--timeout")
-    .arg("90")
-    .assert();
+    let result = Command::new(common::example_path("barrier_turn_wait_test"))
+        .env("LAMELLAR_DEADLOCK_WARNING_TIMEOUT", "1")
+        .arg("--")
+        .arg("--pes")
+        .arg("2")
+        .arg("--threads-per-pe")
+        .arg("4")
+        .arg("--timeout")
+        .arg("90")
+        .assert();
     println!("Result:  {result:?}");
     result.stderr("").success();
 }

@@ -35,24 +35,21 @@ fn run_threads(
 ) -> (Option<i32>, String, Duration) {
     common::ensure_example_built("panic_recovery_test");
     let start = Instant::now();
-    let output = Command::new(format!(
-        "./target/{}/examples/panic_recovery_test",
-        common::profile()
-    ))
-    .env("LAMELLAR_BACKEND", backend)
-    .env("LAMELLAR_PANIC_ABORT", abort)
-    .arg(mode)
-    .arg(target.to_string())
-    .arg("--")
-    .arg("--pes")
-    .arg(pes.to_string())
-    .arg("--threads-per-pe")
-    .arg(threads.to_string())
-    .arg("--timeout")
-    .arg("60")
-    .timeout(Duration::from_secs(90))
-    .output()
-    .expect("launch panic_recovery_test");
+    let output = Command::new(common::example_path("panic_recovery_test"))
+        .env("LAMELLAR_BACKEND", backend)
+        .env("LAMELLAR_PANIC_ABORT", abort)
+        .arg(mode)
+        .arg(target.to_string())
+        .arg("--")
+        .arg("--pes")
+        .arg(pes.to_string())
+        .arg("--threads-per-pe")
+        .arg(threads.to_string())
+        .arg("--timeout")
+        .arg("60")
+        .timeout(Duration::from_secs(90))
+        .output()
+        .expect("launch panic_recovery_test");
     let out = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),

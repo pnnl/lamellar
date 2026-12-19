@@ -9,19 +9,16 @@ mod common;
 
 fn run(pes: usize, threads: usize) {
     common::ensure_example_built("weak_darc_wait_all_test");
-    let profile = common::profile();
-    let result = Command::new(format!(
-        "./target/{profile}/examples/weak_darc_wait_all_test"
-    ))
-    .env("LAMELLAR_DEADLOCK_WARNING_TIMEOUT", "20")
-    .arg("--")
-    .arg("--pes")
-    .arg(pes.to_string())
-    .arg("--threads-per-pe")
-    .arg(threads.to_string())
-    .arg("--timeout")
-    .arg("60")
-    .assert();
+    let result = Command::new(common::example_path("weak_darc_wait_all_test"))
+        .env("LAMELLAR_DEADLOCK_WARNING_TIMEOUT", "20")
+        .arg("--")
+        .arg("--pes")
+        .arg(pes.to_string())
+        .arg("--threads-per-pe")
+        .arg(threads.to_string())
+        .arg("--timeout")
+        .arg("60")
+        .assert();
     println!("Result:  {result:?}");
     let result = result.success();
     // stdout, not stderr: with no network backend compiled in, lamellar_main notes on stderr that it picked shmem

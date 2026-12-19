@@ -10,21 +10,18 @@ mod common;
 
 fn run(backend: &str, pes: usize) {
     common::ensure_example_built("one_sided_adapters_test");
-    let output = Command::new(format!(
-        "./target/{}/examples/one_sided_adapters_test",
-        common::profile()
-    ))
-    .env("LAMELLAR_BACKEND", backend)
-    .arg("--")
-    .arg("--pes")
-    .arg(pes.to_string())
-    .arg("--threads-per-pe")
-    .arg("2")
-    .arg("--timeout")
-    .arg("600")
-    .timeout(Duration::from_secs(660))
-    .output()
-    .expect("launch one_sided_adapters_test");
+    let output = Command::new(common::example_path("one_sided_adapters_test"))
+        .env("LAMELLAR_BACKEND", backend)
+        .arg("--")
+        .arg("--pes")
+        .arg(pes.to_string())
+        .arg("--threads-per-pe")
+        .arg("2")
+        .arg("--timeout")
+        .arg("600")
+        .timeout(Duration::from_secs(660))
+        .output()
+        .expect("launch one_sided_adapters_test");
     let out = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),

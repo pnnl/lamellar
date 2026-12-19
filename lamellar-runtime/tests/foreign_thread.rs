@@ -39,25 +39,22 @@ fn nested_warnings(executor: &str) -> usize {
 
 fn run(mode: &str, backend: &str, executor: &str, pes: usize) -> (Option<i32>, String) {
     common::ensure_example_built("foreign_thread_test");
-    let output = Command::new(format!(
-        "./target/{}/examples/foreign_thread_test",
-        common::profile()
-    ))
-    .env("LAMELLAR_BACKEND", backend)
-    .env("LAMELLAR_EXECUTOR", executor)
-    .env("LAMELLAR_PANIC_ABORT", "1")
-    .env_remove("LAMELLAR_BLOCKING_CALL_WARNING")
-    .arg(mode)
-    .arg("--")
-    .arg("--pes")
-    .arg(pes.to_string())
-    .arg("--threads-per-pe")
-    .arg("2")
-    .arg("--timeout")
-    .arg("60")
-    .timeout(Duration::from_secs(90))
-    .output()
-    .expect("launch foreign_thread_test");
+    let output = Command::new(common::example_path("foreign_thread_test"))
+        .env("LAMELLAR_BACKEND", backend)
+        .env("LAMELLAR_EXECUTOR", executor)
+        .env("LAMELLAR_PANIC_ABORT", "1")
+        .env_remove("LAMELLAR_BLOCKING_CALL_WARNING")
+        .arg(mode)
+        .arg("--")
+        .arg("--pes")
+        .arg(pes.to_string())
+        .arg("--threads-per-pe")
+        .arg("2")
+        .arg("--timeout")
+        .arg("60")
+        .timeout(Duration::from_secs(90))
+        .output()
+        .expect("launch foreign_thread_test");
     let out = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),

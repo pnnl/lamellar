@@ -12,23 +12,20 @@ mod common;
 
 fn run(backend: &str) {
     common::ensure_example_built("rdma_local_mr_test");
-    let output = Command::new(format!(
-        "./target/{}/examples/rdma_local_mr_test",
-        common::profile()
-    ))
-    .env("LAMELLAR_BACKEND", backend)
-    .arg("all")
-    .arg("all")
-    .arg("--")
-    .arg("--pes")
-    .arg("2")
-    .arg("--threads-per-pe")
-    .arg("2")
-    .arg("--timeout")
-    .arg("300")
-    .timeout(Duration::from_secs(360))
-    .output()
-    .expect("launch rdma_local_mr_test");
+    let output = Command::new(common::example_path("rdma_local_mr_test"))
+        .env("LAMELLAR_BACKEND", backend)
+        .arg("all")
+        .arg("all")
+        .arg("--")
+        .arg("--pes")
+        .arg("2")
+        .arg("--threads-per-pe")
+        .arg("2")
+        .arg("--timeout")
+        .arg("300")
+        .timeout(Duration::from_secs(360))
+        .output()
+        .expect("launch rdma_local_mr_test");
     let out = format!(
         "{}\n{}",
         String::from_utf8_lossy(&output.stdout),
