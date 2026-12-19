@@ -736,16 +736,18 @@ impl RofiCAlloc {
         Ok(())
     }
 
-    // KNOWN LIMITATION: this ticket scheme lets many gets be issued concurrently
-    // at the Rust level, but it's neutralized by rofi-sys/rofi/src/transport.c:
-    // rofi_transport_get_small/_large and rofi_transport_wait_on_cntr all lock
-    // the SAME global `rofi->lock`, and wait_on_cntr holds it across the entire
-    // blocking fi_cntr_wait(...,-1) call (not just the counter check). So while
-    // one thread is inside rofi_c_wait(), every other thread's get *issue* also
-    // blocks on that mutex — issue and wait fully serialize process-wide,
-    // independent of executor thread count (confirmed: 4->16 threads, no change).
-    // Real fix is in the vendored rofi C lib: shrink rofi_transport_wait_on_cntr's
-    // critical section so rofi->lock isn't held across the blocking wait.
+    // KNOWN LIMITATION (revised for the bundled ROFI's R18/R19 waits): this ticket scheme lets many gets be issued
+    // concurrently at the Rust level, but in rofi-sys/rofi/src/transport.c the get issue paths
+    // (rofi_transport_get_small/_large) and the counter wait (rofi_transport_wait_on_cntr) take the same `rofi->lock`,
+    // and a wait holds it until the counts it waits for are reached (ROFI-LOCK1, kept on purpose: nothing can be
+    // posted during a wait, so its entry-time target stays correct). So while one thread is inside rofi_c_wait(),
+    // other threads' get issue still waits for that mutex. What changed: the wait no longer sleeps in
+    // fi_cntr_wait(..., -1); on verbs and other non-CXI providers it polls fi_cntr_read/fi_cntr_readerr and the CQ
+    // under the lock (R18; CXI keeps a bounded 10 ms fi_cntr_wait), so a waiter busy-polls until the operations
+    // counted when it started have completed, and a wait with nothing outstanding returns without taking the lock
+    // (R19). A ROFI built
+    // from crates.io rofisys 0.5.2 (or an older ROFI_DIR) still has the old sleeping wait. Releasing the lock between
+    // polls is a C ROFI concurrency change (ROFI-LOCK1, not merged); a trylock in rofi_flush is ROFI-FLUSH1.
     pub(crate) fn try_wait(&self, my_cnt_val: &mut Option<usize>) {
         let my_cnt = match my_cnt_val {
             Some(cnt) => *cnt,
