@@ -2598,8 +2598,7 @@ impl<T> Darc<T> {
     ) -> Result<Self, DarcTypeMismatch> {
         if let Some(lamellae) = LAMELLAES.read().get(&ndarc.backend) {
             trace!(target: "lamellae_debug", "creating darc from network darc lamellae cnt: {:?} ", Arc::strong_count(lamellae));
-            // resolve by identity: the sender's address alone can match a stale table entry (see `LIVE_DARCS`);
-            // fall back to the address translation for a Darc that is not registered here
+            // resolve by identity: the sender's address alone can match a stale table entry (see `LIVE_DARCS`)
             let live = {
                 let live_darcs = LIVE_DARCS.read();
                 match live_darcs.get(&ndarc.uid) {
@@ -2619,11 +2618,20 @@ impl<T> Darc<T> {
                     None => None,
                 }
             };
+            // Every Darc, team Darcs included, is registered on every member PE before `Darc::new` returns on any of
+            // them (its closing barrier), and stays registered until it is freed on this PE, which every PE agrees to
+            // only when no reference is left anywhere. So a handle that is not registered here refers to a Darc this
+            // PE has already freed (a protocol bug), or to none at all. This used to fall back to translating the
+            // sender's address, which resolved such a handle to whatever now lives at that address (DARC-REVIEW1 C2).
             let local_addr = match live {
                 Some(addr) => CommAllocAddr(addr),
-                None => lamellae
-                    .comm()
-                    .local_addr(ndarc.orig_world_pe, ndarc.inner_addr.0),
+                None => panic!(
+                    "a Darc handle (uid {:?}) sent by PE {} arrived on PE {} after that Darc was freed here, or it was \
+                     never a Darc of this world; this is a bug in the Darc reference counting, please report it",
+                    ndarc.uid,
+                    ndarc.orig_world_pe,
+                    lamellae.comm().my_pe()
+                ),
             };
             let alloc = lamellae
                 .comm()
