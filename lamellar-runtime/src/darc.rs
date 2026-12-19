@@ -542,7 +542,9 @@ unsafe impl<T: Sync> Sync for WeakDarc<T> {}
 impl<T> WeakDarc<T> {
     /// Attempts to upgrade the `WeakDarc` to a [Darc], if the inner value has not been dropped.
     ///
-    /// Returns `None` if the value has been dropped.
+    /// Returns `None` if the value has been dropped, and once the drop of the Darc has started on this PE, that is,
+    /// once the last [Darc] handle on this PE has been dropped and the distributed drop is under way, even if a Darc
+    /// that an active message brought back to this PE is still alive (DARC-UPG2).
     ///
     /// Also returns `None` once the item this handle was created for has been converted: a `WeakDarc` taken
     /// before or during a collective conversion ([`Darc::into_localrw`], [`Darc::into_globalrw`],
@@ -570,7 +572,10 @@ impl<T> WeakDarc<T> {
         // Fast path, before touching the count: once a conversion has started, stale handles fail here without
         // raising `local_cnt`, so threads retrying `upgrade` in a loop cannot keep the conversion's wait for the
         // count from finishing. It is not sufficient on its own: the conversion may start right after it.
-        if self.generation & 1 == 1 || inner.generation.load(Ordering::SeqCst) != self.generation {
+        if self.generation & 1 == 1
+            || inner.generation.load(Ordering::SeqCst) != self.generation
+            || inner.drop_started()
+        {
             return None;
         }
         // The check that makes it sound: the count is raised, then `generation` is read again; a conversion bumps
@@ -580,10 +585,18 @@ impl<T> WeakDarc<T> {
         // the item; or this load sees the bump and the upgrade fails. Acquire/Release would not do: each side is a
         // store followed by a load of the other location (Dekker), which needs SeqCst to forbid both loads reading
         // the old values.
+        //
+        // The drop check (DARC-UPG2) is the same pattern: `set_dropping` stores Dropping in this PE's mode slot and the
+        // drop AM then reads `local_cnt`; here the count is raised and then the slot is read. So either the drop AM
+        // sees this Darc and waits for it, or this load sees Dropping and the upgrade fails. Without it an upgrade
+        // after the drop AM's last count wait made a Darc the drop consensus never saw (found by the protocol model,
+        // VERIFY-DARC1): sent to a PE that had freed its copy it was a use after free, and it could leave a PE's
+        // final wait without returning a credit, so the sender's drop hung.
         inner.local_cnt.fetch_add(1, Ordering::SeqCst);
         let id = inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
         if inner.valid.load(Ordering::SeqCst)
             && inner.generation.load(Ordering::SeqCst) == self.generation
+            && !inner.drop_started()
         {
             Some(Darc {
                 inner: self.inner.clone(),
@@ -594,6 +607,16 @@ impl<T> WeakDarc<T> {
             let cnt = inner.local_cnt.fetch_sub(1, Ordering::SeqCst);
             if cnt == 0 {
                 panic!("darc dropped too many times");
+            }
+            // The increment above may have kept a Darc that arrived from another PE from being the last local
+            // reference when it was dropped, so its remote reference was not reported finished then; report it now,
+            // as `Drop for Darc` does for the last local reference (DARC-UPG2). The allocation is still mapped: this
+            // WeakDarc keeps it (`weak_local_cnt`), and after the free every count is zero, so nothing is sent.
+            if cnt == 1
+                && (0..inner.ref_cnt_slice.len())
+                    .any(|pe| inner.ref_cnt_slice.atomic_load_usize(pe, Ordering::SeqCst) > 0)
+            {
+                inner.send_finished();
             }
             None
         }
@@ -781,6 +804,15 @@ impl<T: 'static> DarcInner<T> {
         // pointer comes from the allocation's address, not from a reference, and this PE's threads only access the
         // slot atomically.
         unsafe { AtomicU64::from_ptr(p) }.store(state as u64, Ordering::SeqCst);
+    }
+
+    /// Whether the drop of this Darc has started on this PE: its own mode slot is Dropping or Dropped. Only this PE
+    /// writes that slot (atomically, `set_dropping` and the drop AM), and it never leaves those two states (C4).
+    fn drop_started(&self) -> bool {
+        matches!(
+            self.mode_slice.load_mode(self.my_pe),
+            DarcMode::Dropping | DarcMode::Dropped
+        )
     }
 
     fn set_dropping(&self) -> DarcMode {
