@@ -935,6 +935,10 @@ name = "rdma_op_latency"
 path = "examples/bandwidths/rdma_op_latency.rs"
 
 [[example]]
+name = "issue_gate_bench"
+path = "examples/bandwidths/issue_gate_bench.rs"
+
+[[example]]
 name = "am_bw"
 path = "examples/bandwidths/am_bw.rs"
 

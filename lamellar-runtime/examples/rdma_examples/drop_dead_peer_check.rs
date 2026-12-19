@@ -10,8 +10,9 @@
 /// script measures how long after the kill they end.
 ///
 /// Prints `drop_dead_peer_check PE <n>: <ops> ops` once a second. Mode (first argument): `atomic` (fetch-add, default),
-/// `get`, `put` or `mixed`; the second argument caps the run in seconds (default 600; with no kill, every PE then ends
-/// normally). Needs at least 2 PEs.
+/// `get`, `put` or `mixed`, or `coll`: every PE, the victim included until it is killed, runs blocking one-element
+/// `sum_all` collectives back to back (a collective that the dead peer can no longer join). The second argument caps
+/// the run in seconds (default 600; with no kill, every PE then ends normally). Needs at least 2 PEs.
 ///----------------------------------------------------------------
 use std::future::Future;
 use std::pin::pin;
@@ -52,6 +53,22 @@ fn main() {
     world.barrier();
     let victim = num_pes - 1;
     println!("drop_dead_peer_check PE {my_pe}: ready (mode {mode}, victim PE {victim})");
+    if mode == "coll" {
+        let (mut ops, mut last) = (0usize, Instant::now());
+        // The same count on every PE, so that the PEs leave the loop together when there is no kill (about the cap
+        // at ~5 us per collective).
+        let rounds = cap.as_secs() as usize * 200_000;
+        while ops < rounds {
+            // SAFETY: no PE writes the region during the run.
+            let _ = unsafe { region.sum_all(0, 1).block() };
+            ops += 1;
+            if last.elapsed() >= Duration::from_secs(1) {
+                println!("drop_dead_peer_check PE {my_pe}: {ops} ops");
+                last = Instant::now();
+            }
+        }
+        return;
+    }
     if my_pe == victim {
         while start.elapsed() < cap {
             std::thread::sleep(Duration::from_secs(1));
