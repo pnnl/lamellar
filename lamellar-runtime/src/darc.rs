@@ -1880,7 +1880,7 @@ impl<T: Send + Sync> Darc<T> {
     /// Furthermore, the handle will not return while any additional references outside of the one making this call exist on each PE. It is not possible for the
     /// pointed to object to wrapped by both a Darc and a GlobalRwDarc simultaneously (on any PE).
     ///
-    /// A [`WeakDarc`][crate::darc::WeakDarc] to the item taken before (or while) this conversion runs stops upgrading:
+    /// A [`WeakDarc`] to the item taken before (or while) this conversion runs stops upgrading:
     /// its [`upgrade`][crate::darc::WeakDarc::upgrade] returns `None` from then on, since the item now has a different
     /// type, even if it is later converted back.
     ///
@@ -1922,7 +1922,7 @@ impl<T: Send + Sync> Darc<T> {
     /// Furthermore, the handle will not return while any additional references outside of the one making this call exist on each PE. It is not possible for the
     /// pointed to object to wrapped by both a Darc and a GlobalRwDarc simultaneously (on any PE).
     ///
-    /// A [`WeakDarc`][crate::darc::WeakDarc] to the item taken before (or while) this conversion runs stops upgrading:
+    /// A [`WeakDarc`] to the item taken before (or while) this conversion runs stops upgrading:
     /// its [`upgrade`][crate::darc::WeakDarc::upgrade] returns `None` from then on, since the item now has a different
     /// type, even if it is later converted back.
     ///
