@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Pre-release checks for lamellar-runtime, run locally (a workstation, a VM, or inside a Slurm job). Lamellar does not
+# run CI on GitHub; this script runs the steps of .github/workflows/runtime-ci.yml on the machine it is started on.
+#
+#   ci/local-checks.sh                       every step
+#   ci/local-checks.sh --only runtime-tests  one step or group (repeatable, or comma-separated)
+#   ci/local-checks.sh --skip doc,deny       everything except these
+#   ci/local-checks.sh --list                the steps and their groups
+#
+# Needs: the toolchain pinned in ../rust-toolchain.toml (rustup installs it on first use, with rustfmt and clippy),
+# python3 for the clippy ratchet, and the native build tools listed in ../NATIVE_DEPENDENCIES.md. cargo-deny is
+# optional: without it the deny steps are skipped with a message; with it they must pass.
+#
+# Builds go to $CARGO_TARGET_DIR if set, else ./target. The launched tests start 1-4 PE shmem jobs on this machine
+# through the vendored prterun (no network fabric needed); inside a Slurm allocation prterun uses the allocation, so
+# run the script directly in the batch script (not under a single-task `srun`).
+set -u
+
+cd "$(dirname "$0")/.." || exit 2   # lamellar-runtime/
+
+# name  group  command (run with bash -e from lamellar-runtime/)
+STEPS=(
+  "toolchain|toolchain|rustup show active-toolchain && rustc -V | grep -q ' 1\.100\.0 ' || { echo 'expected rustc 1.100.0 (rust-toolchain.toml)'; exit 1; }"
+  "fmt|fmt|cargo fmt --all --check && rustfmt --check --edition 2024 --config-path ../rustfmt.toml run_examples.rs run_tests_on_nodes.rs"
+  "build|build|cargo build"
+  "impl-tests|test|cd impl && cargo test"
+  "edition-compat|test|cargo test --profile release-dev --manifest-path tests/edition_compat/Cargo.toml --workspace --lib"
+  "runtime-lib|runtime-tests|cargo test --lib"
+  "runtime-inproc|runtime-tests|cargo test --test repro --test panic_hook_chain --test typed_handle_checks --test array_reduce --test collective_nonzero_elem --test collective_ticket --test glc_guard_pending --test global_lock_collective_guard --test globalrw_darc_display --test pod_am --test sum_fast"
+  "runtime-tokio|runtime-tests|cargo test --features tokio-executor --test tokio_nested_block_on"
+  # release-dev: in a debug build one_sided_adapters on shmem-dist-emu outruns its 600 s launcher timeout on 4 cores.
+  # Its 4-PE shmem-dist-emu case (8 executor threads) still does on 4 cores, so it is left to the cluster runs.
+  # LAMELLAR_BACKEND=shmem is what lamellar_main picks anyway with no network backend compiled in; set, it does not
+  # say so on stderr (barrier_turn_wait asserts an empty stderr).
+  "runtime-launched|runtime-tests|LAMELLAR_BACKEND=shmem cargo test --profile release-dev --test panic_recovery --test foreign_thread --test one_sided_adapters --test weak_darc_wait_all --test barrier_turn_wait --test rdma_local_mr -- --skip one_sided_adapters_shmem_dist_emu_4_pes"
+  "lint|lint|cd impl && cargo clippy --all-features --tests -- -D warnings"
+  "doc|doc|RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --lib"
+  "clippy-ratchet|clippy-ratchet|cargo check --lib && { cargo clippy --lib --message-format=json > \"\$RUN_LOCAL_TMP/clippy.json\" || true; } && python3 ci/clippy-ratchet.py \"\$RUN_LOCAL_TMP/clippy.json\" --check ci/clippy-baseline.json"
+  "deny|deny|cargo deny --all-features check licenses bans sources"
+  "deny-advisories|deny|cargo deny --all-features check advisories"
+)
+
+usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
+
+ONLY=() SKIP=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --only) ONLY+=(${2//,/ }); shift 2 ;;
+    --only=*) v=${1#--only=}; ONLY+=(${v//,/ }); shift ;;
+    --skip) SKIP+=(${2//,/ }); shift 2 ;;
+    --skip=*) v=${1#--skip=}; SKIP+=(${v//,/ }); shift ;;
+    --list) for s in "${STEPS[@]}"; do IFS='|' read -r n g _ <<<"$s"; printf '%-18s %s\n' "$n" "$g"; done; exit 0 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+known() { for s in "${STEPS[@]}"; do IFS='|' read -r n g _ <<<"$s"; [ "$1" = "$n" ] || [ "$1" = "$g" ] && return 0; done; return 1; }
+for w in "${ONLY[@]+"${ONLY[@]}"}" "${SKIP[@]+"${SKIP[@]}"}"; do
+  known "$w" || { echo "unknown step or group: $w (see --list)" >&2; exit 2; }
+done
+matches() { local n=$1 g=$2; shift 2; for w in "$@"; do [ "$w" = "$n" ] || [ "$w" = "$g" ] && return 0; done; return 1; }
+
+RUN_LOCAL_TMP=$(mktemp -d) || exit 2
+export RUN_LOCAL_TMP
+trap 'rm -rf "$RUN_LOCAL_TMP"' EXIT
+export CARGO_TERM_COLOR=${CARGO_TERM_COLOR:-always}
+
+echo "lamellar-runtime pre-release checks in $(pwd)"
+echo "target dir: ${CARGO_TARGET_DIR:-./target}; $(nproc) CPUs available"
+
+RESULTS=() FAILED=0
+for s in "${STEPS[@]}"; do
+  IFS='|' read -r name group cmd <<<"$s"
+  if [ ${#ONLY[@]} -gt 0 ] && ! matches "$name" "$group" "${ONLY[@]}"; then continue; fi
+  if [ ${#SKIP[@]} -gt 0 ] && matches "$name" "$group" "${SKIP[@]}"; then continue; fi
+  if [ "$group" = deny ] && ! cargo deny --version >/dev/null 2>&1; then
+    echo "=== $name: SKIPPED (cargo-deny is not installed; cargo install cargo-deny to run it)"
+    RESULTS+=("$(printf '%-18s SKIPPED (no cargo-deny)' "$name")")
+    continue
+  fi
+  echo "=== $name: $cmd"
+  start=$(date +%s)
+  bash -e -c "$cmd"
+  rc=$?
+  took=$(( $(date +%s) - start ))
+  if [ $rc -eq 0 ]; then status=PASS; else status="FAIL (exit $rc)"; FAILED=$((FAILED + 1)); fi
+  echo "=== $name: $status in ${took}s"
+  RESULTS+=("$(printf '%-18s %-16s %6ss' "$name" "$status" "$took")")
+done
+
+echo
+echo "=== summary"
+for r in "${RESULTS[@]+"${RESULTS[@]}"}"; do echo "  $r"; done
+if [ $FAILED -gt 0 ]; then echo "$FAILED step(s) failed"; exit 1; fi
+echo "all selected steps passed"
