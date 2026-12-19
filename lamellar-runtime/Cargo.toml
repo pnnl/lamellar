@@ -931,6 +931,10 @@ name = "put_latency"
 path = "examples/bandwidths/put_latency.rs"
 
 [[example]]
+name = "rdma_op_latency"
+path = "examples/bandwidths/rdma_op_latency.rs"
+
+[[example]]
 name = "am_bw"
 path = "examples/bandwidths/am_bw.rs"
 
@@ -1228,6 +1232,14 @@ path = "examples/rdma_examples/get_staging_check.rs"
 [[example]]
 name = "get_drop_in_flight"
 path = "examples/rdma_examples/get_drop_in_flight.rs"
+
+[[example]]
+name = "wait_starvation_check"
+path = "examples/rdma_examples/wait_starvation_check.rs"
+
+[[example]]
+name = "drop_dead_peer_check"
+path = "examples/rdma_examples/drop_dead_peer_check.rs"
 
 [[example]]
 name = "rdma_am"
