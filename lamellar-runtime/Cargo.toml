@@ -544,6 +544,10 @@ name = "globalrw_conversion_lock_test"
 path = "tests/darc/globalrw_conversion_lock_test.rs"
 
 [[example]]
+name = "globalrw_into_after_guard_test"
+path = "tests/darc/globalrw_into_after_guard_test.rs"
+
+[[example]]
 name = "add_test"
 path = "tests/array/arithmetic_ops/add_test.rs"
 

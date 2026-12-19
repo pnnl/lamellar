@@ -227,6 +227,58 @@ fn single_thread_nested_block_on() {
     assert_eq!(log.borrow().len(), 2 * AWAITS);
 }
 
+/// GRWD-T1: a `block_on` future that waits by yielding (`yield_now` in a loop, as the darc conversions do) for a task
+/// queued on the same single-thread executor must let that task run. Before the fix the wait loop re-ran the
+/// yielding future at once and never helped, so with one thread nothing ran the task and this hung. Run on a
+/// separate thread so a hang fails the test (after 30 s) instead of hanging it.
+#[test]
+#[serial]
+fn single_thread_yielding_future_lets_queued_tasks_run() {
+    let exec = single();
+    let (tx, rx) = std::sync::mpsc::channel();
+    thread::spawn(move || {
+        for _ in 0..100 {
+            let flag = Arc::new(AtomicU8::new(0));
+            let f = flag.clone();
+            exec.submit_task(async move { f.store(1, Ordering::SeqCst) });
+            exec.block_on(async {
+                while flag.load(Ordering::SeqCst) == 0 {
+                    crate::utils::yield_now().await;
+                }
+            });
+        }
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(30))
+        .expect("a yielding block_on future starved a task queued on the single-thread executor");
+}
+
+/// The same on the work-stealing executor, with the task on the main thread's own queue (thread injector 0, which
+/// only a thread that helps in `block_on` or `wait_all` drains).
+#[test]
+#[serial]
+fn ws_yielding_future_lets_main_thread_tasks_run() {
+    let ws = Ws::new(2);
+    let exec = ws.exec.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let h = thread::spawn(move || {
+        for _ in 0..100 {
+            let flag = Arc::new(AtomicU8::new(0));
+            let f = flag.clone();
+            exec.submit_task_thread(async move { f.store(1, Ordering::SeqCst) }, 0);
+            exec.block_on(async {
+                while flag.load(Ordering::SeqCst) == 0 {
+                    crate::utils::yield_now().await;
+                }
+            });
+        }
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(30))
+        .expect("a yielding block_on future starved a task on the main thread's queue");
+    h.join().expect("blocking thread");
+}
+
 /// Two threads block on the same single-thread executor at once (as a program's own thread and the main thread can).
 /// Each one's non-`Send` future must stay on its own thread; before BE-SCHED1 the shared queue let the other thread
 /// pop and run it.
