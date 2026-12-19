@@ -582,9 +582,10 @@ impl<T: Dist> GlobalLockArray<T> {
     /// and every collective issued through it on this PE are done (or the handle is dropped without being run).
     ///
     /// # Panics
-    /// Dereferencing the returned guard panics while a collective issued through it is running on this PE; see
-    /// [GlobalLockCollectiveMutLocalData#panics]. References taken from the guard before a collective starts are not
-    /// checked, so do not keep them across a collective call.
+    /// Dereferencing the returned guard (`Deref` or `DerefMut`, including indexing and iteration through the slice)
+    /// panics while a collective issued through it is running on this PE: from the moment its handle is spawned,
+    /// blocked on or first polled until it completes (or its handle is dropped). Finish the collective first. References
+    /// taken from the guard before a collective starts are not checked, so do not keep them across a collective call.
     ///
     /// # Examples
     ///```
