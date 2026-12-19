@@ -122,6 +122,7 @@ pub(crate) fn calc_alloc_padding_size_align(size: usize, align: usize) -> (usize
 //
 
 #[derive(Clone, Debug)]
+#[whichever::dispatch]
 pub(crate) enum CommAllocInner {
     /// A bare address and size with no allocation behind it: nothing owns, pins, registers or frees the memory.
     ///
@@ -627,7 +628,9 @@ impl CommAllocInner {
     }
 }
 
+#[whichever::dispatch]
 impl CommAllocRdma for CommAllocInner {
+    #[dispatch(*)]
     fn put<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -640,74 +643,9 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::put(inner_alloc, scheduler, counters, src, pe, offset)
-            }
         }
     }
+    #[dispatch(*)]
     fn put_blocking<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -719,148 +657,17 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_blocking(inner_alloc, scheduler, src, pe, offset)
-            }
         }
     }
+    #[dispatch(*)]
     fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
-        trace!("CommAllocInner::put_unmanaged called");
         match self {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_unmanaged(inner_alloc, src, pe, offset)
-            }
         }
     }
+    #[dispatch(*)]
     fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -873,74 +680,9 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer(inner_alloc, scheduler, counters, src, pe, offset)
-            }
         }
     }
+    #[dispatch(*)]
     fn put_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
@@ -951,74 +693,9 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_buffer_unmanaged(inner_alloc, src, pe, offset)
-            }
         }
     }
+    #[dispatch(*)]
     fn put_all<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1030,147 +707,17 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_all(inner_alloc, scheduler, counters, src, offset)
-            }
         }
     }
+    #[dispatch(*)]
     fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
         match self {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_unmanaged(inner_alloc, src, offset)
-            }
         }
     }
+    #[dispatch(*)]
     fn put_all_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1182,74 +729,9 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer(inner_alloc, scheduler, counters, src, offset)
-            }
         }
     }
+    #[dispatch(*)]
     fn put_all_buffer_unmanaged<T: Remote>(
         &self,
         src: impl Into<MemregionRdmaInputInner<T>>,
@@ -1259,75 +741,10 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::put_all_buffer_unmanaged(inner_alloc, src, offset)
-            }
         }
     }
 
+    #[dispatch(*)]
     fn get<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1339,149 +756,19 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::get(inner_alloc, scheduler, counters, pe, offset)
-            }
         }
     }
 
+    #[dispatch(*)]
     fn blocking_get<T: Remote>(&self, scheduler: &Arc<Scheduler>, pe: usize, offset: usize) -> T {
         match self {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get(inner_alloc, scheduler, pe, offset)
-            }
         }
     }
 
+    #[dispatch(*)]
     fn get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1494,74 +781,9 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::get_buffer(inner_alloc, scheduler, counters, pe, offset, len)
-            }
         }
     }
+    #[dispatch(*)]
     fn blocking_get_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1573,74 +795,9 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_buffer(inner_alloc, scheduler, pe, offset, len)
-            }
         }
     }
+    #[dispatch(*)]
     fn get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1653,74 +810,9 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer(inner_alloc, scheduler, counters, pe, offset, dst)
-            }
         }
     }
+    #[dispatch(*)]
     fn blocking_get_into_buffer<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1732,74 +824,9 @@ impl CommAllocRdma for CommAllocInner {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
             }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::blocking_get_into_buffer(inner_alloc, scheduler, pe, offset, dst)
-            }
         }
     }
+    #[dispatch(*)]
     fn get_into_buffer_unmanaged<T: Remote, B: AsLamellarBuffer<T>>(
         &self,
         pe: usize,
@@ -1809,72 +836,6 @@ impl CommAllocRdma for CommAllocInner {
         match self {
             CommAllocInner::Raw(_addr, _size) => {
                 panic!("Raw allocation not supported")
-            }
-            CommAllocInner::LocalAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            CommAllocInner::ShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::LibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-basic")]
-            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric")]
-            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-libfabric-safe-basic")]
-            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::UcxAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx-basic")]
-            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-ucx")]
-            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::RofiCAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
-            }
-            #[cfg(feature = "enable-rofi-c")]
-            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
-                CommAllocRdma::get_into_buffer_unmanaged(inner_alloc, pe, offset, dst)
             }
         }
     }
