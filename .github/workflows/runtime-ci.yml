@@ -64,6 +64,43 @@ jobs:
       - name: Check downstream Rust editions
         run: cargo test --profile release-dev --manifest-path tests/edition_compat/Cargo.toml --workspace --lib
 
+  # Unit tests of the runtime library, and the reproducer / regression tests under tests/ that run on one machine with no
+  # network fabric (default features; the Local and shmem backends). Ignored tests are not run (no `--ignored`): a
+  # reproducer whose finding is fixed loses its #[ignore] and is picked up here from then on.
+  # Cluster-only, not run here: the per-operation suites (add, fetch_add, get, put_*, *_all, *_scatter, ..., driven on
+  # Slurm by run_tests_on_nodes.rs) and every UCX / libfabric / ROFI backend run, which need a fabric and several nodes.
+  runtime-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v3
+      - name: Install pinned Rust toolchain
+        run: rustup show active-toolchain
+      - name: library unit tests
+        run: cargo test --lib
+      - name: regression tests, one PE inside the test process (no launcher)
+        # sum_fast is left out until its usize case stops overflowing `prod` in debug builds
+        run: >-
+          cargo test
+          --test repro --test panic_hook_chain --test typed_handle_checks
+          --test array_reduce --test collective_nonzero_elem --test collective_ticket
+          --test glc_guard_pending --test global_lock_collective_guard
+          --test globalrw_darc_display --test pod_am
+      - name: regression tests on the tokio executor
+        run: cargo test --features tokio-executor --test tokio_nested_block_on
+      - name: regression tests launched as 1-4 PE shmem jobs on this runner (vendored prterun)
+        env:
+          # what lamellar_main picks anyway with no network backend compiled in; set, so it does not say so on
+          # stderr (barrier_turn_wait asserts an empty stderr)
+          LAMELLAR_BACKEND: shmem
+        # Optimized: in a debug build one_sided_adapters on shmem-dist-emu outruns its 600 s launcher timeout on 4 cores.
+        # Its 4-PE shmem-dist-emu case (8 executor threads on the runner's 4 cores) still does, so it is left to the
+        # cluster runs.
+        run: >-
+          cargo test --profile release-dev
+          --test panic_recovery --test foreign_thread --test one_sided_adapters
+          --test weak_darc_wait_all --test barrier_turn_wait --test rdma_local_mr
+          -- --skip one_sided_adapters_shmem_dist_emu_4_pes
+
   audit:
     runs-on: ubuntu-24.04
     steps:
