@@ -54,12 +54,11 @@ include every row where the recommended backend is equal or slower.
 **`libfabric` vs `rofi_c`.**
 - **Where `libfabric` is faster:**
   - small-message put/get throughput: 3-3.9x;
-  - most network atomics: 1.3-7.4x;
+  - most network atomics: 1.3-7.4x, including `load` since `libfabric` reads with a NIC atomic (see the note under the
+    network-atomics table);
   - the barrier: 1.07x (2 nodes), 1.36x (4 nodes);
   - most collectives: 1.03-1.21x.
 - **Where `rofi_c` is faster:**
-  - a blocking `load` of a `NetworkAtomicArray`: 7.7x. `libfabric` sends `load` as an active message, while `rofi_c`
-    uses a NIC atomic;
   - blocking atomics on element types that always travel as active messages: 4-7%;
   - `sum_all` at 32 KiB: 15%;
   - on 4 nodes, single P2P active messages, `put_buffer` into an `AtomicArray` and `batch_store` on an `UnsafeArray`: 3-5%.
@@ -148,7 +147,8 @@ them remote):
   per-op latency of `.block()`.
 - How each backend carries the ops:
   - `rofi_c` uses NIC atomics for all of these.
-  - `libfabric` uses NIC atomics except for `load`, which goes as an active message with a CPU atomic.
+  - `libfabric` uses NIC atomics for all of these. Before the LF-LOAD1 fix it sent `load` as an active message with a
+    CPU atomic; the two `load` rows below give the fixed numbers (see the note under the table).
   - `ucx` uses NIC atomics, but emulates `mul` with a compare-and-swap loop.
 - The last row uses an element type with no NIC atomic support, so every op is an active message.
 
@@ -158,11 +158,15 @@ them remote):
 | `add_unmanaged`, µs/op | 8 B | 0.702 [0.697-0.718] | 0.276 [0.274-0.286] | 2.05 [2.03-2.07] | 0.39, **libfabric faster** | 7.43, **libfabric faster** |
 | `store_unmanaged`, µs/op | 8 B | 0.901 [0.892-0.906] | 0.309 [0.304-0.334] | 2.08 [2.06-2.15] | 0.34, **libfabric faster** | 6.73, **libfabric faster** |
 | `compare_exchange`, µs/op | 8 B | 4.22 [4.12-4.33] | 4.16 [4.09-4.39] | 6.34 [5.85-6.71] | 0.99, no | 1.53, **libfabric faster** |
-| `load`, µs/op | 8 B | 0.945 [0.929-0.970] | 4.44 [4.33-4.58] | 5.78 [4.84-5.92] | 4.69, **ucx faster** | 1.30, **libfabric faster** |
+| `load`, µs/op | 8 B | 0.945 [0.929-0.970] | 1.31 [1.30-1.33]\* | 5.78 [4.84-5.92] | 1.39, **ucx faster**\* | 4.41, **libfabric faster**\* |
 | `fetch_mul`, µs/op | 8 B | 4.41 [4.34-4.69] | 1.19 [1.18-1.21] | 5.14 [4.79-5.66] | 0.27, **libfabric faster** | 4.30, **libfabric faster** |
 | `blocking_fetch_add`, µs | 8 B | 2.54 [2.50-2.61] | 2.86 [2.84-2.88] | 4.41 [4.32-4.52] | 1.13, **ucx faster** | 1.54, **libfabric faster** |
-| `blocking_load`, µs | 8 B | 2.35 [2.28-2.38] | 36.3 [35.0-37.7] | 4.70 [4.62-4.78] | 15.47, **ucx faster** | 0.13, **rofi_c faster** |
+| `blocking_load`, µs | 8 B | 2.35 [2.28-2.38] | 2.03 [1.99-2.14]\* | 4.70 [4.62-4.78] | 0.86, **libfabric faster**\* | 2.32, **libfabric faster**\* |
 | `blocking_fetch_add` on an AM-only element type, µs | 8 B | 27.4 [25.4-30.6] | 32.5 [30.9-34.2] | 30.3 [29.8-30.9] | 1.19, **ucx faster** | 0.93, **rofi_c faster** |
+
+\* After the LF-LOAD1 fix (libfabric `load` uses the NIC fetch-atomic read). The libfabric values come from a separate
+2-node A/B with the same setup, 10 interleaved runs per side: `load` 4.52 -> 1.31 µs/op, `blocking_load` 33.6 -> 2.03 µs.
+The ratios against `ucx` and `rofi_c` compare runs from different sessions; the next three-way run will replace them.
 
 Barrier and collectives (`coll_latency`: mean µs over 5000 barriers, and `sum_all`/`gather_all` on a
 SharedMemoryRegion; the example has no broadcast):
@@ -240,7 +244,6 @@ Same build, settings and method; point-to-point rows go from PE 0 to the last PE
     like): about 2.5-3.7x here;
   - bulk gets: about 10%.
 - **`rofi_c` instead of `libfabric`:**
-  - blocking `load` of a `NetworkAtomicArray`;
   - blocking atomics on AM-only element types;
   - single blocking active messages and some AM-routed array operations on 4 nodes (3-5%).
 - **CXI (Slingshot):**
