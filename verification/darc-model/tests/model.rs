@@ -199,6 +199,7 @@ fn known_gap_darc_upg2_n2() {
             "no message after free",
             "free only without strong refs",
             "no deadlock",
+            "eventually every PE freed",
         ],
     );
 }

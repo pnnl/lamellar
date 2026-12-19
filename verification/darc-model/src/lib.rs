@@ -1705,6 +1705,11 @@ impl DarcModel {
         s.viol & V_TERMINAL != 0 || self.finished(s) || self.has_enabled(s)
     }
 
+    /// Does every PE free the Darc in this scenario (the drop scenario, or a drop after the conversion)?
+    pub fn expects_free(&self) -> bool {
+        self.cfg.scenario == Scenario::Drop || self.cfg.drop_after_convert
+    }
+
     /// Is any action enabled (stops at the first one)?
     pub fn has_enabled(&self, s: &State) -> bool {
         let mut cand = Vec::new();
@@ -1839,6 +1844,26 @@ impl Model for DarcModel {
                 m.p_no_underflow(s)
             }),
             Property::always("no deadlock", |m: &Self, s: &State| m.p_no_deadlock(s)),
+            // bounded liveness (phase 2 cross-check of the SPIN model). Stateright checks an `eventually` property
+            // only at terminal states (no successors): a path that ends in a cycle is not reported (stateright
+            // 0.31 lib.rs `Property::eventually`), and there is no fairness. The goals below are monotone (once
+            // true they stay true), so "true at every terminal state" is what is checked, which here is
+            // deadlock freedom with a goal; livelock and fairness need SPIN (verification/darc-spin).
+            Property::eventually("eventually every PE freed", |m: &Self, s: &State| {
+                !m.expects_free() || s.pes[..m.n()].iter().all(|pe| pe.freed)
+            }),
+            Property::eventually("eventually every PE converted", |m: &Self, s: &State| {
+                m.cfg.scenario != Scenario::Convert || s.pes[..m.n()].iter().all(|pe| pe.conv_done)
+            }),
+            Property::eventually("eventually every lock granted", |m: &Self, s: &State| {
+                !m.cfg.lock
+                    || s.pes[..m.n()].iter().all(|pe| {
+                        matches!(
+                            pe.main,
+                            Main::Locked(_) | Main::Unlocked | Main::Idle | Main::Done
+                        )
+                    })
+            }),
             // reachability: the interesting states are actually reached
             Property::sometimes("reach: every PE freed", |m: &Self, s: &State| {
                 s.pes[..m.n()].iter().all(|pe| pe.freed)

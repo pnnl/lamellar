@@ -77,7 +77,7 @@ fn main() {
             (Expectation::Eventually, false) => "holds",
         };
         println!("  [{status}] {pname}");
-        if let (Expectation::Always, Some(path)) = (exp, found) {
+        if let (Expectation::Always | Expectation::Eventually, Some(path)) = (exp, found) {
             let v = path.clone().into_vec();
             let init = v[0].0.clone();
             let actions: Vec<_> = v.iter().filter_map(|(_, a)| *a).collect();
