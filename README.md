@@ -178,9 +178,9 @@ backend, launcher and system you used when you report a problem.
 If you use Lamellar in your research, please cite it using the metadata in [`CITATION.cff`](CITATION.cff)
 (GitHub's "Cite this repository" button).
 
-## Team
+## PNNL Team Members
 
-**Current:** Mark Raugas · Erdal Mutlu · Joseph Cottam · Greg Roek
+**Current:** Mark Raugas · Erdal Mutlu · Joseph Cottam · Greg Roek · Tim Stavenger
 
 **Past:** Ryan Friese · Roberto Gioiosa · Polykarpos Thomadakis
 
