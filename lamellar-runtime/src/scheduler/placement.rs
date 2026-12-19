@@ -439,7 +439,8 @@ fn report_enabled() -> bool {
     std::env::var_os("LAMELLAR_PLACEMENT_REPORT").is_some()
 }
 
-fn cores_text(cores: &[usize]) -> String {
+/// A core list as the kernel prints it (`0-3,8`).
+pub(crate) fn cores_text(cores: &[usize]) -> String {
     let mut out = String::new();
     let mut i = 0;
     while i < cores.len() {
@@ -648,6 +649,8 @@ pub(crate) fn pin_current_thread_if_shared(my_pe: usize) {
 /// cores it was given.
 #[cfg(target_os = "linux")]
 pub(crate) fn bind_existing_threads_to_share(my_pe: usize) {
+    // the launcher's binding, before this function changes it (the layout warning compares with it)
+    let _ = launcher_allowed_cores();
     let share = core_ids_for(my_pe);
     if share.is_empty() {
         return;
@@ -676,6 +679,194 @@ pub(crate) fn bind_existing_threads_to_share(my_pe: usize) {
 
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn bind_existing_threads_to_share(_my_pe: usize) {}
+
+// ---- launcher bindings that make a PE's threads compete (PLACE-BIND1) -------------------------------------------------------------
+//
+// A PE the launcher confined to fewer cores than the job owns keeps that set (`core_slice`), so a launcher binding that is too small
+// for the PE's threads, or that other PEs of the node share, makes the threads compete: a plain `prterun --np N --host ...` binds each
+// rank to one core, and `prterun --map-by ppr:N:node` without `--bind-to` puts several ranks of a node on the same few cores. The
+// world builder warns about both, once per node (`launcher_binding_problem`).
+//
+// Whether other PEs share this PE's cores is read from the node's own process table, not exchanged over the network: the PEs of a
+// node that one launcher started are children of the same launcher daemon (`prted`, `slurmstepd`, `hydra_pmi_proxy`, or `prterun`
+// itself) and run the same executable, so their bindings are in `/proc/<pid>/task/*/status`. That costs no collective and works on
+// every backend (rofi_c without `rofi-pmix` has no PMI session to exchange over). When no sibling can be found (another launcher
+// layout, a restricted `/proc`), the node's PE count gives an estimate instead: `pes × cores > the node's cores` means some PEs
+// must share.
+
+static LAUNCHER_ALLOWED: OnceLock<Vec<usize>> = OnceLock::new();
+
+/// The cores the launcher (and the cgroup cpuset) allowed this process, before placement rebinds anything: recorded on the first
+/// call, which the world builder makes before it places the process (`bind_existing_threads_to_share` makes it too).
+pub(crate) fn launcher_allowed_cores() -> Vec<usize> {
+    LAUNCHER_ALLOWED.get_or_init(allowed_cores).clone()
+}
+
+/// How a launcher binding makes this node's PEs compete for cores (see [`binding_problem`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct BindingProblem {
+    /// the cores of the binding the warning is about: this PE's, or (`own == false`) another PE's of the node
+    pub(crate) cores: Vec<usize>,
+    /// whether `cores` is this PE's binding
+    pub(crate) own: bool,
+    /// how many other PEs of the node have a binding that overlaps `cores` (0: none known)
+    pub(crate) shared_with: usize,
+    /// the other PEs' bindings could not be read; `shared_with` is the estimate `pes × cores > the node's cores` (PEs on node - 1)
+    pub(crate) estimated: bool,
+    /// the PE runs more threads than `cores` (only for `own`)
+    pub(crate) too_few: bool,
+    /// executor threads of this PE (main thread included)
+    pub(crate) threads: usize,
+}
+
+fn overlaps(a: &[usize], b: &[usize]) -> bool {
+    a.iter().any(|c| b.contains(c))
+}
+
+/// Whether a launcher binding makes this PE's threads compete (PLACE-BIND1): `own` is this PE's launcher binding (sorted core ids),
+/// `others` the bindings of the other PEs of the node when they could be read (`None`: unknown), `pes_on_node` how many PEs the node
+/// has (1 when unknown), `threads` this PE's executor threads and `job_cores` the cores the job owns on the node.
+///
+/// Only a launcher-bound PE (fewer allowed cores than the job owns) can have a problem: an unbound PE gets its own slice of the node
+/// from placement. It has one when it runs more threads than its cores, or when its cores overlap another PE's. When this PE's cores
+/// are its own but two other PEs' overlap, the problem is reported for the first of those (this PE prints for the whole node).
+pub(crate) fn binding_problem(
+    own: &[usize],
+    others: Option<&[Vec<usize>]>,
+    pes_on_node: usize,
+    threads: usize,
+    job_cores: usize,
+) -> Option<BindingProblem> {
+    if own.is_empty() || own.len() >= job_cores {
+        return None;
+    }
+    let too_few = threads > own.len();
+    // an unbound PE (one that sees the job's cores) is not a binding: placement gives it its own slice
+    let bound: Option<Vec<&Vec<usize>>> = others.map(|o| {
+        o.iter()
+            .filter(|c| !c.is_empty() && c.len() < job_cores)
+            .collect()
+    });
+    let (shared_with, estimated) = match &bound {
+        Some(others) => (others.iter().filter(|o| overlaps(own, o)).count(), false),
+        None if pes_on_node > 1 && own.len() * pes_on_node > job_cores => (pes_on_node - 1, true),
+        None => (0, false),
+    };
+    if too_few || shared_with > 0 {
+        return Some(BindingProblem {
+            cores: own.to_vec(),
+            own: true,
+            shared_with,
+            estimated,
+            too_few,
+            threads,
+        });
+    }
+    // this PE's cores are its own: are two other PEs' not?
+    let bound = bound?;
+    bound.iter().enumerate().find_map(|(i, o)| {
+        let n = bound
+            .iter()
+            .enumerate()
+            .filter(|(j, p)| *j != i && overlaps(o, p))
+            .count();
+        (n > 0).then(|| BindingProblem {
+            cores: o.to_vec(),
+            own: false,
+            shared_with: n,
+            estimated: false,
+            too_few: false,
+            threads,
+        })
+    })
+}
+
+/// The `n`-th field after the command name of a `/proc/<pid>/stat` line (0 is the state; the name may contain spaces and parens).
+fn stat_field(stat: &str, n: usize) -> Option<&str> {
+    stat.rsplit_once(')')?.1.split_whitespace().nth(n)
+}
+
+/// The bindings of the other processes of this PE's launch on this node: the processes with the same parent and the same
+/// executable as this one (see the section comment). Each is the union of its threads' `Cpus_allowed_list`, which is the launcher's
+/// binding whether or not placement has pinned its threads yet. `None` when none can be found.
+#[cfg(target_os = "linux")]
+fn sibling_bindings() -> Option<Vec<Vec<usize>>> {
+    let me = std::process::id();
+    let parent = std::os::unix::process::parent_id();
+    if parent <= 1 {
+        return None;
+    }
+    let exe = std::fs::read_link("/proc/self/exe").ok()?;
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir("/proc").ok()?.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid == me {
+            continue;
+        }
+        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
+            continue;
+        };
+        if stat_field(&stat, 1).and_then(|p| p.parse::<u32>().ok()) != Some(parent) {
+            continue;
+        }
+        if std::fs::read_link(format!("/proc/{pid}/exe")).ok().as_ref() != Some(&exe) {
+            continue;
+        }
+        let mut cores: Vec<usize> = Vec::new();
+        if let Ok(tasks) = std::fs::read_dir(format!("/proc/{pid}/task")) {
+            for task in tasks.flatten() {
+                if let Ok(status) = std::fs::read_to_string(task.path().join("status"))
+                    && let Some(list) = status
+                        .lines()
+                        .find_map(|l| l.strip_prefix("Cpus_allowed_list:"))
+                {
+                    cores.extend(parse_cpulist(list));
+                }
+            }
+        }
+        cores.sort_unstable();
+        cores.dedup();
+        if !cores.is_empty() {
+            found.push(cores);
+        }
+    }
+    (!found.is_empty()).then_some(found)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn sibling_bindings() -> Option<Vec<Vec<usize>>> {
+    None
+}
+
+/// The launcher-binding problem of this PE's node, if any (see [`binding_problem`]); `threads` is the PE's executor thread count.
+/// Reads the node's process table only when this PE is launcher-bound. The world builder asks on the node's first PE only.
+pub(crate) fn launcher_binding_problem(my_pe: usize, threads: usize) -> Option<BindingProblem> {
+    let own = launcher_allowed_cores();
+    let job = job_cores(own.len());
+    if own.is_empty() || own.len() >= job {
+        return None;
+    }
+    let (_, size) = node_rank_and_size(my_pe);
+    let others = sibling_bindings();
+    if report_enabled() {
+        eprintln!(
+            "PLACEMENT pe={my_pe} launcher binding: allowed({})={} job_cores={job} pes_on_node={size} siblings={}",
+            own.len(),
+            cores_text(&own),
+            match &others {
+                Some(o) => o
+                    .iter()
+                    .map(|c| cores_text(c))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                None => "unknown".to_string(),
+            }
+        );
+    }
+    binding_problem(&own, others.as_deref(), size, threads, job)
+}
 
 // ---- the default thread count (PERF-TUNE1 B1) ------------------------------------------------------------------------------------
 
@@ -1033,5 +1224,138 @@ mod tests {
         assert_eq!(super::near_slice(&ranked, 3, 1), vec![43]);
         assert_eq!(super::near_slice(&ranked, 1, 4), vec![44, 45, 0, 1]);
         assert!(super::near_slice(&ranked, 2, 4).is_empty());
+    }
+
+    // ---- PLACE-BIND1: the launcher-binding warning, on synthetic affinity sets of a 64-core node ----
+
+    fn block(lo: usize, n: usize) -> Vec<usize> {
+        (lo..lo + n).collect()
+    }
+
+    #[test]
+    fn a_binding_to_one_core_is_too_small_for_the_threads() {
+        // plain `prterun --np 8 --host h:8`: rank r on core r, 4 threads each
+        let others: Vec<Vec<usize>> = (1..8).map(|r| vec![r]).collect();
+        let p = super::binding_problem(&[0], Some(&others), 8, 4, 64).expect("fires");
+        assert!(p.own && p.too_few && p.shared_with == 0 && !p.estimated);
+        assert_eq!((p.cores, p.threads), (vec![0], 4));
+        // one PE per node, bound to one core
+        let p = super::binding_problem(&[0], Some(&[]), 1, 4, 64).expect("fires");
+        assert!(p.too_few && p.shared_with == 0);
+        // and with the other PEs unknown
+        assert!(
+            super::binding_problem(&[0], None, 1, 4, 64)
+                .unwrap()
+                .too_few
+        );
+    }
+
+    #[test]
+    fn ranks_sharing_one_set_overlap_even_with_enough_cores() {
+        // `prterun --map-by ppr:8:node` without --bind-to: ranks 0-3 on cores 0-3, ranks 4-7 on 4-7, 4 threads each
+        let mut others = vec![block(0, 4); 3];
+        others.extend(vec![block(4, 4); 4]);
+        let p = super::binding_problem(&block(0, 4), Some(&others), 8, 4, 64).expect("fires");
+        assert!(p.own && !p.too_few && !p.estimated);
+        assert_eq!((p.cores, p.shared_with), (block(0, 4), 3));
+        // a partial overlap counts too
+        let p = super::binding_problem(&block(0, 4), Some(&[block(2, 4)]), 2, 4, 64).unwrap();
+        assert_eq!(p.shared_with, 1);
+    }
+
+    #[test]
+    fn own_cores_per_pe_do_not_fire() {
+        // `--map-by ppr:8:node:PE=4 --bind-to core`: disjoint blocks of 4, 4 threads
+        let others: Vec<Vec<usize>> = (1..8).map(|r| block(4 * r, 4)).collect();
+        assert_eq!(
+            super::binding_problem(&block(0, 4), Some(&others), 8, 4, 64),
+            None
+        );
+        // the siblings' threads already pinned to single cores of their blocks: still disjoint
+        let pinned: Vec<Vec<usize>> = (1..8).map(|r| vec![4 * r, 4 * r + 1]).collect();
+        assert_eq!(
+            super::binding_problem(&block(0, 4), Some(&pinned), 8, 4, 64),
+            None
+        );
+        // fewer threads than cores is fine
+        assert_eq!(
+            super::binding_problem(&block(0, 8), Some(&[block(8, 8)]), 2, 4, 64),
+            None
+        );
+    }
+
+    #[test]
+    fn an_unbound_pe_never_fires() {
+        // `--bind-to none` / `srun --cpu-bind=none` / the built-in launchers: every PE sees the whole node (placement splits it),
+        // even when the others' masks look shared or the thread count is high
+        let all = block(0, 64);
+        assert_eq!(
+            super::binding_problem(&all, Some(&[all.clone(), all.clone()]), 3, 4, 64),
+            None
+        );
+        assert_eq!(super::binding_problem(&all, None, 8, 128, 64), None);
+        assert_eq!(super::binding_problem(&[], None, 8, 4, 64), None);
+        // a cgroup cpuset of the job's size (a shared node, SLURM_CPUS_ON_NODE=16) is the job, not a binding
+        assert_eq!(super::binding_problem(&block(16, 16), None, 4, 4, 16), None);
+    }
+
+    #[test]
+    fn unknown_siblings_fall_back_to_the_count_estimate() {
+        // 8 PEs x 16 cores cannot fit in 64 cores
+        let p = super::binding_problem(&block(0, 16), None, 8, 4, 64).expect("fires");
+        assert!(p.estimated && !p.too_few);
+        assert_eq!(p.shared_with, 7);
+        // 8 PEs x 4 cores can (the estimate cannot see the ppr:8:node overlap: that needs the siblings)
+        assert_eq!(super::binding_problem(&block(0, 4), None, 8, 4, 64), None);
+        // a lone PE has no one to share with
+        assert_eq!(super::binding_problem(&block(0, 4), None, 1, 4, 64), None);
+    }
+
+    #[test]
+    fn an_overlap_between_other_pes_is_reported_by_the_first_pe() {
+        let others = vec![block(8, 4), block(10, 4), block(20, 4)];
+        let p = super::binding_problem(&block(0, 4), Some(&others), 4, 4, 64).expect("fires");
+        assert!(!p.own && !p.too_few);
+        assert_eq!((p.cores, p.shared_with), (block(8, 4), 1));
+        // unbound others are not a binding
+        let all = block(0, 64);
+        assert_eq!(
+            super::binding_problem(&block(0, 4), Some(&[all.clone(), all]), 3, 4, 64),
+            None
+        );
+    }
+
+    #[test]
+    fn stat_fields_follow_the_last_paren() {
+        let stat = "4242 (a (b) c) S 17 4242 17 0 -1";
+        assert_eq!(super::stat_field(stat, 0), Some("S"));
+        assert_eq!(super::stat_field(stat, 1), Some("17"));
+        assert_eq!(super::stat_field("garbage", 1), None);
+    }
+
+    #[test]
+    fn the_warning_names_the_cores_the_count_and_the_fix() {
+        let p =
+            super::binding_problem(&block(0, 4), Some(&vec![block(0, 4); 3]), 4, 6, 64).unwrap();
+        let text = crate::warnings::launcher_binding_text(&p);
+        assert!(
+            text.contains(
+                "cores 0-3, shared with 3 other PEs on this node, and fewer than its 6 threads"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains("--bind-to none") && text.contains("ppr:N:node:PE=6 --bind-to core"),
+            "{text}"
+        );
+        assert!(text.contains("LAMELLAR_LAYOUT_WARNING=0"), "{text}");
+        let one = super::binding_problem(&[5], Some(&[]), 1, 4, 64).unwrap();
+        let text = crate::warnings::launcher_binding_text(&one);
+        assert!(
+            text.contains("cores 5, fewer than its 4 threads."),
+            "{text}"
+        );
+        let est = super::binding_problem(&block(0, 16), None, 8, 4, 64).unwrap();
+        assert!(crate::warnings::launcher_binding_text(&est).contains("probably shared"));
     }
 }

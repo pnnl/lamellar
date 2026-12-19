@@ -63,6 +63,9 @@ pub(crate) enum RuntimeWarning<'a> {
     BarrierTimeout(f64),
     /// (threads this PE will run, cores in its share of the node: `placement::pe_share`)
     Oversubscribed(usize, usize),
+    /// The launcher bound this PE (or another PE of its node) to cores that other PEs share, or to fewer cores than its threads
+    /// (PLACE-BIND1). Replaces `Oversubscribed` when it applies.
+    LauncherBinding(&'a crate::scheduler::placement::BindingProblem),
     /// An AM's serialized size changed between sizing and encoding (the AM's type name).
     AmSizeChanged(&'a str),
     /// the `FI_PROVIDER` value, which filters out libfabric's `off_coll` provider
@@ -76,6 +79,55 @@ pub(crate) enum RuntimeWarning<'a> {
         allow(dead_code)
     )]
     DeprecatedBackend(&'a str),
+}
+
+/// `LAMELLAR_LAYOUT_WARNING=0` silences the layout warnings (`Oversubscribed`, `LauncherBinding`), for a layout chosen on purpose.
+/// Always false with the `disable-runtime-warnings` feature, so nothing is computed for a warning that cannot print.
+pub(crate) fn layout_warning_enabled() -> bool {
+    if cfg!(feature = "disable-runtime-warnings") || !ENABLED.load(Ordering::Relaxed) {
+        return false;
+    }
+    match std::env::var("LAMELLAR_LAYOUT_WARNING") {
+        Ok(v) => crate::env_var::parse_flag(&v).unwrap_or(true),
+        Err(_) => true,
+    }
+}
+
+/// The text of [`RuntimeWarning::LauncherBinding`].
+#[cfg_attr(feature = "disable-runtime-warnings", allow(dead_code))]
+pub(crate) fn launcher_binding_text(p: &crate::scheduler::placement::BindingProblem) -> String {
+    let cores = crate::scheduler::placement::cores_text(&p.cores);
+    let n = p.shared_with;
+    let pes = if n == 1 { "PE" } else { "PEs" };
+    let what = if p.own {
+        let shared = if p.estimated {
+            format!(
+                "probably shared with other PEs on this node ({} PEs x {} cores is more than the node has)",
+                n + 1,
+                p.cores.len()
+            )
+        } else {
+            format!("shared with {n} other {pes} on this node")
+        };
+        match (n > 0, p.too_few) {
+            (true, true) => format!(
+                "The launcher bound this PE to cores {cores}, {shared}, and fewer than its {} threads.",
+                p.threads
+            ),
+            (true, false) => format!("The launcher bound this PE to cores {cores}, {shared}."),
+            _ => format!(
+                "The launcher bound this PE to cores {cores}, fewer than its {} threads.",
+                p.threads
+            ),
+        }
+    } else {
+        format!(
+            "The launcher bound a PE on this node to cores {cores}, shared with {n} other {pes}."
+        )
+    };
+    format!("[LAMELLAR WARNING] {what} Lamellar keeps a launcher's binding, so the threads will compete for these cores (barriers and small gets were 4-1000x slower in our tests).
+                    Launch with `prterun --bind-to none` (or `srun --cpu-bind=none`) and Lamellar splits the node between the PEs itself, or give each PE its own cores, one per thread: `prterun --map-by ppr:N:node:PE={} --bind-to core`.
+                    Set LAMELLAR_LAYOUT_WARNING=0 to disable this warning.", p.threads)
 }
 
 impl<'a> RuntimeWarning<'a> {
@@ -113,11 +165,8 @@ impl<'a> RuntimeWarning<'a> {
                     elapsed > &config().deadlock_warning_timeout
                 }
                 // `LAMELLAR_LAYOUT_WARNING=0` silences it, for a layout that oversubscribes on purpose
-                RuntimeWarning::Oversubscribed(_, _) => {
-                    match std::env::var("LAMELLAR_LAYOUT_WARNING") {
-                        Ok(v) => crate::env_var::parse_flag(&v).unwrap_or(true),
-                        Err(_) => true,
-                    }
+                RuntimeWarning::Oversubscribed(_, _) | RuntimeWarning::LauncherBinding(_) => {
+                    layout_warning_enabled()
                 }
                 RuntimeWarning::AmSizeChanged(_)
                 | RuntimeWarning::FiProviderWithoutOffColl(_)
@@ -133,6 +182,8 @@ impl<'a> RuntimeWarning<'a> {
         match self {
             RuntimeWarning::BarrierTimeout(_)
             | RuntimeWarning::Oversubscribed(_, _)
+            // like the oversubscription warning: a slow layout, not an error
+            | RuntimeWarning::LauncherBinding(_)
             | RuntimeWarning::FiProviderWithoutOffColl(_)
             // a deprecated backend still works as before in 0.9.x: `runtime-warnings-panic` must not stop it
             | RuntimeWarning::DeprecatedBackend(_) => {}
@@ -173,6 +224,7 @@ impl<'a> RuntimeWarning<'a> {
                     Worker threads poll for work, so this can badly hurt performance. Reduce the thread count (LAMELLAR_THREADS or set_num_threads; LAMELLAR_THREADS=auto uses the PE's share), run fewer PEs per node, or give each PE more cores. 
                     Set LAMELLAR_LAYOUT_WARNING=0 to disable this warning.")
                 }
+                RuntimeWarning::LauncherBinding(problem) => launcher_binding_text(problem),
                 RuntimeWarning::AmSizeChanged(name) => {
                     format!("[LAMELLAR WARNING] The serialized size of active message {name} changed between sizing and encoding it for sending. 
                     This usually means the AM (or data it holds, for example behind a Mutex) is mutated concurrently while it is being sent, or its Serialize impl is not deterministic. 
