@@ -293,8 +293,15 @@ pub fn format_features(manifest: &str, origin: &str) -> String {
 /// variable is set (a per-user directory by convention), else the system temporary directory. If the exclusive
 /// create fails because the name exists, a fresh name is tried; any other error is reported.
 fn private_work_dir() -> Result<PathBuf, String> {
+    private_work_dir_in(&work_dir_parent(env::var_os("XDG_CACHE_HOME"))?)
+}
+
+/// The parent of the private work directory for the given `$XDG_CACHE_HOME` value: `<cache>/lamellar-openshmem`
+/// (created 0700 if missing) for an absolute path, else the system temporary directory. The value is a parameter so
+/// the tests need not set the process environment (which raced with tests on other threads).
+fn work_dir_parent(xdg_cache_home: Option<std::ffi::OsString>) -> Result<PathBuf, String> {
     use std::os::unix::fs::DirBuilderExt;
-    let parent = match env::var_os("XDG_CACHE_HOME").map(PathBuf::from) {
+    Ok(match xdg_cache_home.map(PathBuf::from) {
         Some(cache) if cache.is_absolute() => {
             let p = cache.join("lamellar-openshmem");
             std::fs::DirBuilder::new()
@@ -305,7 +312,12 @@ fn private_work_dir() -> Result<PathBuf, String> {
             p
         }
         _ => env::temp_dir(),
-    };
+    })
+}
+
+/// Create a fresh private (0700, exclusively created) work directory under `parent`.
+fn private_work_dir_in(parent: &Path) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
     let pid = std::process::id();
     for attempt in 0u32.. {
         // A cheap nonce: the pid alone is guessable, which is what let the directory be pre-created.
@@ -746,7 +758,8 @@ mod tests {
     fn private_work_dir_is_exclusive_and_0700() {
         use std::os::unix::fs::PermissionsExt;
         let a = private_work_dir().expect("first work dir");
-        let b = private_work_dir().expect("second work dir");
+        let b = private_work_dir_in(a.parent().expect("work dir has a parent"))
+            .expect("second work dir");
         assert_ne!(a, b, "two work directories in one process must not collide");
         for d in [&a, &b] {
             let meta = std::fs::metadata(d).expect("work dir exists");
@@ -761,32 +774,43 @@ mod tests {
         }
     }
 
-    /// With `$XDG_CACHE_HOME` set, the work directory goes under it rather than the shared temporary directory.
+    /// With `$XDG_CACHE_HOME` set (to an absolute path), the work directory goes under it rather than the shared
+    /// temporary directory. The value is passed in, not set in the environment: a `set_var` here raced with the
+    /// other tests' work directories (T-21 b).
     #[test]
     fn private_work_dir_prefers_xdg_cache_home() {
+        use std::os::unix::fs::PermissionsExt;
         let base = env::temp_dir().join(format!(
             "lamellar-openshmem-xdg-test-{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&base);
-        std::fs::create_dir_all(&base).unwrap();
-        // SAFETY: tests in this module run in one process; nothing else reads this variable concurrently in a way
-        // that matters, and it is restored below.
-        let saved = env::var_os("XDG_CACHE_HOME");
-        unsafe { env::set_var("XDG_CACHE_HOME", &base) };
-        let dir = private_work_dir();
-        match saved {
-            Some(v) => unsafe { env::set_var("XDG_CACHE_HOME", v) },
-            None => unsafe { env::remove_var("XDG_CACHE_HOME") },
-        }
-        let dir = dir.expect("work dir under XDG_CACHE_HOME");
+        std::fs::create_dir_all(&base).expect("test base dir");
+        let parent = work_dir_parent(Some(base.clone().into_os_string()))
+            .expect("parent under the cache dir");
+        assert_eq!(parent, base.join("lamellar-openshmem"));
+        let mode = std::fs::metadata(&parent)
+            .expect("parent exists")
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let dir = private_work_dir_in(&parent).expect("work dir under XDG_CACHE_HOME");
         assert!(
-            dir.starts_with(base.join("lamellar-openshmem")),
+            dir.starts_with(&parent),
             "{} is not under {}",
             dir.display(),
-            base.display()
+            parent.display()
         );
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// Unset, empty or relative `$XDG_CACHE_HOME` values fall back to the system temporary directory.
+    #[test]
+    fn work_dir_parent_falls_back_to_temp_dir() {
+        for v in [None, Some(""), Some("relative/cache")] {
+            let parent = work_dir_parent(v.map(Into::into)).expect("parent");
+            assert_eq!(parent, env::temp_dir(), "XDG_CACHE_HOME={v:?}");
+        }
     }
 
     #[test]
