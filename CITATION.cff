@@ -6,6 +6,10 @@ title: Lamellar
 message: Please cite this software using these metadata.
 type: software
 authors:
+  - given-names: Mark
+    family-names: Raugas
+    email: mark.raugas@pnnl.gov
+    affiliation: Pacific Northwest National Laboratory
   - given-names: Ryan
     family-names: Friese
     email: ryan.friese@pnnl.gov
@@ -29,9 +33,5 @@ authors:
   - given-names: Greg
     family-names: Roek
     email: gregory.roek@pnnl.gov
-    affiliation: Pacific Northwest National Laboratory
-  - given-names: Mark
-    family-names: Raugas
-    email: mark.raugas@pnnl.gov
     affiliation: Pacific Northwest National Laboratory
  
