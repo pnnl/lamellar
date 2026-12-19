@@ -168,10 +168,6 @@ All environment variables are listed in the [runtime guide](lamellar-runtime/REA
   `runtime/hardening-0.9` branch. Breaking API changes are planned for 0.10.
 - Lamellar is research software under active development, and not every planned feature is implemented yet.
 
-**Testing before a release.** `lamellar-runtime/ci/local-checks.sh` runs the full local check suite. Multi-node
-testing is done on our cluster and in the cloud before each release. See
-[Testing before a release](lamellar-runtime/README.md#testing-before-a-release).
-
 ## Contributing
 
 Issues and pull requests are welcome on [GitHub](https://github.com/pnnl/lamellar). Please describe the
