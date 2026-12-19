@@ -44,6 +44,10 @@ fn main() {
             .unwrap_or(20),
         None => 30,
     };
+    let check = std::env::var_os("PUT_NO_CHECK").is_none();
+    let mut checked = 0u32;
+    // number of puts PE 0 issues in a round (the receiver does not see PE 0's `cnt`)
+    let cnt_rx = |exp: u32, num_bytes: u64| (2_usize.pow(exp)).div_ceil(num_bytes as usize);
     for i in 0..rounds {
         let num_bytes = fixed_size.unwrap_or(2_u64.pow(i));
         let mut sum = 0;
@@ -83,17 +87,31 @@ fn main() {
             println!("issue time: {:?}", timer.elapsed());
             array.wait_all();
         }
-        // if my_pe == num_pes - 1 {
-        //     let array_slice = unsafe { array.as_slice() };
-        //     // TODO: Not Needed
-        //     for j in (0..2_u64.pow(exp) as usize).step_by(num_bytes as usize) {
-        //         while *(&array_slice[(j + num_bytes as usize) - 1]) != 0 as u8 {
-        //             std::thread::yield_now()
-        //         }
-        //     }
-        // }
         world.barrier();
         let cur_t = timer.elapsed().as_secs_f64();
+        // Receiver-side arrival check (T-26), after the timer is read so the timing is unaffected: every byte PE 0 put
+        // this round must now hold PE 0's value (0); the array was reset to 255 after the previous round. The barrier
+        // above follows PE 0's wait_all, so the puts are complete. PUT_NO_CHECK=1 skips it (profiling).
+        if check && my_pe == num_pes - 1 {
+            let array_slice = unsafe { array.as_slice() };
+            let mut missing = 0usize;
+            let mut first = None;
+            for j in (0..2_u64.pow(exp) as usize).step_by(num_bytes as usize) {
+                let put = &array_slice[j..j + num_bytes as usize];
+                if let Some(k) = put.iter().position(|&b| b != 0) {
+                    first.get_or_insert(j + k);
+                    missing += put.iter().filter(|&&b| b != 0).count();
+                }
+            }
+            if let Some(at) = first {
+                panic!(
+                    "put_bw: {missing} of {sum_rx} bytes of the {num_bytes}-byte puts did not arrive (first at offset {at}, value {})",
+                    array_slice[at],
+                    sum_rx = cnt_rx(exp, num_bytes) * num_bytes as usize,
+                );
+            }
+            checked += 1;
+        }
         if my_pe == 0 {
             println!(
                 "tx_size: {:?}B num_tx: {:?} num_bytes: {:?}MB time: {:?} ({:?}) throughput (avg): {:?}MB/s (cuml): {:?}MB/s latency: {:?}us",
@@ -116,6 +134,9 @@ fn main() {
             };
         }
         world.barrier();
+    }
+    if check && my_pe == num_pes - 1 {
+        println!("put_bw arrival check ok: {checked} of {rounds} rounds");
     }
     if my_pe == 0 {
         println!(
