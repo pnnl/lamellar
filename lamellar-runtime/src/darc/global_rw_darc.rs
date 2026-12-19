@@ -1,11 +1,15 @@
 //! This module defines the `GlobalRwDarc` type, which provides a distributed read-write lock mechanism across multiple processing elements (PEs).
 
 use core::marker::PhantomData;
+use futures_util::task::AtomicWaker;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::VecDeque;
 use std::fmt;
+use std::future::poll_fn;
 use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::task::Poll;
 use tracing::{debug, trace};
 
 use crate::{
@@ -37,6 +41,9 @@ pub(crate) struct DistRwLock<T> {
     lock_arrivals: AtomicUsize,
     unlock_arrivals: AtomicUsize,
     collective_cnt: AtomicUsize,
+    /// On the lock-owner PE (team rank 0), the requests waiting for the lock, granted in arrival order (GLA-SLOW1).
+    /// Every change of `readers` and `writer` is made with it locked. Unused on the other PEs.
+    waiters: parking_lot::Mutex<WaitQueue>,
     // local_cnt: AtomicUsize, //eventually we can do an optimization potentially where if we already have the global lock and another local request comes in we keep it (although this could cause starvation)
     // local_state: Mutex<Option<LockType>>,
     team: Darc<LamellarTeamRT>,
@@ -64,6 +71,7 @@ impl<T> DistRwLock<T> {
             lock_arrivals: AtomicUsize::new(0),
             unlock_arrivals: AtomicUsize::new(0),
             collective_cnt: AtomicUsize::new(team.num_pes + 1),
+            waiters: parking_lot::Mutex::new(WaitQueue::default()),
             // local_cnt: AtomicUsize::new(0),
             // local_state: Mutex::new(None),
             team,
@@ -84,6 +92,8 @@ impl<T> DistRwLock<T> {
         {
             locks += 1;
         }
+        // requests still waiting will take the lock
+        locks += self.waiters.lock().len();
         locks
     }
 
@@ -96,59 +106,79 @@ impl<T> DistRwLock<T> {
         (collective_cnt - self.team.num_pes) * self.team.num_pes
     }
 
-    async fn async_reader_lock(&self, _pe: usize) {
-        loop {
-            while self.writer.load(Ordering::SeqCst) != self.team.num_pes {
-                crate::utils::yield_now().await;
+    /// Whether `want` can be granted now, ignoring the queue: a read share needs no writer, the write lock needs no
+    /// writer and no readers. Called with `waiters` locked.
+    fn can_grant(&self, want: Want) -> bool {
+        let free = self.writer.load(Ordering::SeqCst) == self.team.num_pes;
+        match want {
+            Want::Read => free,
+            Want::Write(_) => free && self.readers.load(Ordering::SeqCst) == 0,
+        }
+    }
+
+    /// Takes `want` (which `can_grant` allowed). Called with `waiters` locked. Taking the write lock under a
+    /// collective id wakes that collective write's other participants.
+    fn take(&self, want: Want, q: &mut WaitQueue) {
+        match want {
+            Want::Read => {
+                self.readers.fetch_add(1, Ordering::SeqCst);
             }
-            // println!(
-            //     "\t{:?} inc read count {:?} {:?}",
-            //     _pe,
-            //     self.readers.load(Ordering::SeqCst),
-            //     self.writer.load(Ordering::SeqCst)
-            // );
-            self.readers.fetch_add(1, Ordering::SeqCst);
-            if self.writer.load(Ordering::SeqCst) == self.team.num_pes {
+            Want::Write(id) => {
+                self.writer.store(id, Ordering::SeqCst);
+                q.watchers.retain(|(cnt, w)| {
+                    if *cnt == id {
+                        w.grant();
+                        false
+                    } else {
+                        true
+                    }
+                });
+            }
+        }
+    }
+
+    /// Grants queued requests from the front, in arrival order, for as long as the front one can be granted: a run
+    /// of readers together, or one writer. Called with `waiters` locked, after every release.
+    fn grant_waiting(&self, q: &mut WaitQueue) {
+        while let Some(&(want, _)) = q.queue.front() {
+            if !self.can_grant(want) {
                 break;
             }
-            self.readers.fetch_sub(1, Ordering::SeqCst);
-            // println!(
-            //     "\t{:?} writers exist dec read count {:?} {:?}",
-            //     _pe,
-            //     self.readers.load(Ordering::SeqCst),
-            //     self.writer.load(Ordering::SeqCst)
-            // );
+            let (want, waiter) = q.queue.pop_front().expect("front exists");
+            self.take(want, q);
+            waiter.grant();
         }
-        // println!(
-        //     "\t{:?} read locked {:?} {:?}",
-        //     _pe,
-        //     self.readers.load(Ordering::SeqCst),
-        //     self.writer.load(Ordering::SeqCst)
-        // );
     }
+
+    /// Takes `want` on the lock-owner PE: at once when nothing is queued and it is compatible with the holders,
+    /// otherwise after every request that arrived before it (GLA-SLOW1). A waiting request is woken when granted
+    /// and does not poll the lock in between.
+    async fn acquire(&self, want: Want) {
+        let waiter = {
+            let mut q = self.waiters.lock();
+            if q.queue.is_empty() && self.can_grant(want) {
+                self.take(want, &mut q);
+                return;
+            }
+            let waiter = Arc::new(Waiter::default());
+            q.queue.push_back((want, waiter.clone()));
+            waiter
+        };
+        QueuedRequest {
+            lock: self,
+            waiter,
+            done: false,
+        }
+        .wait()
+        .await;
+    }
+
+    async fn async_reader_lock(&self, _pe: usize) {
+        self.acquire(Want::Read).await;
+    }
+
     async fn async_writer_lock(&self, pe: usize) {
-        while self
-            .writer
-            .compare_exchange(self.team.num_pes, pe, Ordering::SeqCst, Ordering::SeqCst)
-            .is_err()
-        {
-            crate::utils::yield_now().await;
-        }
-        // println!(
-        //     "\t{:?} write lock checking for readers {:?} {:?}",
-        //     pe,
-        //     self.readers.load(Ordering::SeqCst),
-        //     self.writer.load(Ordering::SeqCst)
-        // );
-        while self.readers.load(Ordering::SeqCst) != 0 {
-            crate::utils::yield_now().await;
-        }
-        // println!(
-        //     "\t{:?} write locked {:?} {:?}",
-        //     pe,
-        //     self.readers.load(Ordering::SeqCst),
-        //     self.writer.load(Ordering::SeqCst)
-        // );
+        self.acquire(Want::Write(pe)).await;
     }
 
     async fn async_collective_writer_lock(&self, pe: usize, collective_cnt: usize) {
@@ -157,11 +187,26 @@ impl<T> DistRwLock<T> {
         if pe == 0 {
             self.async_writer_lock(collective_cnt).await;
         } else {
-            while self.writer.load(Ordering::SeqCst) != collective_cnt {
-                crate::utils::yield_now().await;
-            }
-            while self.readers.load(Ordering::SeqCst) != 0 {
-                crate::utils::yield_now().await;
+            // wait (woken, not polling) until rank 0 holds the write lock under this collective id; the write lock is
+            // granted only with no readers, and no reader is granted while it is held
+            let waiter = {
+                let mut q = self.waiters.lock();
+                if self.writer.load(Ordering::SeqCst) == collective_cnt {
+                    None
+                } else {
+                    let waiter = Arc::new(Waiter::default());
+                    q.watchers.push((collective_cnt, waiter.clone()));
+                    Some(waiter)
+                }
+            };
+            if let Some(waiter) = waiter {
+                QueuedRequest {
+                    lock: self,
+                    waiter,
+                    done: false,
+                }
+                .wait()
+                .await;
             }
         }
         // at this point at least PE pe and PE 0 have entered the lock,
@@ -181,45 +226,32 @@ impl<T> DistRwLock<T> {
     ///
     /// The lock must be held when calling this method.
     unsafe fn reader_unlock(&self, _pe: usize) {
-        // println!(
-        //     "\t{:?} reader unlocking  {:?} {:?}",
-        //     _pe,
-        //     self.readers.load(Ordering::SeqCst),
-        //     self.writer.load(Ordering::SeqCst)
-        // );
+        let mut q = self.waiters.lock();
         self.readers.fetch_sub(1, Ordering::SeqCst);
-        // println!(
-        //     "\t{:?} reader unlocked  {:?} {:?}",
-        //     _pe,
-        //     self.readers.load(Ordering::SeqCst),
-        //     self.writer.load(Ordering::SeqCst)
-        // );
+        self.grant_waiting(&mut q);
     }
-    /// # Safety
-    ///
-    /// The lock must be held when calling this method.
-    unsafe fn writer_unlock(&self, pe: usize) {
-        // println!(
-        //     "\t{:?} writer unlocking {:?} {:?}",
-        //     pe,
-        //     self.readers.load(Ordering::SeqCst),
-        //     self.writer.load(Ordering::SeqCst)
-        // );
+
+    /// Releases the write lock held under `id`, then grants what was waiting for it.
+    fn release_writer(&self, pe: usize, id: usize) {
+        let mut q = self.waiters.lock();
         if let Err(val) =
             self.writer
-                .compare_exchange(pe, self.team.num_pes, Ordering::SeqCst, Ordering::SeqCst)
+                .compare_exchange(id, self.team.num_pes, Ordering::SeqCst, Ordering::SeqCst)
         {
+            drop(q);
             panic!(
                 "should not be trying to unlock another pes lock {:?} {:?}",
                 pe, val
             );
         }
-        // println!(
-        //     "\t{:?} writer unlocked {:?} {:?}",
-        //     pe,
-        //     self.readers.load(Ordering::SeqCst),
-        //     self.writer.load(Ordering::SeqCst)
-        // );
+        self.grant_waiting(&mut q);
+    }
+
+    /// # Safety
+    ///
+    /// The lock must be held when calling this method.
+    unsafe fn writer_unlock(&self, pe: usize) {
+        self.release_writer(pe, pe);
     }
 
     async unsafe fn collective_writer_unlock(&self, pe: usize, collective_cnt: usize) {
@@ -240,19 +272,93 @@ impl<T> DistRwLock<T> {
         debug!(target: "darc::global_rw", pe, collective_cnt, "collective_writer_unlock: all PEs entered unlock");
         //we have all entered the unlock
         //now have pe 0 unlock the global write lock (other PEs are free to finish)
-        if pe == 0
-            && let Err(val) = self.writer.compare_exchange(
-                collective_cnt,
-                self.team.num_pes,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            )
-        {
-            panic!(
-                "should not be trying to unlock another pes lock {:?} {:?}",
-                pe, val
-            );
+        if pe == 0 {
+            self.release_writer(pe, collective_cnt);
         }
+    }
+}
+
+/// What a queued request on the lock-owner PE waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Want {
+    /// a share of the read lock
+    Read,
+    /// the write lock, held under this id (the requester's team rank, or a collective write's `collective_cnt`)
+    Write(usize),
+}
+
+/// One waiting request. Granting it sets `granted` and wakes the task that waits.
+#[derive(Debug, Default)]
+struct Waiter {
+    granted: AtomicBool,
+    waker: AtomicWaker,
+}
+
+impl Waiter {
+    fn grant(&self) {
+        self.granted.store(true, Ordering::SeqCst);
+        self.waker.wake();
+    }
+    fn is_granted(&self) -> bool {
+        self.granted.load(Ordering::SeqCst)
+    }
+}
+
+/// The lock-owner PE's requests that could not be granted when they arrived. `queue` is in arrival order and is
+/// granted from the front only, so a writer is never overtaken by later readers and no request starves.
+#[derive(Debug, Default)]
+struct WaitQueue {
+    queue: VecDeque<(Want, Arc<Waiter>)>,
+    /// collective-write participants other than rank 0, each waiting for rank 0 to hold the write lock under the
+    /// given `collective_cnt`
+    watchers: Vec<(usize, Arc<Waiter>)>,
+}
+
+impl WaitQueue {
+    fn len(&self) -> usize {
+        self.queue.len() + self.watchers.len()
+    }
+}
+
+/// A request in the `WaitQueue`, waited on by the lock AM. If the AM's future is dropped before the request is
+/// granted (shutdown), the request leaves the queue so that it cannot be granted to no one and block the requests
+/// behind it.
+struct QueuedRequest<'a, T> {
+    lock: &'a DistRwLock<T>,
+    waiter: Arc<Waiter>,
+    done: bool,
+}
+
+impl<T> QueuedRequest<'_, T> {
+    async fn wait(mut self) {
+        poll_fn(|cx| {
+            if self.waiter.is_granted() {
+                return Poll::Ready(());
+            }
+            self.waiter.waker.register(cx.waker());
+            if self.waiter.is_granted() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        self.done = true;
+    }
+}
+
+impl<T> Drop for QueuedRequest<'_, T> {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        let mut q = self.lock.waiters.lock();
+        if self.waiter.is_granted() {
+            return; // granted after all: the lock is held as requested and released by the matching unlock
+        }
+        q.queue.retain(|(_, w)| !Arc::ptr_eq(w, &self.waiter));
+        q.watchers.retain(|(_, w)| !Arc::ptr_eq(w, &self.waiter));
+        self.lock.grant_waiting(&mut q);
     }
 }
 
