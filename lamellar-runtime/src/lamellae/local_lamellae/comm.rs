@@ -9,15 +9,100 @@ use crate::{
 
 use parking_lot::Mutex;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
+
+/// One entry of an allocation table: the allocation's size (so lookups and `mem_occupied` need not upgrade) and a
+/// weak handle. The table does not keep an allocation alive; the last handle frees it (see `Drop for LocalAlloc`).
 #[derive(Debug)]
+pub(crate) struct AllocEntry {
+    pub(crate) size: usize,
+    pub(crate) alloc: Weak<LocalAlloc>,
+}
+
+impl AllocEntry {
+    pub(crate) fn new(alloc: &Arc<LocalAlloc>) -> Self {
+        AllocEntry {
+            size: alloc.num_bytes(),
+            alloc: Arc::downgrade(alloc),
+        }
+    }
+
+    /// Whether `addr` lies inside the allocation that starts at `start` (never true for a zero-size allocation).
+    pub(crate) fn contains(&self, start: usize, addr: usize) -> bool {
+        start <= addr && addr < start + self.size
+    }
+}
+
+/// Allocations by start address. Lookups must not drop an upgraded handle while holding the lock: if it is the last
+/// one, its `Drop` takes the same lock.
+pub(crate) type AllocTable = Arc<Mutex<HashMap<usize, AllocEntry>>>;
+
+/// What a `LocalAlloc` does when its last handle goes away.
+pub(crate) enum AllocOwner {
+    /// Allocated by this backend with `real` (the layout rounded up to one byte, as `alloc_bytes` allocated it):
+    /// drop the table entry, then deallocate with `real`.
+    Owned {
+        real: std::alloc::Layout,
+        table: AllocTable,
+    },
+    /// Caller-owned memory (`register_external`): drop the table entry only.
+    External { table: AllocTable },
+    /// A view into `parent`, which it keeps alive.
+    Sub { _parent: Arc<LocalAlloc> },
+}
+
 pub(crate) struct LocalAlloc {
     pub(crate) ptr: *mut u8,
     pub(crate) layout: std::alloc::Layout,
+    pub(crate) owner: AllocOwner,
 }
-// SAFETY: `ptr` is a heap allocation this backend owns (or a registered external range) that is never freed while a
-// handle exists; nothing is tied to the creating thread. Element accesses go through the RDMA/atomic/collective paths,
-// whose callers exclude conflicting access.
+
+impl std::fmt::Debug for LocalAlloc {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kind = match self.owner {
+            AllocOwner::Owned { .. } => "owned",
+            AllocOwner::External { .. } => "external",
+            AllocOwner::Sub { .. } => "sub",
+        };
+        f.debug_struct("LocalAlloc")
+            .field("ptr", &self.ptr)
+            .field("layout", &self.layout)
+            .field("kind", &kind)
+            .finish()
+    }
+}
+
+/// Drop `start`'s table entry if it is the dead one of the allocation being dropped. A live entry at the same
+/// address belongs to a newer registration of the same external range and stays.
+fn remove_dead_entry(table: &AllocTable, start: usize) {
+    let mut table = table.lock();
+    if table
+        .get(&start)
+        .is_some_and(|entry| entry.alloc.strong_count() == 0)
+    {
+        table.remove(&start);
+    }
+}
+
+impl Drop for LocalAlloc {
+    fn drop(&mut self) {
+        match &self.owner {
+            AllocOwner::Owned { real, table } => {
+                // the entry goes first: until the dealloc below, no new allocation can reuse this address
+                remove_dead_entry(table, self.ptr as usize);
+                // SAFETY: `ptr` was returned by `std::alloc::alloc(real)` in `alloc_bytes` and is freed only here, once
+                // the last handle (every sub-allocation holds its parent) is gone.
+                unsafe { std::alloc::dealloc(self.ptr, *real) };
+            }
+            AllocOwner::External { table } => remove_dead_entry(table, self.ptr as usize),
+            AllocOwner::Sub { .. } => {}
+        }
+    }
+}
+
+// SAFETY: `ptr` is a heap allocation this backend owns (or a registered external range) that is freed only when the
+// last handle goes away (sub-allocations keep their parent); nothing is tied to the creating thread. Element accesses
+// go through the RDMA/atomic/collective paths, whose callers exclude conflicting access.
 unsafe impl Send for LocalAlloc {}
 // SAFETY: as for `Send`; `&LocalAlloc` only exposes the address and the bounds-checked accessors below.
 unsafe impl Sync for LocalAlloc {}
@@ -118,7 +203,11 @@ impl LocalAlloc {
     pub(crate) fn num_bytes(&self) -> usize {
         self.layout.size()
     }
-    pub(crate) fn sub_alloc(&self, offset: usize, len: usize) -> AllocResult<Arc<LocalAlloc>> {
+    pub(crate) fn sub_alloc(
+        self: &Arc<Self>,
+        offset: usize,
+        len: usize,
+    ) -> AllocResult<Arc<LocalAlloc>> {
         if offset + len > self.layout.size() {
             return Err(AllocError::InvalidSubAlloc(offset, len));
         }
@@ -127,6 +216,9 @@ impl LocalAlloc {
         Ok(Arc::new(LocalAlloc {
             ptr: new_data,
             layout: std::alloc::Layout::from_size_align(len, self.layout.align()).unwrap(),
+            owner: AllocOwner::Sub {
+                _parent: self.clone(),
+            },
         }))
     }
 
@@ -152,8 +244,8 @@ impl From<Arc<LocalAlloc>> for CommAlloc {
 pub(crate) struct LocalComm {
     pub(crate) num_pes: usize,
     pub(crate) my_pe: usize,
-    pub(crate) allocs: Arc<Mutex<HashMap<usize, Arc<LocalAlloc>>>>,
-    pub(crate) heap_allocs: Arc<Mutex<HashMap<usize, Arc<LocalAlloc>>>>,
+    pub(crate) allocs: AllocTable,
+    pub(crate) heap_allocs: AllocTable,
 }
 
 impl LocalComm {
