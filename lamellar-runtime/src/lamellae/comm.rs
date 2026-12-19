@@ -354,9 +354,12 @@ fn peer_watch_epoch() -> u64 {
 }
 
 /// Install the peer liveness check that Lamellar's own waits run (see [`PeerWatch`]), and start its watchdog thread. Only a
-/// backend with an opt-in peer-failure deadline installs one (rofi_c, when `ROFI_WAIT_TIMEOUT_MS` is set); with none
+/// backend with an opt-in peer-failure deadline installs one (rofi_c and libfabric, when `ROFI_WAIT_TIMEOUT_MS` is set); with none
 /// installed every [`PeerWatch`] is inert and there is no watchdog thread.
-#[cfg_attr(not(feature = "enable-rofi-c"), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "enable-rofi-c", feature = "enable-libfabric")),
+    allow(dead_code)
+)]
 pub(crate) fn install_peer_check(
     interval: std::time::Duration,
     setting: String,
@@ -419,7 +422,7 @@ fn peer_watchdog(period: std::time::Duration) {
 ///
 /// Time is the watchdog's [`PEER_WATCH_EPOCH`] (period = interval / 50, at most 100 ms), so a pass of the wait loop costs a
 /// load and a compare, never a clock read, and a check runs within one period of the interval. With no check installed
-/// (every backend but rofi_c, and rofi_c without the deadline) [`PeerWatch::new`] stores `None` and [`PeerWatch::tick`] is a
+/// (every backend but rofi_c and libfabric, and those two without the deadline) [`PeerWatch::new`] stores `None` and [`PeerWatch::tick`] is a
 /// branch on it: default behaviour and cost unchanged.
 pub(crate) struct PeerWatch {
     check: Option<&'static PeerCheck>,
@@ -448,24 +451,95 @@ impl PeerWatch {
         if let Some(check) = self.check
             && peer_watch_epoch().wrapping_sub(self.since) >= check.interval_epochs
         {
-            self.run_check(check, what);
+            self.run_check_or_panic(check, what);
+        }
+    }
+
+    /// [`Self::tick`] that returns the error message instead of panicking, for a wait that must not panic as it is
+    /// (T-10: a `Drop` that has to keep the buffers of an operation that may still be in flight, or that runs while
+    /// the thread is already panicking).
+    #[inline(always)]
+    #[cfg_attr(not(feature = "enable-libfabric"), allow(dead_code))]
+    pub(crate) fn try_tick(&mut self, what: &str) -> Result<(), String> {
+        if let Some(check) = self.check
+            && peer_watch_epoch().wrapping_sub(self.since) >= check.interval_epochs
+        {
+            return self.run_check(check, what);
+        }
+        Ok(())
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn run_check_or_panic(&mut self, check: &PeerCheck, what: &str) {
+        if let Err(msg) = self.run_check(check, what) {
+            panic!("{msg}");
         }
     }
 
     #[cold]
     #[inline(never)]
-    fn run_check(&mut self, check: &PeerCheck, what: &str) {
+    fn run_check(&mut self, check: &PeerCheck, what: &str) -> Result<(), String> {
         if let Err((pe, detail)) = (check.check)() {
             let waited = peer_watch_epoch().wrapping_sub(self.since);
-            panic!(
+            return Err(format!(
                 "[LAMELLAR ERROR] {what} on PE {}: PE {pe} did not answer a liveness check ({detail}) after this PE \
                  had waited {:.1} s; {} is set, so the wait gives up (a peer has probably failed). Treat the job as failed.",
                 check.my_pe,
                 check.period.as_secs_f64() * waited as f64,
                 check.setting
-            );
+            ));
         }
         self.since = peer_watch_epoch();
+        Ok(())
+    }
+}
+
+/// ROFI's opt-in wait deadline, `ROFI_WAIT_TIMEOUT_MS`, parsed as `rofi_init` parses it (`rofi_transport_parse_wait_timeout`):
+/// unset, empty, 0 or not a plain decimal number of milliseconds means no deadline. ROFI warns about a bad value itself.
+/// The setting that turns on the peer liveness check ([`PeerWatch`]) on both ROFI ports: rofi_c, where ROFI also bounds
+/// its own waits with it, and the libfabric backend (T-10), which has no other deadline setting.
+#[cfg_attr(
+    not(any(feature = "enable-rofi-c", feature = "enable-libfabric")),
+    allow(dead_code)
+)]
+pub(crate) fn rofi_wait_timeout_ms() -> Option<u64> {
+    parse_wait_timeout_ms(std::env::var("ROFI_WAIT_TIMEOUT_MS").ok().as_deref())
+}
+
+#[cfg_attr(
+    not(any(test, feature = "enable-rofi-c", feature = "enable-libfabric")),
+    allow(dead_code)
+)]
+fn parse_wait_timeout_ms(v: Option<&str>) -> Option<u64> {
+    let v = v?;
+    // strtoull skips leading white space; ROFI rejects a sign (it checks the first byte), trailing bytes and overflow
+    let digits = v.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
+    if v.starts_with(['-', '+']) || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+    let ms = digits.parse::<u64>().ok()?;
+    (ms != 0).then_some(ms)
+}
+
+#[cfg(test)]
+mod wait_timeout_tests {
+    use super::parse_wait_timeout_ms as p;
+
+    #[test]
+    fn parses_like_rofi() {
+        assert_eq!(p(None), None);
+        assert_eq!(p(Some("")), None);
+        assert_eq!(p(Some("0")), None);
+        assert_eq!(p(Some("5000")), Some(5000));
+        assert_eq!(p(Some(" 5000")), Some(5000));
+        assert_eq!(p(Some("5000ms")), None);
+        assert_eq!(p(Some("5000 ")), None);
+        assert_eq!(p(Some("-5")), None);
+        assert_eq!(p(Some("+5")), None);
+        assert_eq!(p(Some("abc")), None);
+        assert_eq!(p(Some("99999999999999999999999")), None); // ERANGE in strtoull: ROFI ignores it
     }
 }
 

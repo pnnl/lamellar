@@ -10,8 +10,8 @@ use crate::{
 
 use super::{
     Scheduler,
-    fabric::{LibfabricAlloc, OneSidedLibfabricAlloc, Ticket},
-    rdma::wait_in_flight,
+    fabric::{LibfabricAlloc, OneSidedLibfabricAlloc, Ticket, wait_tickets},
+    rdma::{ProviderBuf, poll_all, report_drop_error, wait_in_flight},
 };
 
 use pin_project::{pin_project, pinned_drop};
@@ -36,17 +36,13 @@ use tracing::trace;
 // `block()` moves the future into the `block_in_place` closure after posting, and these futures are `Unpin`, so an
 // awaiting owner can move one between polls. A move copies only the box pointers; the buffers stay where they were
 // posted. They are freed with the future, which is after completion: `block`/`poll` return only once every ticket is
-// done, and `Drop` waits for the tickets first (`wait_in_flight`, LF-COLLDROP1).
+// done, and `Drop` waits for the tickets first (`wait_in_flight`, LF-COLLDROP1). T-10: if that wait has to end before
+// the op is settled (a dead peer), these buffers are leaked instead (`ProviderBuf`).
 // The blocking and unmanaged paths (`*_inner`) post from stack temporaries, which is sound because a non-fetch op uses
 // `fi_inject_atomic` (copied at post) and a blocking fetch or compare-exchange waits for completion before returning.
-fn poll_all(tickets: &[Arc<Ticket>], cx: &mut Context<'_>) -> Poll<()> {
-    for t in tickets {
-        if !t.is_done() && !t.register_waker(cx.waker()) {
-            return Poll::Pending;
-        }
-    }
-    Poll::Ready(())
-}
+
+const ATOMIC: &str = "a libfabric atomic";
+const DROP_ATOMIC: &str = "dropping a libfabric atomic that is still in flight";
 
 fn compare_exchange_result<T: PartialEq>(old: T, current: T) -> Result<T, T> {
     if old == current { Ok(old) } else { Err(old) }
@@ -57,7 +53,7 @@ pub(crate) struct LibfabricAtomicFuture<T> {
     pub(crate) alloc: LibfabricAlloc,
     pub(super) remote_pes: Vec<usize>,
     pub(crate) offset: usize,
-    pub(super) op: AtomicOp<T>,
+    pub(super) op: ProviderBuf<AtomicOp<T>>,
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
@@ -90,8 +86,13 @@ impl<T: Send + 'static> LibfabricAtomicFuture<T> {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            for t in &self.tickets {
-                t.block(&self.alloc.ofi);
+            if let Err(e) = wait_tickets(&self.tickets, &self.alloc.ofi, ATOMIC) {
+                // T-10: the provider may still read the operand
+                if e.in_flight() {
+                    self.op.leak();
+                    self.tickets.clear();
+                }
+                panic!("{}", e.message(ATOMIC));
             }
         })
     }
@@ -104,13 +105,20 @@ impl<T: Send + 'static> LibfabricAtomicFuture<T> {
 #[pinned_drop]
 impl<T> PinnedDrop for LibfabricAtomicFuture<T> {
     fn drop(self: Pin<&mut Self>) {
-        if !self.spawned {
+        let this = self.project();
+        if !*this.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
         // LF-COLLDROP1: dropped while the atomic is in flight (a `select!`, a timeout, an aborted task), the provider may
         // still read its operand, freed right after this returns. Wait for it as the put/get futures do
-        // (`wait_in_flight`): a one-sided operation completes without the other PEs posting anything.
-        wait_in_flight(&self.tickets, &self.alloc.ofi);
+        // (`wait_in_flight`): a one-sided operation completes without the other PEs posting anything. T-10: a wait
+        // that ends with the op still in flight leaks the operand.
+        if let Err(e) = wait_in_flight(this.tickets, &this.alloc.ofi, DROP_ATOMIC) {
+            if e.in_flight() {
+                this.op.leak();
+            }
+            report_drop_error(e, DROP_ATOMIC);
+        }
     }
 }
 
@@ -128,7 +136,7 @@ impl<T: Send + 'static> Future for LibfabricAtomicFuture<T> {
         if !self.spawned {
             self.exec_op();
         }
-        poll_all(&self.tickets, cx)
+        poll_all(&self.tickets, cx, ATOMIC)
     }
 }
 
@@ -137,8 +145,8 @@ pub(crate) struct LibfabricAtomicFetchFuture<T> {
     pub(crate) alloc: LibfabricAlloc,
     pub(super) remote_pe: usize,
     pub(crate) offset: usize,
-    pub(super) op: AtomicOp<T>,
-    pub(crate) result: Box<T>,
+    pub(super) op: ProviderBuf<AtomicOp<T>>,
+    pub(crate) result: ProviderBuf<Box<T>>,
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
@@ -169,8 +177,16 @@ impl<T: Remote> LibfabricAtomicFetchFuture<T> {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.ticket.as_ref().unwrap().block(&self.alloc.ofi);
-            *self.result
+            if let Err(e) = wait_tickets(self.ticket.as_slice(), &self.alloc.ofi, ATOMIC) {
+                // T-10: the provider may still read the operand and write the result
+                if e.in_flight() {
+                    self.op.leak();
+                    self.result.leak();
+                    let _ = self.ticket.take(); // so that `Drop` does not wait again
+                }
+                panic!("{}", e.message(ATOMIC));
+            }
+            **self.result
         })
     }
 
@@ -183,13 +199,21 @@ impl<T: Remote> LibfabricAtomicFetchFuture<T> {
 #[pinned_drop]
 impl<T> PinnedDrop for LibfabricAtomicFetchFuture<T> {
     fn drop(self: Pin<&mut Self>) {
-        if !self.spawned {
+        let this = self.project();
+        if !*this.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
         // LF-COLLDROP1: dropped while the atomic is in flight (a `select!`, a timeout, an aborted task), the provider may
         // still read its operand and `result`, freed right after this returns. Wait for it as the put/get futures do
-        // (`wait_in_flight`): a one-sided operation completes without the other PEs posting anything.
-        wait_in_flight(self.ticket.as_slice(), &self.alloc.ofi);
+        // (`wait_in_flight`): a one-sided operation completes without the other PEs posting anything. T-10: a wait
+        // that ends with the op still in flight leaks them.
+        if let Err(e) = wait_in_flight(this.ticket.as_slice(), &this.alloc.ofi, DROP_ATOMIC) {
+            if e.in_flight() {
+                this.op.leak();
+                this.result.leak();
+            }
+            report_drop_error(e, DROP_ATOMIC);
+        }
     }
 }
 
@@ -207,11 +231,10 @@ impl<T: Remote> Future for LibfabricAtomicFetchFuture<T> {
         if !self.spawned {
             self.exec_op();
         }
-        let ticket = self.ticket.clone().unwrap();
-        if !ticket.is_done() && !ticket.register_waker(cx.waker()) {
+        if poll_all(self.ticket.as_slice(), cx, ATOMIC).is_pending() {
             return Poll::Pending;
         }
-        Poll::Ready(*self.result)
+        Poll::Ready(**self.result)
     }
 }
 
@@ -220,9 +243,9 @@ pub(crate) struct LibfabricAtomicCompareExchangeFuture<T> {
     pub(crate) alloc: LibfabricAlloc,
     pub(super) remote_pe: usize,
     pub(crate) offset: usize,
-    current: Pin<Box<T>>,
-    new: Pin<Box<T>>,
-    pub(crate) result: Box<T>,
+    current: ProviderBuf<Pin<Box<T>>>,
+    new: ProviderBuf<Pin<Box<T>>>,
+    pub(crate) result: ProviderBuf<Box<T>>,
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) counters: Option<Arc<[Arc<AMCounters>]>>,
     pub(crate) spawned: bool,
@@ -249,8 +272,17 @@ impl<T: Remote + PartialEq> LibfabricAtomicCompareExchangeFuture<T> {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            self.ticket.as_ref().unwrap().block(&self.alloc.ofi);
-            compare_exchange_result(*self.result, *self.current)
+            if let Err(e) = wait_tickets(self.ticket.as_slice(), &self.alloc.ofi, ATOMIC) {
+                // T-10: the provider may still read `current` and `new` and write the result
+                if e.in_flight() {
+                    self.current.leak();
+                    self.new.leak();
+                    self.result.leak();
+                    let _ = self.ticket.take(); // so that `Drop` does not wait again
+                }
+                panic!("{}", e.message(ATOMIC));
+            }
+            compare_exchange_result(**self.result, **self.current)
         })
     }
 
@@ -263,13 +295,22 @@ impl<T: Remote + PartialEq> LibfabricAtomicCompareExchangeFuture<T> {
 #[pinned_drop]
 impl<T> PinnedDrop for LibfabricAtomicCompareExchangeFuture<T> {
     fn drop(self: Pin<&mut Self>) {
-        if !self.spawned {
+        let this = self.project();
+        if !*this.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
         // LF-COLLDROP1: dropped while the atomic is in flight (a `select!`, a timeout, an aborted task), the provider may
         // still read its `current`, `new` and `result`, freed right after this returns. Wait for it as the put/get futures do
-        // (`wait_in_flight`): a one-sided operation completes without the other PEs posting anything.
-        wait_in_flight(self.ticket.as_slice(), &self.alloc.ofi);
+        // (`wait_in_flight`): a one-sided operation completes without the other PEs posting anything. T-10: a wait
+        // that ends with the op still in flight leaks them.
+        if let Err(e) = wait_in_flight(this.ticket.as_slice(), &this.alloc.ofi, DROP_ATOMIC) {
+            if e.in_flight() {
+                this.current.leak();
+                this.new.leak();
+                this.result.leak();
+            }
+            report_drop_error(e, DROP_ATOMIC);
+        }
     }
 }
 
@@ -288,11 +329,10 @@ impl<T: Remote + PartialEq> Future for LibfabricAtomicCompareExchangeFuture<T> {
         if !self.spawned {
             self.exec_op();
         }
-        let ticket = self.ticket.clone().unwrap();
-        if !ticket.is_done() && !ticket.register_waker(cx.waker()) {
+        if poll_all(self.ticket.as_slice(), cx, ATOMIC).is_pending() {
             return Poll::Pending;
         }
-        Poll::Ready(compare_exchange_result(*self.result, *self.current))
+        Poll::Ready(compare_exchange_result(**self.result, **self.current))
     }
 }
 
@@ -309,7 +349,7 @@ impl CommAllocAtomic for LibfabricAlloc {
             alloc: self.clone(),
             remote_pes: vec![pe],
             offset,
-            op,
+            op: ProviderBuf::new(op),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -340,7 +380,7 @@ impl CommAllocAtomic for LibfabricAlloc {
             alloc: self.clone(),
             remote_pes: self.all_pes(),
             offset,
-            op,
+            op: ProviderBuf::new(op),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -365,8 +405,8 @@ impl CommAllocAtomic for LibfabricAlloc {
             alloc: self.clone(),
             remote_pe: pe,
             offset,
-            op,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            op: ProviderBuf::new(op),
+            result: ProviderBuf::new(Box::new(unsafe { std::mem::zeroed() })),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -400,9 +440,9 @@ impl CommAllocAtomic for LibfabricAlloc {
             alloc: self.clone(),
             remote_pe: pe,
             offset,
-            current: Box::pin(current),
-            new: Box::pin(new),
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            current: ProviderBuf::new(Box::pin(current)),
+            new: ProviderBuf::new(Box::pin(new)),
+            result: ProviderBuf::new(Box::new(unsafe { std::mem::zeroed() })),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,
@@ -450,7 +490,7 @@ impl CommAllocAtomic for OneSidedLibfabricAlloc {
             alloc: self.alloc.clone(),
             remote_pes: vec![pe],
             offset,
-            op,
+            op: ProviderBuf::new(op),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -510,8 +550,8 @@ impl CommAllocAtomic for OneSidedLibfabricAlloc {
             alloc: self.alloc.clone(),
             remote_pe: pe,
             offset,
-            op,
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            op: ProviderBuf::new(op),
+            result: ProviderBuf::new(Box::new(unsafe { std::mem::zeroed() })),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -554,9 +594,9 @@ impl CommAllocAtomic for OneSidedLibfabricAlloc {
             alloc: self.alloc.clone(),
             remote_pe: pe,
             offset,
-            current: Box::pin(current),
-            new: Box::pin(new),
-            result: Box::new(unsafe { std::mem::zeroed() }),
+            current: ProviderBuf::new(Box::pin(current)),
+            new: ProviderBuf::new(Box::pin(new)),
+            result: ProviderBuf::new(Box::new(unsafe { std::mem::zeroed() })),
             scheduler: scheduler.clone(),
             counters,
             spawned: false,

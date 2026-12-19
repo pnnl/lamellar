@@ -1,5 +1,6 @@
 use std::{
-    mem::MaybeUninit,
+    mem::{ManuallyDrop, MaybeUninit},
+    ops::{Deref, DerefMut},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -25,39 +26,136 @@ use crate::{
 
 use super::{
     Scheduler,
-    fabric::{LibfabricAlloc, OneSidedLibfabricAlloc, OptOfi, Staging, Ticket},
+    fabric::{
+        LibfabricAlloc, OneSidedLibfabricAlloc, OptOfi, Staging, Ticket, TicketWaitError,
+        wait_tickets,
+    },
 };
 
-/// Blocks on every ticket in `tickets` — used by the synchronous `block()` path.
-fn block_all(tickets: &[Arc<Ticket>], ofi: &OptOfi) {
-    for t in tickets {
-        t.block(ofi);
+/// T-10: a future's buffer that the provider may read or write while the future's op is in flight (a source, an
+/// operand, a destination). Dropped with the future as usual, unless [`Self::leak`] was called: then it is never freed,
+/// which is what a future does with such buffers when its wait has to end before the op is settled (a dead peer, see
+/// `fabric::wait_tickets`). The job has failed by then; a leak is the only safe way out.
+pub(crate) struct ProviderBuf<T> {
+    inner: ManuallyDrop<T>,
+    leaked: bool,
+}
+
+impl<T> ProviderBuf<T> {
+    pub(super) fn new(inner: T) -> Self {
+        Self {
+            inner: ManuallyDrop::new(inner),
+            leaked: false,
+        }
     }
+
+    pub(super) fn leak(&mut self) {
+        self.leaked = true;
+    }
+}
+
+impl<T> Deref for ProviderBuf<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.inner
+    }
+}
+
+impl<T> DerefMut for ProviderBuf<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
+}
+
+impl<T: std::fmt::Debug> std::fmt::Debug for ProviderBuf<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.inner.fmt(f)
+    }
+}
+
+impl<T> Drop for ProviderBuf<T> {
+    fn drop(&mut self) {
+        if !self.leaked {
+            // SAFETY: dropped once, here; `inner` is not used afterwards.
+            unsafe { ManuallyDrop::drop(&mut self.inner) };
+        }
+    }
+}
+
+/// T-10: leaks a staging block whose op may still be in flight (see [`ProviderBuf`]); it never goes back to its pool.
+pub(super) fn leak_staging(staging: &mut Option<Staging>) {
+    if let Some(staging) = staging.take() {
+        std::mem::forget(staging);
+    }
+}
+
+/// Blocks on every ticket in `tickets`, for the synchronous `block()` paths. T-10: `Err` when the wait ended before
+/// every op completed (see [`wait_tickets`]); the caller leaks its buffers if [`TicketWaitError::in_flight`] and then
+/// panics with [`TicketWaitError::message`].
+fn block_all(tickets: &[Arc<Ticket>], ofi: &OptOfi, what: &str) -> Result<(), TicketWaitError> {
+    wait_tickets(tickets, ofi, what)
 }
 
 /// Drop guard for futures dropped mid-op (select/timeout/task abort): the NIC may still be
 /// reading/writing this future's `result`/`dst`/`staging`/boxed source, which are freed
-/// right after `drop` returns. Blocks (self-progressing) until every ticket is done; free
+/// right after `drop` returns. Blocks (self-progressing) until every ticket is settled; free
 /// when the op already completed normally.
-pub(super) fn wait_in_flight(tickets: &[Arc<Ticket>], ofi: &OptOfi) {
-    if tickets.iter().any(|t| !t.is_done()) {
-        block_all(tickets, ofi);
+///
+/// T-10: before, this spun for good when an op could not complete (it had failed during a panic, or its peer had died).
+/// Now it returns `Err` as [`wait_tickets`] does: when an op completed in error (reported by whoever read the error),
+/// when this thread reads a CQ error, or, with `ROFI_WAIT_TIMEOUT_MS` set, when a peer fails the liveness check
+/// (the peer-failure policy of barriers and active message waits, ROFI-B2-LAM1). The `Drop` then leaks its buffers if
+/// the error says some op is still in flight, and reports it with [`report_drop_error`].
+pub(super) fn wait_in_flight(
+    tickets: &[Arc<Ticket>],
+    ofi: &OptOfi,
+    what: &str,
+) -> Result<(), TicketWaitError> {
+    if tickets.iter().all(|t| t.is_settled()) {
+        return Ok(());
+    }
+    wait_tickets(tickets, ofi, what)
+}
+
+/// T-10: how a future's `Drop` reports a wait that ended early, after it has leaked any buffers still in flight. An op
+/// that completed in error was already reported where its error entry was read, and its buffers are free: nothing to
+/// do. Anything else panics with the message, unless the thread is already panicking (a panic in a `Drop` during
+/// unwinding aborts the process), which prints it instead.
+pub(super) fn report_drop_error(e: TicketWaitError, what: &str) {
+    if matches!(e, TicketWaitError::Failed) {
+        return;
+    }
+    let msg = e.message(what);
+    if std::thread::panicking() {
+        eprintln!("{msg}");
+    } else {
+        panic!("{msg}");
     }
 }
 
-/// Polls every ticket in `tickets`. Registers `cx`'s waker on the first not-yet-done ticket
+/// Polls every ticket in `tickets`. Registers `cx`'s waker on the first not-yet-settled ticket
 /// found (re-checking after registration to catch a completion that raced the check) and
 /// returns `Pending` if any ticket is outstanding, else `Ready(())`. Not all tickets need a
 /// waker registered on every call — whichever one wakes us will cause `poll` to be called
-/// again, and this scan restarts from the front each time.
-fn poll_all(tickets: &[Arc<Ticket>], cx: &mut Context<'_>) -> Poll<()> {
+/// again, and this scan restarts from the front each time. T-10: panics once every ticket is
+/// settled and one of the ops failed (its error was reported where it was read), instead of
+/// staying `Pending` for good.
+pub(super) fn poll_all(tickets: &[Arc<Ticket>], cx: &mut Context<'_>, what: &str) -> Poll<()> {
     for t in tickets {
-        if !t.is_done() && !t.register_waker(cx.waker()) {
+        if !t.is_settled() && !t.register_waker(cx.waker()) {
             return Poll::Pending;
         }
     }
+    if tickets.iter().any(|t| t.is_failed()) {
+        panic!("{}", TicketWaitError::Failed.message(what));
+    }
     Poll::Ready(())
 }
+
+const PUT: &str = "a libfabric put";
+const GET: &str = "a libfabric get";
+const DROP_PUT: &str = "dropping a libfabric put that is still in flight";
+const DROP_GET: &str = "dropping a libfabric get that is still in flight";
 
 // By-value sources are boxed: the ticketed fi_writemsg reads the source at DMA time,
 // after `exec_op` returns, and the future itself is moved (into `block_in_place` /
@@ -75,7 +173,7 @@ pub(crate) struct LibfabricPutFuture<T: Remote> {
     my_pe: usize,
     alloc: LibfabricAlloc,
     offset: usize,
-    op: AllocOp<T>,
+    op: ProviderBuf<AllocOp<T>>,
     scheduler: Arc<Scheduler>,
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
@@ -104,7 +202,7 @@ impl<T: Remote> LibfabricPutFuture<T> {
         if self.spawned {
             return;
         }
-        let (src, registered): (&[T], bool) = match &self.op {
+        let (src, registered): (&[T], bool) = match &*self.op {
             AllocOp::Put(_, src) | AllocOp::PutAll(_, src) => (std::slice::from_ref(&**src), false),
             AllocOp::PutBuf(_, src) | AllocOp::PutAllBuf(_, src) => {
                 // SAFETY: this PutBuf/PutAllBuf input is not written until this put completes: the `CommAllocRdma::put_*buffer`
@@ -136,7 +234,7 @@ impl<T: Remote> LibfabricPutFuture<T> {
             Some(staging) => unsafe { staging.as_slice::<T>() },
             None => src,
         };
-        self.tickets = match &self.op {
+        self.tickets = match &*self.op {
             AllocOp::Put(pe, _) | AllocOp::PutBuf(pe, _) => self.inner_put(*pe, src),
             AllocOp::PutAll(pes, _) | AllocOp::PutAllBuf(pes, _) => {
                 let mut tickets = Vec::new();
@@ -148,11 +246,23 @@ impl<T: Remote> LibfabricPutFuture<T> {
         };
         self.spawned = true;
     }
+    /// T-10: the op may still be in flight after a failed wait: leak what the provider may use, and forget the
+    /// tickets so that `Drop` does not wait again.
+    fn abandon(&mut self) {
+        self.op.leak();
+        leak_staging(&mut self.staging);
+        self.tickets.clear();
+    }
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            block_all(&self.tickets, &self.alloc.ofi);
+            if let Err(e) = block_all(&self.tickets, &self.alloc.ofi, PUT) {
+                if e.in_flight() {
+                    self.abandon();
+                }
+                panic!("{}", e.message(PUT));
+            }
         })
     }
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -165,10 +275,17 @@ impl<T: Remote> LibfabricPutFuture<T> {
 #[pinned_drop]
 impl<T: Remote> PinnedDrop for LibfabricPutFuture<T> {
     fn drop(self: Pin<&mut Self>) {
-        if !self.spawned {
+        let this = self.project();
+        if !*this.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
-        wait_in_flight(&self.tickets, &self.alloc.ofi);
+        if let Err(e) = wait_in_flight(this.tickets, &this.alloc.ofi, DROP_PUT) {
+            if e.in_flight() {
+                this.op.leak();
+                leak_staging(this.staging);
+            }
+            report_drop_error(e, DROP_PUT);
+        }
     }
 }
 
@@ -186,7 +303,7 @@ impl<T: Remote> Future for LibfabricPutFuture<T> {
         if !self.spawned {
             self.exec_op();
         }
-        poll_all(&self.tickets, cx)
+        poll_all(&self.tickets, cx, PUT)
     }
 }
 
@@ -265,7 +382,7 @@ impl<T: Remote> LibfabricGetFuture<T> {
     ///
     /// Only once every ticket of this GET is done (`block_all` returned or `poll_all` was ready). A ticket is only
     /// completed by a successful completion entry; a failed post panics in `post_get`/`post_ticketed` and a completion
-    /// error panics in `progress`, so a failed GET never gets here, also not one that failed after some of its chunks
+    /// error panics in `progress` or marks the ticket failed (T-10), which `block_all`/`poll_all` turn into a panic, so a failed GET never gets here, also not one that failed after some of its chunks
     /// landed. `copy_out` must have run first. Then every byte of `result` has been written: by the local or same-node
     /// copy, by the network GET straight into it, or by `copy_out` from the completed staging block. `T: Copy`, so it
     /// can be read again by a later poll.
@@ -275,13 +392,25 @@ impl<T: Remote> LibfabricGetFuture<T> {
         unsafe { self.result.assume_init_read() }
     }
 
+    /// T-10: see `LibfabricPutFuture::abandon`.
+    fn abandon(&mut self) {
+        leak_get_result(&mut self.result);
+        leak_staging(&mut self.staging);
+        self.tickets.clear();
+    }
+
     pub(crate) fn block(mut self) -> T {
         self.exec_at();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            block_all(&self.tickets, &self.alloc.ofi);
+            if let Err(e) = block_all(&self.tickets, &self.alloc.ofi, GET) {
+                if e.in_flight() {
+                    self.abandon();
+                }
+                panic!("{}", e.message(GET));
+            }
             self.copy_out();
-            // SAFETY: see `take_result`; the wait above has returned.
+            // SAFETY: see `take_result`; the wait above has returned `Ok`.
             unsafe { self.take_result() }
         })
     }
@@ -292,13 +421,25 @@ impl<T: Remote> LibfabricGetFuture<T> {
     }
 }
 
+/// T-10: leaks a get's `result` box, which the provider may still write (see [`ProviderBuf`]).
+fn leak_get_result<T>(result: &mut Box<MaybeUninit<T>>) {
+    std::mem::forget(std::mem::replace(result, Box::new_uninit()));
+}
+
 #[pinned_drop]
 impl<T> PinnedDrop for LibfabricGetFuture<T> {
     fn drop(self: Pin<&mut Self>) {
-        if !self.spawned {
+        let this = self.project();
+        if !*this.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
-        wait_in_flight(&self.tickets, &self.alloc.ofi);
+        if let Err(e) = wait_in_flight(this.tickets, &this.alloc.ofi, DROP_GET) {
+            if e.in_flight() {
+                leak_get_result(this.result);
+                leak_staging(this.staging);
+            }
+            report_drop_error(e, DROP_GET);
+        }
     }
 }
 
@@ -316,7 +457,7 @@ impl<T: Remote> Future for LibfabricGetFuture<T> {
         if !self.spawned {
             self.exec_at();
         }
-        match poll_all(&self.tickets, cx) {
+        match poll_all(&self.tickets, cx, GET) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(()) => {}
         }
@@ -409,7 +550,7 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
     ///
     /// Only once every ticket of this GET is done (`block_all` returned or `poll_all` was ready). A ticket is only
     /// completed by a successful completion entry; a failed post panics in `post_get`/`post_ticketed` and a completion
-    /// error panics in `progress`, so a failed GET never gets here, also not one that failed after some of its chunks
+    /// error panics in `progress` or marks the ticket failed (T-10), which `block_all`/`poll_all` turn into a panic, so a failed GET never gets here, also not one that failed after some of its chunks
     /// landed. `copy_out` must have run first. Then the first `len` elements of `result`'s spare capacity have been
     /// written: by the local or same-node copy, by the network GET straight into it, or by `copy_out` from the
     /// completed staging block.
@@ -419,14 +560,26 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
         unsafe { take_filled_vec(&mut self.result, self.len) }
     }
 
+    /// T-10: see `LibfabricPutFuture::abandon`.
+    fn abandon(&mut self) {
+        std::mem::forget(std::mem::take(&mut self.result));
+        leak_staging(&mut self.staging);
+        self.tickets.clear();
+    }
+
     pub(crate) fn block(mut self) -> Vec<T> {
         self.exec_at();
 
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            block_all(&self.tickets, &self.alloc.ofi);
+            if let Err(e) = block_all(&self.tickets, &self.alloc.ofi, GET) {
+                if e.in_flight() {
+                    self.abandon();
+                }
+                panic!("{}", e.message(GET));
+            }
             self.copy_out();
-            // SAFETY: see `take_result`; the wait above has returned.
+            // SAFETY: see `take_result`; the wait above has returned `Ok`.
             unsafe { self.take_result() }
         })
     }
@@ -440,10 +593,17 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
 #[pinned_drop]
 impl<T> PinnedDrop for LibfabricGetBufferFuture<T> {
     fn drop(self: Pin<&mut Self>) {
-        if !self.spawned {
+        let this = self.project();
+        if !*this.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
-        wait_in_flight(&self.tickets, &self.alloc.ofi);
+        if let Err(e) = wait_in_flight(this.tickets, &this.alloc.ofi, DROP_GET) {
+            if e.in_flight() {
+                std::mem::forget(std::mem::take(this.result));
+                leak_staging(this.staging);
+            }
+            report_drop_error(e, DROP_GET);
+        }
     }
 }
 
@@ -461,7 +621,7 @@ impl<T: Remote> Future for LibfabricGetBufferFuture<T> {
         if !self.spawned {
             self.exec_at();
         }
-        match poll_all(&self.tickets, cx) {
+        match poll_all(&self.tickets, cx, GET) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(()) => {}
         }
@@ -477,7 +637,7 @@ pub(crate) struct LibfabricGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>
     alloc: LibfabricAlloc,
     pe: usize,
     offset: usize,
-    dst: LamellarBuffer<T, B>,
+    dst: ProviderBuf<LamellarBuffer<T, B>>,
     scheduler: Arc<Scheduler>,
     counters: Option<Arc<[Arc<AMCounters>]>>,
     spawned: bool,
@@ -510,7 +670,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
             alloc,
             pe,
             offset,
-            dst,
+            dst: ProviderBuf::new(dst),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -555,11 +715,23 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
         }
     }
 
+    /// T-10: see `LibfabricPutFuture::abandon`.
+    fn abandon(&mut self) {
+        self.dst.leak();
+        leak_staging(&mut self.staging);
+        self.tickets.clear();
+    }
+
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            block_all(&self.tickets, &self.alloc.ofi);
+            if let Err(e) = block_all(&self.tickets, &self.alloc.ofi, GET) {
+                if e.in_flight() {
+                    self.abandon();
+                }
+                panic!("{}", e.message(GET));
+            }
             self.copy_out();
         })
     }
@@ -573,10 +745,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
 #[pinned_drop]
 impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for LibfabricGetIntoBufferFuture<T, B> {
     fn drop(self: Pin<&mut Self>) {
-        if !self.spawned {
+        let this = self.project();
+        if !*this.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
-        wait_in_flight(&self.tickets, &self.alloc.ofi);
+        if let Err(e) = wait_in_flight(this.tickets, &this.alloc.ofi, DROP_GET) {
+            if e.in_flight() {
+                this.dst.leak();
+                leak_staging(this.staging);
+            }
+            report_drop_error(e, DROP_GET);
+        }
     }
 }
 
@@ -596,7 +775,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricGetIntoBufferFuture<
         if !self.spawned {
             self.exec_op();
         }
-        match poll_all(&self.tickets, cx) {
+        match poll_all(&self.tickets, cx, GET) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(()) => {}
         }
@@ -770,7 +949,7 @@ impl CommAllocRdma for LibfabricAlloc {
             my_pe: self.ofi.my_pe,
             alloc: self.clone(),
             offset: offset,
-            op: AllocOp::Put(pe, Box::new(src)),
+            op: ProviderBuf::new(AllocOp::Put(pe, Box::new(src))),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -812,7 +991,7 @@ impl CommAllocRdma for LibfabricAlloc {
             my_pe: self.ofi.my_pe,
             alloc: self.clone(),
             offset,
-            op: AllocOp::PutBuf(pe, src.into()),
+            op: ProviderBuf::new(AllocOp::PutBuf(pe, src.into())),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -844,7 +1023,7 @@ impl CommAllocRdma for LibfabricAlloc {
             my_pe: self.ofi.my_pe,
             alloc: self.clone(),
             offset,
-            op: AllocOp::PutAll(pes, Box::new(src)),
+            op: ProviderBuf::new(AllocOp::PutAll(pes, Box::new(src))),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -879,7 +1058,7 @@ impl CommAllocRdma for LibfabricAlloc {
             my_pe: self.ofi.my_pe,
             alloc: self.clone(),
             offset,
-            op: AllocOp::PutAllBuf(pes, src.into()),
+            op: ProviderBuf::new(AllocOp::PutAllBuf(pes, src.into())),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -1026,7 +1205,7 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
             my_pe: self.alloc.ofi.my_pe,
             alloc: self.alloc.clone(),
             offset: offset,
-            op: AllocOp::Put(pe, Box::new(src)),
+            op: ProviderBuf::new(AllocOp::Put(pe, Box::new(src))),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,
@@ -1086,7 +1265,7 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
             my_pe: self.alloc.ofi.my_pe,
             alloc: self.alloc.clone(),
             offset,
-            op: AllocOp::PutBuf(pe, src.into()),
+            op: ProviderBuf::new(AllocOp::PutBuf(pe, src.into())),
             spawned: false,
             scheduler: scheduler.clone(),
             counters,

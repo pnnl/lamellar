@@ -154,6 +154,9 @@ impl AtomicOpKind {
 /// scheme, which collectives still use unchanged.
 pub(crate) struct Ticket {
     done: AtomicBool,
+    /// T-10: the op completed in error (its CQ error entry was read, by whichever thread). The provider is done with
+    /// its buffers then too, but `done` stays false: the op's result was never written.
+    failed: AtomicBool,
     waker: Mutex<Option<Waker>>,
     /// LF-COLLDROP1: the buffers of a collective whose future was dropped before its completion was observed (see
     /// `CollInFlight` in collective.rs). Set only while `done` is false, and `done` is set under this lock, so the
@@ -166,6 +169,7 @@ impl Ticket {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Ticket {
             done: AtomicBool::new(false),
+            failed: AtomicBool::new(false),
             waker: Mutex::new(None),
             parked: Mutex::new(None),
         })
@@ -177,6 +181,7 @@ impl Ticket {
     fn new_done() -> Arc<Self> {
         Arc::new(Ticket {
             done: AtomicBool::new(true),
+            failed: AtomicBool::new(false),
             waker: Mutex::new(None),
             parked: Mutex::new(None),
         })
@@ -186,22 +191,22 @@ impl Ticket {
         self.done.load(Ordering::Acquire)
     }
 
-    /// Registers `waker` to be woken on completion, then re-checks `done` to catch completion
-    /// that landed between the caller's own check and this registration (missed-wakeup guard).
-    pub(crate) fn register_waker(&self, waker: &Waker) -> bool {
-        *self.waker.lock() = Some(waker.clone());
-        self.is_done()
+    /// T-10: the op completed in error (see the `failed` field).
+    pub(crate) fn is_failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
     }
 
-    /// Self-driven: takes `comm_group.lock` blocking (same pattern as the baseline
-    /// `libfabric_basic_lamellae`'s `wait_for_cntr`) and calls `progress()` itself until this
-    /// ticket completes. No cross-thread wake needed — this thread is the one making progress.
-    pub(crate) fn block(&self, ofi: &OptOfi) {
-        let _guard = ofi.comm_group.lock.lock();
-        while !self.done.load(Ordering::Acquire) {
-            ofi.comm_group.progress();
-            std::thread::yield_now();
-        }
+    /// T-10: the provider is done with the op, successfully or in error, so its buffers may be freed.
+    pub(crate) fn is_settled(&self) -> bool {
+        self.is_done() || self.is_failed()
+    }
+
+    /// Registers `waker` to be woken on completion, then re-checks to catch a completion
+    /// that landed between the caller's own check and this registration (missed-wakeup guard).
+    /// True once the op is settled (done or failed; the caller tells them apart).
+    pub(crate) fn register_waker(&self, waker: &Waker) -> bool {
+        *self.waker.lock() = Some(waker.clone());
+        self.is_settled()
     }
 
     /// Called from `progress()` once this ticket's op has completed.
@@ -210,6 +215,20 @@ impl Ticket {
         if let Some(waker) = self.waker.lock().take() {
             waker.wake();
         }
+    }
+
+    /// T-10: the op's CQ error entry was read. Like [`Self::complete_coll`], returns the buffers a dropped collective
+    /// future parked, which the provider no longer touches.
+    fn fail(&self) -> Option<Box<dyn Send>> {
+        let parked = {
+            let mut parked = self.parked.lock();
+            self.failed.store(true, Ordering::Release);
+            parked.take()
+        };
+        if let Some(waker) = self.waker.lock().take() {
+            waker.wake();
+        }
+        parked
     }
 
     /// LF-COLLDROP1: [`Self::complete`] for a collective's ticket. Returns the buffers its dropped future parked
@@ -234,7 +253,8 @@ impl Ticket {
     /// `Drop`, during unwinding, and on a thread that must drive progress. Must not be called with the CQ lock held.
     pub(crate) fn park_until_done(&self, keep: Box<dyn Send>) {
         let mut parked = self.parked.lock();
-        if self.done.load(Ordering::Acquire) {
+        // `failed` is set under this lock too ([`Self::fail`])
+        if self.is_settled() {
             drop(parked);
             drop(keep);
         } else {
@@ -243,6 +263,132 @@ impl Ticket {
                 "a collective ticket parks its buffers once"
             );
             *parked = Some(keep);
+        }
+    }
+}
+
+/// T-10: one EAGAIN retry of a one-sided post (`post_put`, `post_put_inject`, `post_get`, `post_ticketed`). rxm returns
+/// EAGAIN for good when the target has died (it keeps trying to reconnect), so with `ROFI_WAIT_TIMEOUT_MS` set the
+/// retry loop runs the peer watch too (`watch` is created on the first retry, so a post that never retries pays
+/// nothing). A failed check panics, or, when the thread is already panicking (a `Drop` posting while it unwinds, e.g.
+/// a Darc's reference-count update), prints the message and aborts: the loop cannot return without its op posted, and
+/// a second panic would abort anyway, without the message.
+#[cold]
+fn post_retry_tick(watch: &mut Option<crate::lamellae::comm::PeerWatch>) {
+    let what = "posting a libfabric operation (the provider keeps returning EAGAIN)";
+    if let Err(msg) = watch
+        .get_or_insert_with(crate::lamellae::comm::PeerWatch::new)
+        .try_tick(what)
+    {
+        if std::thread::panicking() {
+            eprintln!("{msg}");
+            std::process::abort();
+        }
+        panic!("{msg}");
+    }
+}
+
+/// T-10: why [`wait_tickets`] returned before every ticket was done.
+pub(crate) enum TicketWaitError {
+    /// Every ticket is settled and at least one of the ops completed in error. The thread that read the CQ error
+    /// entry reported it; the provider is done with every buffer.
+    Failed,
+    /// This thread read a CQ error entry (perhaps another op's), or the peer liveness check failed (only with
+    /// `ROFI_WAIT_TIMEOUT_MS` set, see `lamellae::comm::PeerWatch`). `in_flight`: some of the ops are not settled, so
+    /// the provider may still read or write their buffers, which must then be leaked, never freed.
+    Error { msg: String, in_flight: bool },
+}
+
+impl TicketWaitError {
+    pub(crate) fn in_flight(&self) -> bool {
+        matches!(
+            self,
+            Self::Error {
+                in_flight: true,
+                ..
+            }
+        )
+    }
+
+    /// The error message; `what` names the wait (e.g. "a libfabric get").
+    pub(crate) fn message(&self, what: &str) -> String {
+        match self {
+            Self::Failed => format!(
+                "[LAMELLAR ERROR] libfabric: {what} completed in error (the error was reported where its completion was \
+                 read)"
+            ),
+            Self::Error { msg, .. } => msg.clone(),
+        }
+    }
+}
+
+/// T-10: polls of [`wait_tickets`] under one hold of the CQ lock, between two runs of its peer watch.
+const TICKET_WAIT_POLLS: u32 = 64;
+
+/// `Some` once every ticket is settled: `Ok` if every op succeeded.
+fn tickets_settled(tickets: &[Arc<Ticket>]) -> Option<Result<(), TicketWaitError>> {
+    let mut failed = false;
+    for t in tickets {
+        if t.is_done() {
+            continue;
+        }
+        if !t.is_failed() {
+            return None;
+        }
+        failed = true;
+    }
+    Some(if failed {
+        Err(TicketWaitError::Failed)
+    } else {
+        Ok(())
+    })
+}
+
+/// Self-driven wait for `tickets`: takes `comm_group.lock` blocking (same pattern as the baseline
+/// `libfabric_basic_lamellae`'s `wait_for_cntr`) and calls `progress()` itself until every ticket completes. No
+/// cross-thread wake needed: this thread is the one making progress.
+///
+/// T-10: it ends early instead of spinning for good when the ops cannot complete:
+/// - an op completed in error: its ticket is marked failed by whichever thread read the error entry
+///   ([`TicketWaitError::Failed`] once all are settled);
+/// - this thread reads a CQ error entry ([`TicketWaitError::Error`]; the old `progress()` panicked right there);
+/// - the peer-failure policy of ROFI-B2-LAM1 (`lamellae::comm::PeerWatch`, the same as for barriers and active
+///   message waits): with `ROFI_WAIT_TIMEOUT_MS` set, once the wait has lasted that long a liveness check reads a word
+///   from every other PE, and a peer that fails it ends the wait ([`TicketWaitError::Error`]). Without the setting the
+///   watch is inert (a load and a branch every [`TICKET_WAIT_POLLS`] polls).
+///
+/// It never panics itself, so the futures' `Drop` can use it while unwinding, and can leak the buffers of an op that is
+/// still in flight before it reports anything.
+pub(crate) fn wait_tickets(
+    tickets: &[Arc<Ticket>],
+    ofi: &OptOfi,
+    what: &str,
+) -> Result<(), TicketWaitError> {
+    let cg = &ofi.comm_group;
+    let in_flight = || tickets.iter().any(|t| !t.is_settled());
+    let mut watch = crate::lamellae::comm::PeerWatch::new();
+    loop {
+        {
+            let _guard = cg.lock.lock();
+            for _ in 0..TICKET_WAIT_POLLS {
+                if let Some(r) = tickets_settled(tickets) {
+                    return r;
+                }
+                if let Err(msg) = cg.try_progress() {
+                    return Err(TicketWaitError::Error {
+                        msg: format!("Error reading CQ: {msg}"),
+                        in_flight: in_flight(),
+                    });
+                }
+                std::thread::yield_now();
+            }
+        }
+        // the lock is released here: the liveness check posts and progresses its own gets
+        if let Err(msg) = watch.try_tick(what) {
+            return Err(TicketWaitError::Error {
+                msg,
+                in_flight: in_flight(),
+            });
         }
     }
 }
@@ -301,6 +447,14 @@ impl TicketCtx {
     }
 }
 
+/// T-10: what [`OptOfi::probe_peers`] reads: the start of every other PE's runtime allocation (`(pe, rma address,
+/// key)`), into the slot `dst + 8 * pe` of this PE's (registered, `desc`).
+struct PeerProbe {
+    dst: usize,
+    desc: usize,
+    targets: Vec<(usize, u64, u64)>,
+}
+
 pub(crate) struct CommGroup {
     mapped_addresses: Vec<u64>,
     ep: *mut libfabric_sys::fid_ep,
@@ -337,6 +491,8 @@ pub(crate) struct CommGroup {
     // the team drop and `LibfabricComm::drop` both call, drains after waiting for every collective.
     deferred: Mutex<Vec<Box<dyn Send>>>,
     deferred_len: AtomicUsize,
+    /// T-23 (c): closed by a counter wait that other threads' issue starves (see [`IssueGate`]).
+    issue_gate: IssueGate,
 }
 
 unsafe impl Send for CommGroup {}
@@ -345,10 +501,100 @@ unsafe impl Sync for CommGroup {}
 /// LFWAIT1-COST1: successful polls of `wait_for_cntr` between two reads of the counter's error count.
 const CNTR_ERR_CHECK_POLLS: u32 = 64;
 
+/// T-23 (c): passes of a [`cntr_wait_loop`] that has not finished, while other threads have issued operations on its
+/// counter since it started, before it closes the [`IssueGate`].
+const GATE_AFTER_PASSES: u32 = 1024;
+/// T-23 (c): passes a [`cntr_wait_loop`] keeps the [`IssueGate`] closed at most; it then opens it and counts
+/// [`GATE_AFTER_PASSES`] again, so a long wait (a large transfer) only slows the other threads' issue, never stops it.
+const GATE_HOLD_PASSES: u32 = 4096;
+/// T-23 (c): the longest an issuing thread waits at a closed [`IssueGate`], whatever the waiter does.
+const GATE_MAX_WAIT: std::time::Duration = std::time::Duration::from_millis(10);
+
+std::thread_local! {
+    /// Gates this thread holds closed. It never waits at a gate itself: the peer liveness check that its wait runs
+    /// posts gets of its own.
+    static GATE_HELD: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// T-23 (c): lets a starving counter wait make the other threads pause their issue.
+///
+/// A counter wait ([`cntr_wait_loop`]) can only finish at a moment when every operation counted on its counter has
+/// completed (see there for why nothing less is sound), so while other threads keep issuing, such a moment may not
+/// come: the waiter starves. Once a wait has gone [`GATE_AFTER_PASSES`] passes without finishing while the issued
+/// count kept growing, it closes this gate. The issue paths (`post_put`, `post_put_inject`, `post_get`,
+/// `post_ticketed`) wait at a closed gate before they count a new operation, progressing the CQ, until it opens or for
+/// [`GATE_MAX_WAIT`] at most; the operations already in flight then complete and the wait finishes. The waiter opens
+/// it again when it finishes, or after [`GATE_HOLD_PASSES`] passes. The gate only delays issue, so no operation and no
+/// result changes, and since no issuer waits at it for more than [`GATE_MAX_WAIT`] it cannot deadlock (an issuer whose
+/// operation another PE needs before it can progress the waiter's operations still goes ahead). An open gate costs
+/// the issue path one relaxed load.
+pub(crate) struct IssueGate {
+    closed: AtomicUsize,
+}
+
+impl IssueGate {
+    const fn new() -> Self {
+        Self {
+            closed: AtomicUsize::new(0),
+        }
+    }
+
+    #[inline(always)]
+    fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::Relaxed) != 0
+    }
+
+    /// Called by each issue path before it counts a new operation.
+    #[inline(always)]
+    fn pass(&self, cg: &CommGroup) {
+        if self.is_closed() {
+            self.wait_open(cg);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn wait_open(&self, cg: &CommGroup) {
+        if GATE_HELD.with(std::cell::Cell::get) != 0 {
+            return;
+        }
+        let t0 = std::time::Instant::now();
+        while self.is_closed() && t0.elapsed() < GATE_MAX_WAIT {
+            if let Some(_lock) = cg.lock.try_lock() {
+                cg.progress();
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    fn close(&self) -> GateHold<'_> {
+        self.closed.fetch_add(1, Ordering::SeqCst);
+        GATE_HELD.with(|c| c.set(c.get() + 1));
+        GateHold(self)
+    }
+}
+
+/// An [`IssueGate`] closed by this thread; dropping it (also when unwinding) opens it.
+struct GateHold<'a>(&'a IssueGate);
+
+impl Drop for GateHold<'_> {
+    fn drop(&mut self) {
+        self.0.closed.fetch_sub(1, Ordering::SeqCst);
+        GATE_HELD.with(|c| c.set(c.get() - 1));
+    }
+}
+
 /// The loop of `CommGroup::wait_for_cntr`, separated from libfabric so it can be unit tested. `read` is the cheap
 /// locked counter read; `try_poll(check_err)` progresses and returns the success count, `None` on lock contention, or
-/// `Err(failed)` when `check_err` was set and the error count is non-zero. Returns `Err(failed)` instead of finishing
-/// once an error is seen.
+/// `Err(failed)` when `check_err` was set and the error count is non-zero. `on_pass` runs once per pass (the peer
+/// watch). Returns `Err(failed)` instead of finishing once an error is seen.
+///
+/// When it finishes (T-23 c): at the first sample where the success count, read first, is at least the issued count
+/// `pending`, read after it. Every operation counted before that second read has then completed (`cntr <= cnt` always
+/// holds, see `post_put_inject`), in particular every one issued before the wait started. The old loop also wanted
+/// the issued count unchanged across two samples, so a thread that kept issuing kept a waiter spinning. A wait cannot
+/// be made to cover only the operations issued before it started: operations complete out of order, so a success
+/// count of N does not say which N completed. Hence the [`IssueGate`] for a wait that still starves.
 ///
 /// Why reading the error count only every [`CNTR_ERR_CHECK_POLLS`] polls cannot miss an error (AUDIT-LFWAIT1): a
 /// failed operation is counted in `pending` but never in the success count, so `cur_cnt < expected_cnt` holds for
@@ -359,48 +605,62 @@ const CNTR_ERR_CHECK_POLLS: u32 = 64;
 /// postpone it.
 fn cntr_wait_loop(
     pending: &AtomicU64,
+    gate: &IssueGate,
     mut read: impl FnMut() -> u64,
     mut try_poll: impl FnMut(bool) -> Option<Result<u64, u64>>,
+    mut on_pass: impl FnMut(),
 ) -> Result<(), u64> {
-    let mut prev_expected_cnt = pending.load(Ordering::SeqCst);
-    let mut old_cnt = read();
-    let mut expected_cnt = pending.load(Ordering::SeqCst);
-    let mut cur_cnt = read();
+    // the success count first, the issued count second (see above)
+    if read() >= pending.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    let start = pending.load(Ordering::SeqCst);
     let mut polls: u32 = 0;
-
-    while cur_cnt < expected_cnt || prev_expected_cnt < expected_cnt || cur_cnt != old_cnt {
-        prev_expected_cnt = expected_cnt;
-        old_cnt = cur_cnt;
-
-        loop {
-            let check_err = polls % CNTR_ERR_CHECK_POLLS == CNTR_ERR_CHECK_POLLS - 1;
-            if let Some(r) = try_poll(check_err) {
-                polls = polls.wrapping_add(1);
-                cur_cnt = r?;
-                break;
+    let mut passes: u32 = 0;
+    let mut hold: Option<GateHold<'_>> = None;
+    loop {
+        let check_err = polls % CNTR_ERR_CHECK_POLLS == CNTR_ERR_CHECK_POLLS - 1;
+        if let Some(r) = try_poll(check_err) {
+            polls = polls.wrapping_add(1);
+            let done = r?;
+            if done >= pending.load(Ordering::SeqCst) {
+                return Ok(());
             }
-            std::thread::yield_now();
         }
-        expected_cnt = pending.load(Ordering::SeqCst);
+        passes += 1;
+        match hold {
+            None if passes >= GATE_AFTER_PASSES && pending.load(Ordering::Relaxed) > start => {
+                hold = Some(gate.close());
+                passes = 0;
+            }
+            Some(_) if passes >= GATE_HOLD_PASSES => {
+                hold = None;
+                passes = 0;
+            }
+            _ => {}
+        }
+        on_pass();
         std::thread::yield_now();
     }
-    Ok(())
 }
 
 #[cfg(test)]
 mod cntr_wait_tests {
-    use super::{CNTR_ERR_CHECK_POLLS, cntr_wait_loop};
+    use super::{CNTR_ERR_CHECK_POLLS, GATE_AFTER_PASSES, GATE_HELD, IssueGate, cntr_wait_loop};
     use std::cell::Cell;
-    use std::sync::atomic::AtomicU64;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
     /// A fake counter: `ops` issued, `ok` of them complete one per poll, the rest fail. Returns the wait's result,
     /// the number of successful polls and the number of error-count reads.
     fn run(ops: u64, ok: u64, contended_every: u32) -> (Result<(), u64>, u32, u32) {
         let pending = AtomicU64::new(ops);
+        let gate = IssueGate::new();
         let done = Cell::new(0u64);
         let (polls, err_reads, tries) = (Cell::new(0u32), Cell::new(0u32), Cell::new(0u32));
         let res = cntr_wait_loop(
             &pending,
+            &gate,
             || done.get(),
             |check_err| {
                 tries.set(tries.get() + 1);
@@ -421,6 +681,7 @@ mod cntr_wait_tests {
                 }
                 Some(Ok(done.get()))
             },
+            || {},
         );
         (res, polls.get(), err_reads.get())
     }
@@ -431,6 +692,13 @@ mod cntr_wait_tests {
         assert_eq!(res, Ok(()));
         assert!(polls < CNTR_ERR_CHECK_POLLS);
         assert_eq!(err_reads, 0);
+    }
+
+    #[test]
+    fn nothing_in_flight_finishes_without_polling() {
+        let (res, polls, _) = run(0, 0, 0);
+        assert_eq!(res, Ok(()));
+        assert_eq!(polls, 0);
     }
 
     #[test]
@@ -456,6 +724,122 @@ mod cntr_wait_tests {
         let (res, _, _) = run(10, 7, 2);
         assert_eq!(res, Err(3));
     }
+
+    /// T-23 (c): another thread issues one operation per poll and one completes per poll, so one is always in flight
+    /// and the issued count never stops moving. The old loop (two equal samples) never finished; this one closes the
+    /// gate, the fake issuer honours it, the last operation completes and the wait finishes.
+    #[test]
+    fn waiter_is_not_starved_by_continuous_issue() {
+        let pending = AtomicU64::new(1);
+        let gate = IssueGate::new();
+        let done = Cell::new(0u64);
+        let polls = Cell::new(0u32);
+        let closed_seen = Cell::new(false);
+        let res = cntr_wait_loop(
+            &pending,
+            &gate,
+            || done.get(),
+            |_| {
+                polls.set(polls.get() + 1);
+                assert!(polls.get() < 100 * GATE_AFTER_PASSES, "the wait starved");
+                if gate.is_closed() {
+                    closed_seen.set(true);
+                } else {
+                    pending.fetch_add(1, Ordering::SeqCst);
+                }
+                done.set(done.get() + 1);
+                Some(Ok(done.get()))
+            },
+            || {},
+        );
+        assert_eq!(res, Ok(()));
+        assert!(closed_seen.get());
+        assert!(
+            polls.get() <= GATE_AFTER_PASSES + 2,
+            "polls {}",
+            polls.get()
+        );
+        // the gate is open again and this thread holds none
+        assert!(!gate.is_closed());
+        assert_eq!(GATE_HELD.with(Cell::get), 0);
+    }
+
+    /// T-23 (c): a long wait (the in-flight operation takes many polls) with a thread issuing all along: the gate is
+    /// closed for at most `GATE_HOLD_PASSES` passes at a time, so the issuer keeps going.
+    #[test]
+    fn gate_is_reopened_during_a_long_wait() {
+        let pending = AtomicU64::new(1);
+        let gate = IssueGate::new();
+        let (passes, open_after_close) = (Cell::new(0u32), Cell::new(0u32));
+        let was_closed = Cell::new(false);
+        let slow = 3 * (super::GATE_AFTER_PASSES + super::GATE_HOLD_PASSES);
+        let res = cntr_wait_loop(
+            &pending,
+            &gate,
+            || 0,
+            |_| {
+                passes.set(passes.get() + 1);
+                let closed = gate.is_closed();
+                if was_closed.get() && !closed {
+                    open_after_close.set(open_after_close.get() + 1);
+                }
+                was_closed.set(closed);
+                if !closed {
+                    pending.fetch_add(1, Ordering::SeqCst);
+                }
+                // nothing completes until `slow` passes, then everything at once
+                Some(Ok(if passes.get() >= slow {
+                    pending.load(Ordering::SeqCst)
+                } else {
+                    0
+                }))
+            },
+            || {},
+        );
+        assert_eq!(res, Ok(()));
+        assert!(open_after_close.get() >= 2, "{}", open_after_close.get());
+        assert!(!gate.is_closed());
+    }
+
+    /// T-23 (c) with real threads: an issuer thread that honours the gate as the issue paths do, and a waiter.
+    #[test]
+    fn waiter_finishes_while_a_thread_issues() {
+        let pending = Arc::new(AtomicU64::new(1));
+        let done = Arc::new(AtomicU64::new(0));
+        let gate = Arc::new(IssueGate::new());
+        let stop = Arc::new(AtomicBool::new(false));
+        let issuer = {
+            let (pending, gate, stop) = (pending.clone(), gate.clone(), stop.clone());
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    if !gate.is_closed() {
+                        pending.fetch_add(1, Ordering::SeqCst);
+                    }
+                    std::thread::yield_now();
+                }
+            })
+        };
+        for _ in 0..20 {
+            let res = cntr_wait_loop(
+                &pending,
+                &gate,
+                || done.load(Ordering::SeqCst),
+                |_| {
+                    // complete one in-flight operation per poll, never more than were issued
+                    let p = pending.load(Ordering::SeqCst);
+                    let d = done.load(Ordering::SeqCst);
+                    if d < p {
+                        done.store(d + 1, Ordering::SeqCst);
+                    }
+                    Some(Ok(done.load(Ordering::SeqCst)))
+                },
+                || {},
+            );
+            assert_eq!(res, Ok(()));
+        }
+        stop.store(true, Ordering::Relaxed);
+        issuer.join().unwrap();
+    }
 }
 
 impl CommGroup {
@@ -464,7 +848,7 @@ impl CommGroup {
         // no lock of its own. Only the `self.progress()` call below touches the CQ, so it
         // alone needs `self.lock`, and it must take it via `try_lock` (not a blocking
         // `.lock()`) -- another thread may be holding it for its own blocking wait (e.g.
-        // `Ticket::block`/`wait_for_cntr`), and losing that race here should just skip this
+        // `wait_tickets`/`wait_for_cntr`), and losing that race here should just skip this
         // iteration's progress and retry next time around rather than stall this join.
         loop {
             {
@@ -523,6 +907,14 @@ impl CommGroup {
     /// blocking wait primitives are not reliable here even with a bounded timeout. Reverted;
     /// stick to non-blocking `fi_cq_read`, self-driven by whichever thread is waiting.
     fn progress(&self) {
+        if let Err(msg) = self.try_progress() {
+            panic!("Error reading CQ: {msg}");
+        }
+    }
+
+    /// [`Self::progress`] that returns a CQ error (its text, after `Error reading CQ: `) instead of panicking (T-10).
+    /// The failed op's ticket, if it has one, is marked failed either way (see [`Self::decode_cq_error`]).
+    fn try_progress(&self) -> Result<(), String> {
         let mut cq_entry = MaybeUninit::<libfabric_sys::fi_cq_entry>::uninit();
         let ret = unsafe {
             libfabric_sys::inlined_fi_cq_read(
@@ -551,8 +943,9 @@ impl CommGroup {
                 }
             }
         } else if ret != -(libfabric_sys::FI_EAGAIN as isize) {
-            panic!("Error reading CQ: {} ({})", ret, self.decode_cq_error());
+            return Err(format!("{} ({})", ret, self.decode_cq_error()));
         }
+        Ok(())
     }
 
     /// LF-COLLDROP1: queue `parked` for [`Self::drain_deferred`]. Called from `progress()`, under `self.lock`.
@@ -575,8 +968,12 @@ impl CommGroup {
 
     /// Drains and decodes a pending CQ error entry via `fi_cq_readerr`/`fi_cq_strerror`,
     /// mirroring rofi's error-reporting helpers (`rofi_transport_ctx_check_err` et al.,
-    /// transport.c). Called only from panic paths after a non-EAGAIN error was observed,
+    /// transport.c). Called only from error paths after a non-EAGAIN error was observed,
     /// so failure to read a useful entry still degrades to *some* message.
+    ///
+    /// T-10: the entry's op is done in error, so when it carries a ticket the ticket is reclaimed and marked failed
+    /// ([`Ticket::fail`]): whoever waits for that op stops waiting, also on another thread than the one reporting the
+    /// error here. Before, only this thread panicked, and a waiter elsewhere spun for good.
     fn decode_cq_error(&self) -> String {
         let mut err_entry = MaybeUninit::<libfabric_sys::fi_cq_err_entry>::uninit();
         let ret =
@@ -585,6 +982,14 @@ impl CommGroup {
             return format!("fi_cq_readerr failed: {}", ret);
         }
         let entry = unsafe { err_entry.assume_init() };
+        if !entry.op_context.is_null() {
+            // SAFETY: as for a successful entry in `try_progress`: every non-null op context is a `TicketCtx` leaked at
+            // post and reclaimed exactly once, here or there (an op has one completion, successful or failed).
+            let (ticket, _coll) = unsafe { TicketCtx::reclaim(entry.op_context) };
+            if let Some(parked) = ticket.fail() {
+                self.defer_drop(parked);
+            }
+        }
         let msg = unsafe {
             let ptr = libfabric_sys::inlined_fi_cq_strerror(
                 self.cq,
@@ -644,33 +1049,26 @@ impl CommGroup {
     // Neither loop below holds `self.lock` across the whole wait -- only around the
     // `self.progress()` calls that actually touch the CQ. A blocking `.lock()` held for
     // the duration would compete unfairly against another thread's own blocking wait
-    // (e.g. `Ticket::block`/`wait_for_cntr`) and can starve for the full wait (observed
+    // (e.g. `wait_tickets`/`wait_for_cntr`) and can starve for the full wait (observed
     // live: a multi-minute hang in the analogous `wait_for_join_event` case, fixed the
     // same way -- try_lock and just skip progress this iteration on contention).
     fn wait_for_collectives(&self) {
-        let mut prev_expected_cnt = self.coll_cnt_issued.load(Ordering::SeqCst);
-        let mut old_cnt = self.coll_cnt_completed.load(Ordering::SeqCst);
-        let mut expected_cnt = self.coll_cnt_issued.load(Ordering::SeqCst);
-        let mut cur_cnt = self.coll_cnt_completed.load(Ordering::SeqCst);
-
-        while cur_cnt < expected_cnt || prev_expected_cnt < expected_cnt || cur_cnt != old_cnt {
-            prev_expected_cnt = expected_cnt;
-            old_cnt = cur_cnt;
+        // ROFI-B2-LAM1 / T-10: inert unless `ROFI_WAIT_TIMEOUT_MS` is set (see `lamellae::comm::PeerWatch`)
+        let mut watch = crate::lamellae::comm::PeerWatch::new();
+        if let Some(_lock) = self.lock.try_lock() {
+            self.progress();
+        }
+        // T-23 (c): the completed count first, the issued count second, as in `poll_wait_for_collectives`; one such
+        // sample with `completed >= issued` proves every collective issued before it finished. The old loop also
+        // wanted the issued count unchanged over a second sample, which let a thread that kept issuing starve this one.
+        while self.coll_cnt_completed.load(Ordering::SeqCst)
+            < self.coll_cnt_issued.load(Ordering::SeqCst)
+        {
             if let Some(_lock) = self.lock.try_lock() {
                 self.progress();
             }
-            while self.coll_cnt_completed.load(Ordering::SeqCst)
-                < self.coll_cnt_issued.load(Ordering::SeqCst)
-            {
-                if let Some(_lock) = self.lock.try_lock() {
-                    self.progress();
-                }
-                crate::lamellae::comm::blocking_progress();
-                std::thread::yield_now();
-            }
-
-            cur_cnt = self.coll_cnt_completed.load(Ordering::SeqCst);
-            expected_cnt = self.coll_cnt_issued.load(Ordering::SeqCst);
+            crate::lamellae::comm::blocking_progress();
+            watch.tick("waiting for this PE's libfabric collectives");
             std::thread::yield_now();
         }
     }
@@ -720,10 +1118,19 @@ impl CommGroup {
     // timeout, starving other waiters -- the old starvation hang). Whoever gets the lock
     // progresses the CQ and reads the cntr; everyone else yields and retries.
     fn wait_for_cntr(&self, pending: &AtomicU64, cntr: *mut libfabric_sys::fid_cntr, dir: &str) {
+        // ROFI-B2-LAM1 / T-10: inert unless `ROFI_WAIT_TIMEOUT_MS` is set (see `lamellae::comm::PeerWatch`)
+        let mut watch = crate::lamellae::comm::PeerWatch::new();
+        let what = if dir == "tx" {
+            "waiting for this PE's libfabric puts"
+        } else {
+            "waiting for this PE's libfabric gets"
+        };
         let res = cntr_wait_loop(
             pending,
+            &self.issue_gate,
             || self.read_cntr_locked(cntr),
             |check_err| self.try_progress_read_cntr(cntr, check_err),
+            || watch.tick(what),
         );
         if let Err(failed) = res {
             panic!(
@@ -837,7 +1244,9 @@ impl CommGroup {
     where
         F: FnMut() -> isize,
     {
+        self.issue_gate.pass(self); // T-23 (c)
         self.put_cnt.fetch_add(1, Ordering::SeqCst);
+        let mut watch = None; // T-10, see `post_retry_tick`
         loop {
             let ret = fun();
             if ret == 0 {
@@ -846,6 +1255,7 @@ impl CommGroup {
                 if let Some(_lock) = self.lock.try_lock() {
                     self.progress();
                 }
+                post_retry_tick(&mut watch);
                 std::thread::yield_now();
             } else {
                 panic!("Error posting put: {}", ret);
@@ -862,8 +1272,10 @@ impl CommGroup {
     where
         F: FnMut() -> isize,
     {
+        self.issue_gate.pass(self); // T-23 (c)
         // Reserve before issue -- see `post_put_inject` for the counting discipline.
         let cnt = self.put_cnt.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut watch = None; // T-10, see `post_retry_tick`
         loop {
             let ret = fun();
             if ret == 0 {
@@ -872,6 +1284,7 @@ impl CommGroup {
                 if let Some(_lock) = self.lock.try_lock() {
                     self.progress();
                 }
+                post_retry_tick(&mut watch);
                 std::thread::yield_now();
             } else {
                 panic!("Error posting put: {}", ret);
@@ -890,8 +1303,10 @@ impl CommGroup {
     where
         F: FnMut() -> isize,
     {
+        self.issue_gate.pass(self); // T-23 (c)
         // Reserve before issue -- see `post_put_inject` for the counting discipline.
         let new_cnt = self.get_cnt.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut watch = None; // T-10, see `post_retry_tick`
         loop {
             let ret = fun();
             if ret >= 0 {
@@ -900,6 +1315,7 @@ impl CommGroup {
                 if let Some(_lock) = self.lock.try_lock() {
                     self.progress();
                 }
+                post_retry_tick(&mut watch);
                 std::thread::yield_now();
             } else {
                 panic!("Error posting get: {}", ret);
@@ -927,7 +1343,9 @@ impl CommGroup {
     where
         F: FnMut() -> isize,
     {
+        self.issue_gate.pass(self); // T-23 (c)
         pending.fetch_add(1, Ordering::SeqCst);
+        let mut watch = None; // T-10, see `post_retry_tick`
         loop {
             let ret = fun();
             if ret >= 0 {
@@ -936,6 +1354,7 @@ impl CommGroup {
                 if let Some(_lock) = self.lock.try_lock() {
                     self.progress();
                 }
+                post_retry_tick(&mut watch);
                 std::thread::yield_now();
             } else {
                 panic!("Error posting ticketed op: {}", ret);
@@ -1109,7 +1528,7 @@ pub(crate) struct OptOfi {
     /// native barrier and collectives are used. Otherwise none of them is (CXI). See `ProviderFamily`.
     collectives: bool,
     /// Vestigial: was a contention signal for an earlier `Ticket::block()` design (now
-    /// self-driven unconditionally, see `Ticket::block()`). Declared/initialized but no
+    /// self-driven unconditionally, see `wait_tickets`). Declared/initialized but no
     /// longer read anywhere.
     #[expect(dead_code)]
     blocked_count: AtomicUsize,
@@ -1647,6 +2066,7 @@ impl OptOfi {
             pending_join_events: Mutex::new(Vec::new()),
             deferred: Mutex::new(Vec::new()),
             deferred_len: AtomicUsize::new(0),
+            issue_gate: IssueGate::new(),
             barrier_impl: RwLock::new(BarrierImpl::Pmi(my_pmi.clone())),
         };
 
@@ -3081,6 +3501,12 @@ impl OptOfi {
             return;
         };
         while !ticket.is_done() {
+            // T-10: its CQ error entry was read (and reported) by another thread
+            assert!(
+                !ticket.is_failed(),
+                "[LAMELLAR ERROR] libfabric: a blocking collective completed in error (the error was reported where \
+                 its completion was read)"
+            );
             if let Some(_lock) = self.comm_group.lock.try_lock() {
                 self.comm_group.progress();
             }
@@ -3090,6 +3516,168 @@ impl OptOfi {
             crate::lamellae::comm::serve_or_yield();
         }
         self.comm_group.drain_deferred();
+    }
+
+    /// T-10 / ROFI-B2-LAM1 on libfabric: with `ROFI_WAIT_TIMEOUT_MS` set, install the peer liveness check that
+    /// Lamellar's own waits run (`lamellae::comm::PeerWatch`: barriers, active message waits, `block_on`, and on this
+    /// backend also the ticket waits of the put/get/atomic futures, their `Drop` included, and the counter and
+    /// collective waits). The same opt-in setting and policy as rofi_c, of which this backend is the Rust port; nothing
+    /// is installed without it, so nothing changes then. `rt` is the runtime allocation, which every PE registers at
+    /// start-up and keeps until shutdown: the check reads one word at its start from every other PE, into a slot of this
+    /// PE's own copy ([`Self::probe_peers`]).
+    pub(crate) fn install_peer_check(self: &Arc<Self>, rt: &LibfabricAlloc) {
+        let Some(ms) = crate::lamellae::comm::rofi_wait_timeout_ms() else {
+            return;
+        };
+        if self.num_pes < 2 {
+            return;
+        }
+        let Some(dst) = self.runtime_allocs.read().first().and_then(|(_, pool)| {
+            pool.try_malloc(
+                std::mem::size_of::<u64>() * self.num_pes,
+                std::mem::align_of::<u64>(),
+            )
+        }) else {
+            eprintln!(
+                "[LAMELLAR WARNING] ROFI_WAIT_TIMEOUT_MS is set, but there is no room for the libfabric peer check: \
+                 Lamellar's own waits will not detect a failed peer"
+            );
+            return;
+        };
+        let targets = (0..self.num_pes)
+            .filter(|&pe| pe != self.my_pe)
+            .filter_map(|pe| {
+                let info = rt.remote_allocs.get(&pe)?;
+                Some((pe, info.rma_base() as u64, info.key()))
+            })
+            .collect();
+        let probe = PeerProbe {
+            dst,
+            desc: rt.local_desc(dst) as usize,
+            targets,
+        };
+        let deadline = std::time::Duration::from_millis(ms);
+        let ofi = Arc::downgrade(self);
+        crate::lamellae::comm::install_peer_check(
+            deadline,
+            format!("ROFI_WAIT_TIMEOUT_MS={ms}"),
+            self.my_pe,
+            Box::new(move || match ofi.upgrade() {
+                Some(ofi) => ofi.probe_peers(&probe, deadline),
+                None => Ok(()),
+            }),
+        );
+    }
+
+    /// The liveness check of [`Self::install_peer_check`]: one 8-byte `fi_readmsg` from every other PE, all posted at
+    /// once, then progressed until all are done. A live peer's NIC answers at once whatever the peer is doing; a dead
+    /// peer's get cannot be posted, fails, or does not complete within `deadline` (counted from the first post), and
+    /// that peer is named in the error. A get that did not
+    /// complete may still write its slot later; the slots are never freed or read, so that is harmless.
+    fn probe_peers(
+        &self,
+        probe: &PeerProbe,
+        deadline: std::time::Duration,
+    ) -> Result<(), (usize, String)> {
+        let cg = &self.comm_group;
+        let t0 = std::time::Instant::now();
+        let mut tickets = Vec::with_capacity(probe.targets.len());
+        for &(pe, addr, key) in &probe.targets {
+            let ticket = Ticket::new();
+            let ctx = TicketCtx::leak(ticket.clone());
+            let iov = libfabric_sys::iovec {
+                iov_base: (probe.dst + std::mem::size_of::<u64>() * pe) as *mut std::ffi::c_void,
+                iov_len: std::mem::size_of::<u64>(),
+            };
+            let rma_iov = libfabric_sys::fi_rma_iov {
+                addr,
+                len: std::mem::size_of::<u64>(),
+                key,
+            };
+            let mut desc = probe.desc as *mut std::ffi::c_void;
+            let msg = libfabric_sys::fi_msg_rma {
+                msg_iov: &raw const iov,
+                desc: &raw mut desc,
+                iov_count: 1,
+                addr: cg.mapped_addresses[pe],
+                rma_iov: &raw const rma_iov,
+                rma_iov_count: 1,
+                context: ctx,
+                data: 0,
+            };
+            // Counted like any read (`post_ticketed`), but posted by this loop, which gives up at the deadline: rxm
+            // returns EAGAIN for good when the target has died (it keeps trying to reconnect). An op that was never
+            // posted gives its count and context back.
+            cg.get_cnt.fetch_add(1, Ordering::SeqCst);
+            loop {
+                // SAFETY: `msg` and what it points to live across the call; the destination slot is this PE's
+                // registered runtime memory (`desc`), reserved for the check and never freed, and the source is the
+                // start of the peer's runtime allocation, registered on every PE until shutdown.
+                let ret = unsafe {
+                    libfabric_sys::inlined_fi_readmsg(
+                        cg.ep,
+                        &raw const msg,
+                        libfabric_sys::FI_COMPLETION as u64,
+                    )
+                };
+                if ret >= 0 {
+                    break;
+                }
+                let detail = if ret != -(libfabric_sys::FI_EAGAIN as isize) {
+                    format!("posting its probe get failed ({ret})")
+                } else if t0.elapsed() >= deadline {
+                    format!(
+                        "its probe get could not be posted within {} ms (EAGAIN)",
+                        deadline.as_millis()
+                    )
+                } else {
+                    if let Some(_lock) = cg.lock.try_lock() {
+                        let _ = cg.try_progress();
+                    }
+                    std::thread::yield_now();
+                    continue;
+                };
+                cg.get_cnt.fetch_sub(1, Ordering::SeqCst);
+                // SAFETY: the op was not posted, so the provider never saw `ctx`; reclaimed once, here.
+                drop(unsafe { TicketCtx::reclaim(ctx) });
+                return Err((pe, detail));
+            }
+            tickets.push((pe, ticket));
+        }
+        loop {
+            let mut cq_err = None;
+            if let Some(_lock) = cg.lock.try_lock()
+                && let Err(msg) = cg.try_progress()
+            {
+                cq_err = Some(msg);
+            }
+            if let Some((pe, _)) = tickets.iter().find(|(_, t)| t.is_failed()) {
+                return Err((*pe, "its probe get completed in error".into()));
+            }
+            let pending = tickets
+                .iter()
+                .find(|(_, t)| !t.is_done())
+                .map(|(pe, _)| *pe);
+            if let Some(msg) = cq_err {
+                return Err((
+                    pending.unwrap_or(probe.targets[0].0),
+                    format!("a CQ error was read during the check: {msg}"),
+                ));
+            }
+            match pending {
+                None => return Ok(()),
+                Some(pe) if t0.elapsed() >= deadline => {
+                    return Err((
+                        pe,
+                        format!(
+                            "its probe get did not complete within {} ms",
+                            deadline.as_millis()
+                        ),
+                    ));
+                }
+                Some(_) => std::thread::yield_now(),
+            }
+        }
     }
 
     pub(crate) fn poll_wait_for_collectives(&self) -> Poll<()> {

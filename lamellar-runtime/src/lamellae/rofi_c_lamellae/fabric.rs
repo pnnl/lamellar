@@ -18,43 +18,8 @@ use tracing::{error, trace};
 /// What ROFI's calls return once its wait deadline has run out on this PE (`-FI_ETIMEDOUT`; see ROFI.md, "Wait deadline").
 const ROFI_ETIMEDOUT: i32 = -110;
 
-/// ROFI's opt-in wait deadline, `ROFI_WAIT_TIMEOUT_MS`, parsed as `rofi_init` parses it (`rofi_transport_parse_wait_timeout`):
-/// unset, empty, 0 or not a plain decimal number of milliseconds means no deadline. ROFI warns about a bad value itself.
-pub(crate) fn rofi_wait_timeout_ms() -> Option<u64> {
-    parse_wait_timeout_ms(std::env::var("ROFI_WAIT_TIMEOUT_MS").ok().as_deref())
-}
-
-fn parse_wait_timeout_ms(v: Option<&str>) -> Option<u64> {
-    let v = v?;
-    // strtoull skips leading white space; ROFI rejects a sign (it checks the first byte), trailing bytes and overflow
-    let digits = v.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
-    if v.starts_with(['-', '+']) || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let ms = digits.parse::<u64>().ok()?;
-    (ms != 0).then_some(ms)
-}
-
-#[cfg(test)]
-mod wait_timeout_tests {
-    use super::parse_wait_timeout_ms as p;
-
-    #[test]
-    fn parses_like_rofi() {
-        assert_eq!(p(None), None);
-        assert_eq!(p(Some("")), None);
-        assert_eq!(p(Some("0")), None);
-        assert_eq!(p(Some("5000")), Some(5000));
-        assert_eq!(p(Some(" 5000")), Some(5000));
-        assert_eq!(p(Some("5000ms")), None);
-        assert_eq!(p(Some("5000 ")), None);
-        assert_eq!(p(Some("-5")), None);
-        assert_eq!(p(Some("+5")), None);
-        assert_eq!(p(Some("abc")), None);
-        assert_eq!(p(Some("99999999999999999999999")), None); // ERANGE in strtoull: ROFI ignores it
-    }
-}
+// ROFI's opt-in wait deadline: parsed in `lamellae::comm`, shared with the libfabric backend (T-10)
+pub(crate) use crate::lamellae::comm::rofi_wait_timeout_ms;
 
 #[derive(Debug)]
 pub(crate) struct RofiC {

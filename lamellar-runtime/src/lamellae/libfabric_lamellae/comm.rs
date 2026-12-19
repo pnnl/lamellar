@@ -66,6 +66,8 @@ impl LibfabricComm {
         ofi.runtime_allocs
             .write()
             .push((alloc_info.clone(), initial_pool));
+        // T-10 / ROFI-B2-LAM1: only with ROFI_WAIT_TIMEOUT_MS set
+        ofi.install_peer_check(&alloc_info);
 
         let lib_fabric_comm = LibfabricComm {
             ofi: ofi.clone(),
