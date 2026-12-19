@@ -1154,7 +1154,7 @@ impl OptOfi {
         #[cfg(feature = "enable-on-node-shmem")]
         crate::lamellae::shmem_utils::set_pes_on_node(same_node_pes.iter().filter(|b| **b).count());
         #[cfg(feature = "enable-on-node-shmem")]
-        let job_id = my_pmi.job_id();
+        let job_id = crate::lamellae::shm_job_token::shm_job_token_pmi(&*my_pmi); // T-22
 
         // The provider family is chosen at run time (C ROFI compiles it in with `__OFI_PROV_CXI__`): a requested
         // provider (`LAMELLAR_ROFI_PROVIDER`) naming `cxi` gets the CXI hints, anything else the verbs hints, unchanged.

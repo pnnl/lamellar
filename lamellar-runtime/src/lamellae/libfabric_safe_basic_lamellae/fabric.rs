@@ -708,7 +708,7 @@ impl Ofi {
         #[cfg(feature = "enable-on-node-shmem")]
         crate::lamellae::shmem_utils::set_pes_on_node(same_node_pes.iter().filter(|b| **b).count());
         #[cfg(feature = "enable-on-node-shmem")]
-        let job_id = my_pmi.job_id();
+        let job_id = crate::lamellae::shm_job_token::shm_job_token_pmi(&*my_pmi); // T-22
 
         // trace!("Using PMI my_pe {} num_pes {}",my_pmi.rank(), num_pes);
 
