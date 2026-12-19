@@ -2048,7 +2048,7 @@ macro_rules! launch_drop {
     ($mode:ty, $inner:ident, $inner_ptr:expr) => {{
         trace!("launching drop task as {}", stringify!($mode));
         let team = $inner.darc_rt_team();
-        // let rdma = team.lamellae.comm();
+        let rdma = team.lamellae.comm();
         for pe in team.arch.team_iter() {
             if pe == team.world_pe {
                 // `set_dropping` already stored Dropping in this PE's own slot, atomically (another thread may update
@@ -2068,6 +2068,12 @@ macro_rules! launch_drop {
             // so element `my_pe` (this PE's team rank) is in range and aligned, and the target PE comes from the team's
             // arch. Each element has one writer PE (its rank), whose own threads write it atomically; put by value.
             unsafe { $inner.mode_slice.put_unmanaged::<DarcMode>(dropping, pe, $inner.my_pe) };
+        }
+        // Complete the puts on this thread, as `broadcast_state` does (DARC-REVIEW1 C7): on a backend whose
+        // completions are per thread they were otherwise only completed whenever this thread next made progress,
+        // which a user thread may never do, while the other PEs' drop AMs wait for this mode word.
+        if $inner.num_pes > 1 {
+            rdma.thread_wait();
         }
         team.team_counters.inc_outstanding(1);
         team.world_counters.inc_outstanding(1); //ensure we don't trigger any warnings in wait all
