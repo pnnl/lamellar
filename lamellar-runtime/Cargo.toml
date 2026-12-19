@@ -639,6 +639,10 @@ name = "panic_recovery_test"
 path = "tests/panic/panic_recovery_test.rs"
 
 [[example]]
+name = "atomic_operand_test"
+path = "tests/array/atomic_ops/atomic_operand_test.rs"
+
+[[example]]
 name = "network_atomic_ops_test"
 path = "tests/array/atomic_ops/network_atomic_ops_test.rs"
 
