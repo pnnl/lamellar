@@ -1,12 +1,15 @@
-//! Harness for `tests/darc/weak_darc_wait_all_test.rs` (DARC-WAIT1). Runs the prebuilt example at 1, 2 and 4 threads
+//! Harness for `tests/darc/weak_darc_wait_all_test.rs` (DARC-WAIT1). Builds and runs the example at 1, 2 and 4 threads
 //! per PE on one PE and at 1 and 2 threads on two PEs; before the fix every run hung in its first `wait_all` (and the
 //! 60 s launcher timeout failed it).
 
 use assert_cmd::Command;
 use serial_test::serial;
 
+mod common;
+
 fn run(pes: usize, threads: usize) {
-    let profile = std::env::var("LAMELLAR_TEST_PROFILE").unwrap_or_else(|_| "release".to_string());
+    common::ensure_example_built("weak_darc_wait_all_test");
+    let profile = common::profile();
     let result = Command::new(format!(
         "./target/{profile}/examples/weak_darc_wait_all_test"
     ))

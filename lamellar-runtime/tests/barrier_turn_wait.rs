@@ -1,4 +1,4 @@
-//! Harness for `tests/barrier/barrier_turn_wait_test.rs` (CORE-11 / H-16). Runs the prebuilt example with two
+//! Harness for `tests/barrier/barrier_turn_wait_test.rs` (CORE-11 / H-16). Builds and runs the example with two
 //! PEs and a 1 s deadlock-warning timeout; the example asserts on each PE and exits non-zero on failure.
 //!
 //! The runtime prints its barrier-timeout warning on stdout, not stderr, so the usual `stderr("")` assertion
@@ -7,10 +7,13 @@
 use assert_cmd::Command;
 use serial_test::serial;
 
+mod common;
+
 #[test]
 #[serial]
 fn barrier_turn_wait_keeps_waiting_past_the_timeout() {
-    let profile = std::env::var("LAMELLAR_TEST_PROFILE").unwrap_or_else(|_| "release".to_string());
+    common::ensure_example_built("barrier_turn_wait_test");
+    let profile = common::profile();
     let result = Command::new(format!(
         "./target/{profile}/examples/barrier_turn_wait_test"
     ))
