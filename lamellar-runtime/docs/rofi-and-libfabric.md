@@ -78,8 +78,9 @@ Beyond performance:
 - **Build:** one build with all three backends, `cargo build --profile release-dev --features enable-ucx,enable-rofi-c,rofi-pmix,enable-libfabric`,
   with the examples named below. The bale kernels come from `lamellar-benchmarks/bale` with `lamellar` path-patched to
   the same checkout, the same features, and a `release-dev` profile (opt 3, no LTO).
-- **Hardware:** two (and four) 64-core x86 nodes (2 sockets x 32 cores), one InfiniBand HCA per node (mlx5), exclusive
-  allocation.
+- **Hardware:** two (and four) 64-core x86 nodes (2 sockets x 32 cores, AMD EPYC 7543, 16 NUMA domains, 256 GB), one
+  InfiniBand HCA per node (ConnectX-6, mlx5) with the link at **100 Gb/s (2X HDR)**, not HDR's full 200 Gb/s.
+  Read the bandwidth figures against 100 Gb/s per node. Exclusive allocation.
 - **Layout:** 1 PE per node, 4 worker threads per PE. With more worker threads than a PE has cores to spare, threads get
   preempted, and fine-grained latency gets several times worse.
 - **Launch:** self-launch under `prterun`, `<example> [args] -- --nodes 2 --pes 2 --pes-per-node 1 --threads-per-pe 4`.
