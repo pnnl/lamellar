@@ -3636,12 +3636,18 @@ impl LibfabricBasicAlloc {
         };
         let src = op.src();
         let buf = unsafe { std::slice::from_raw_parts(src, 1) };
+        // The operand is the `AtomicOp`'s box (heap), never inside this allocation's MR, so its descriptor is null, as for
+        // the result (a stack or future-owned slot) and for every operand of the compare and ticketed paths: the domain
+        // is opened without FI_MR_LOCAL, so no local descriptor is required. It used to be this allocation's `mr_desc`,
+        // a descriptor whose MR does not contain the buffer. Harmless on the providers we run (rxm copies the operand into
+        // its send buffer while posting and reads the desc only for its memory type; cxi ignores local descs unless
+        // hybrid MR descs are enabled, which this backend does not do), but wrong for any provider that uses it (LF-LLGB1).
         cg.post_get(blocking, || unsafe {
             libfabric_sys::inlined_fi_fetch_atomic(
                 cg.ep,
                 buf.as_ptr().cast(),
                 buf.len(),
-                self.mr_desc,
+                std::ptr::null_mut(),
                 result.as_mut_ptr().cast(),
                 std::ptr::null_mut(),
                 cg.mapped_addresses[pe],
