@@ -1334,6 +1334,10 @@ name = "network_atomic_matrix"
 path = "examples/array_examples/network_atomic_matrix.rs"
 
 [[example]]
+name = "network_atomic_load_check"
+path = "examples/array_examples/network_atomic_load_check.rs"
+
+[[example]]
 name = "network_atomic_unsupported"
 path = "examples/array_examples/network_atomic_unsupported.rs"
 
