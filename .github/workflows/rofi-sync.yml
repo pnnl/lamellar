@@ -1,23 +1,14 @@
 name: Check rofi-sys/rofi is in sync with rofi
 
+# Manual only: Lamellar does not run CI on GitHub. The checks run on a local cluster and on Azure before each release,
+# with lamellar-runtime/ci/local-checks.sh (see "Testing before a release" in lamellar-runtime/README.md). This workflow
+# can still be started by hand from the Actions tab.
+
 # rofi-sys vendors a copy of communication_frameworks/rofi (plus generated
 # autotools output) so the published crate builds without autoreconf. Fail if
 # the two have drifted; fix with communication_frameworks/rofi-sys/tools/sync-rofi.sh.
 
 on:
-  push:
-    branches: [master, dev]
-    paths:
-      - 'communication_frameworks/rofi/**'
-      - 'communication_frameworks/rofi-sys/rofi/**'
-      - 'communication_frameworks/rofi-sys/tools/sync-rofi.sh'
-      - '.github/workflows/rofi-sync.yml'
-  pull_request:
-    paths:
-      - 'communication_frameworks/rofi/**'
-      - 'communication_frameworks/rofi-sys/rofi/**'
-      - 'communication_frameworks/rofi-sys/tools/sync-rofi.sh'
-      - '.github/workflows/rofi-sync.yml'
   workflow_dispatch:
 
 permissions:

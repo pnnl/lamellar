@@ -1,21 +1,14 @@
 name: Runtime CI
 
+# Manual only: Lamellar does not run CI on GitHub. The checks run on a local cluster and on Azure before each release,
+# with lamellar-runtime/ci/local-checks.sh (see "Testing before a release" in lamellar-runtime/README.md). This workflow
+# can still be started by hand from the Actions tab. Keep the steps here and in local-checks.sh in sync.
+
 # lamellar-runtime lives under lamellar-runtime/ in this repo (it was previously a submodule),
-# so the jobs below run from that directory and only trigger on changes to it.
+# so the jobs below run from that directory.
 
 on:
-  push:
-    branches: [ master, dev ]
-    paths:
-      - 'lamellar-runtime/**'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/runtime-ci.yml'
-  pull_request:
-    branches: [ master, dev ]
-    paths:
-      - 'lamellar-runtime/**'
-      - 'rust-toolchain.toml'
-      - '.github/workflows/runtime-ci.yml'
+  workflow_dispatch:
 
 env:
   CARGO_TERM_COLOR: always
@@ -78,13 +71,12 @@ jobs:
       - name: library unit tests
         run: cargo test --lib
       - name: regression tests, one PE inside the test process (no launcher)
-        # sum_fast is left out until its usize case stops overflowing `prod` in debug builds
         run: >-
           cargo test
           --test repro --test panic_hook_chain --test typed_handle_checks
           --test array_reduce --test collective_nonzero_elem --test collective_ticket
           --test glc_guard_pending --test global_lock_collective_guard
-          --test globalrw_darc_display --test pod_am
+          --test globalrw_darc_display --test pod_am --test sum_fast
       - name: regression tests on the tokio executor
         run: cargo test --features tokio-executor --test tokio_nested_block_on
       - name: regression tests launched as 1-4 PE shmem jobs on this runner (vendored prterun)

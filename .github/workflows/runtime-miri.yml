@@ -1,5 +1,9 @@
 name: Runtime miri (advisory)
 
+# Manual only: Lamellar does not run CI on GitHub. The checks run on a local cluster and on Azure before each release,
+# with lamellar-runtime/ci/local-checks.sh (see "Testing before a release" in lamellar-runtime/README.md). This workflow
+# can still be started by hand from the Actions tab.
+
 # Undefined-behaviour check of the runtime's unit tests under miri. Miri needs nightly; this is internal
 # dev tooling only, releases build on stable (rust-toolchain.toml). Advisory: never blocks a merge.
 # Tests that are too slow under miri are marked #[cfg_attr(miri, ignore)].
@@ -10,8 +14,6 @@ name: Runtime miri (advisory)
 # upstream issue, not Lamellar's). The Stacked Borrows job below is kept for reference and is allowed to fail.
 
 on:
-  schedule:
-    - cron: '17 5 * * 1'   # weekly, Monday
   workflow_dispatch:
 
 env:
