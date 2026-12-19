@@ -271,7 +271,10 @@ impl LamellarAM for LockAm {
         let ptr: *const DarcInner<DistRwLock<()>> = self.rwlock_addr.as_ptr();
         // SAFETY: `rwlock_addr` is the requester's `DarcInner` translated with `remote_addr` to the same offset of
         // PE 0's copy of this symmetric allocation, and the AM is counted in that darc's `am_counters`, which every PE
-        // waits on before the darc is freed, so the object is alive. Viewing it as `DistRwLock<()>` reads only the
+        // waits on before the darc is freed, so the object is alive. Its item is already a `DistRwLock`: a
+        // `GlobalRwDarc` exists only once `into_globalrw` returned (or `GlobalRwDarc::new`, which builds the lock
+        // first), and `into_globalrw` returns on any PE only after its closing barrier, which every PE enters after
+        // putting its `DistRwLock` in place (GRWD-DROP1). Viewing it as `DistRwLock<()>` reads only the
         // lock words: `DarcInner` and `DistRwLock` are `#[repr(C)]`, `item` is a pointer and `data` is the last
         // field, so the lock fields have the same offsets for every `T`. (The address is trusted as received; CORE-6.)
         let inner: &DarcInner<DistRwLock<()>> = unsafe { &*ptr };

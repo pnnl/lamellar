@@ -643,6 +643,27 @@ impl<T: 'static> DarcInner<T> {
         DarcInner::block_on_outstanding(inner, state, 0).await;
     }
 
+    /// `block_on_conversion` without its closing team barrier, for a conversion whose new item other PEs reach
+    /// remotely (`into_globalrw`: the lock and unlock AMs run on team rank 0 and use that PE's `DistRwLock`). The
+    /// caller puts the new item in place and then awaits `conversion_barrier`, so no PE returns from the conversion,
+    /// and sends a lock AM, before every PE (rank 0 in particular) has its new item in place (GRWD-DROP1). The
+    /// barrier count is the same as for the other conversions: the one skipped here is the one awaited after.
+    pub(crate) async fn block_on_conversion_unreleased(inner: DarcCommPtr<T>, state: DarcMode) {
+        inner.generation.fetch_or(1, Ordering::SeqCst);
+        DarcInner::block_on_outstanding_inner(inner, state, 0, false).await;
+    }
+
+    /// The closing team barrier of `block_on_outstanding`, or of a conversion begun with
+    /// `block_on_conversion_unreleased`.
+    pub(crate) async fn conversion_barrier(inner: DarcCommPtr<T>) {
+        if inner.num_pes == 1 {
+            return; // as in `block_on_outstanding`, which has no barrier on a single PE
+        }
+        // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
+        let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
+        barrier_fut.await;
+    }
+
     /// Ends a conversion begun by `block_on_conversion`, after the new item and drop hook are in place: the
     /// generation goes from odd to the next even value, so `WeakDarc`s downgraded from the converted Darc upgrade.
     /// SeqCst (at least Release) so that a `downgrade` reading the new value also sees the new item.
@@ -900,6 +921,17 @@ impl<T: 'static> DarcInner<T> {
 
     //#[tracing::instrument(skip_all, level = "debug")]
     async fn block_on_outstanding(inner: DarcCommPtr<T>, state: DarcMode, extra_cnt: usize) {
+        DarcInner::block_on_outstanding_inner(inner, state, extra_cnt, true).await;
+    }
+
+    /// `block_on_outstanding`; with `last_barrier` false it returns before its closing team barrier, which the
+    /// caller then awaits itself (see `block_on_conversion_unreleased`).
+    async fn block_on_outstanding_inner(
+        inner: DarcCommPtr<T>,
+        state: DarcMode,
+        extra_cnt: usize,
+        last_barrier: bool,
+    ) {
         trace!(
             "[{:?}] entering block_on_outstanding {:?} {:?}",
             std::thread::current().id(),
@@ -997,10 +1029,11 @@ impl<T: 'static> DarcInner<T> {
                         panic!("deadlock");
                     }
                     Self::broadcast_state(inner.clone(), team.clone(), orig_state).await;
-                    Box::pin(DarcInner::block_on_outstanding(
+                    Box::pin(DarcInner::block_on_outstanding_inner(
                         inner.clone(),
                         state,
                         extra_cnt,
+                        last_barrier,
                     ))
                     .await;
                     return;
@@ -1186,18 +1219,19 @@ impl<T: 'static> DarcInner<T> {
                     panic!("deadlock");
                 }
                 Self::broadcast_state(inner.clone(), team.clone(), orig_state).await;
-                Box::pin(DarcInner::block_on_outstanding(
+                Box::pin(DarcInner::block_on_outstanding_inner(
                     inner.clone(),
                     state,
                     extra_cnt,
+                    last_barrier,
                 ))
                 .await;
                 return;
             }
 
-            // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
-            let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
-            barrier_fut.await;
+            if last_barrier {
+                Self::conversion_barrier(inner).await;
+            }
         }
     }
 
@@ -1913,8 +1947,9 @@ impl<T: Send + Sync> Darc<T> {
             team,
             launched: false,
             outstanding_future: Box::pin(async move {
-                DarcInner::block_on_conversion(inner, DarcMode::GlobalRw).await;
+                DarcInner::block_on_conversion_unreleased(inner, DarcMode::GlobalRw).await;
             }),
+            converted: None,
         }
     }
 }

@@ -343,7 +343,11 @@ impl<T: Sync + Send> LocalRwDarc<T> {
             darc: self.into(),
             team,
             launched: false,
-            outstanding_future: Box::pin(DarcInner::block_on_conversion(inner, DarcMode::GlobalRw)),
+            outstanding_future: Box::pin(DarcInner::block_on_conversion_unreleased(
+                inner,
+                DarcMode::GlobalRw,
+            )),
+            converted: None,
         }
     }
 }

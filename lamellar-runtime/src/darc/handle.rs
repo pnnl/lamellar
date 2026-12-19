@@ -15,11 +15,11 @@ use async_lock::{RwLock, RwLockReadGuardArc, RwLockWriteGuardArc};
 use pin_project::{pin_project, pinned_drop};
 use std::task::ready;
 
-use super::DarcCommPtr;
 use super::global_rw_darc::{
     DistRwLock, GlobalRwDarcCollectiveWriteGuard, GlobalRwDarcReadGuard, GlobalRwDarcWriteGuard,
 };
 use super::local_rw_darc::LocalRwDarcWriteGuard;
+use super::{DarcCommPtr, DarcInner};
 
 #[pin_project(project = StateProj)]
 enum State<T> {
@@ -993,8 +993,12 @@ pub struct IntoGlobalRwDarcHandle<T: 'static> {
     pub(crate) darc: OrigDarc<T>,
     pub(crate) team: Darc<LamellarTeamRT>,
     pub(crate) launched: bool,
+    /// First `block_on_conversion_unreleased`, then (once the `DistRwLock` is in place, with `converted` set) the
+    /// conversion's closing barrier.
     #[pin]
     pub(crate) outstanding_future: Pin<Box<dyn Future<Output = ()> + Send>>,
+    /// The converted Darc, held while the closing barrier runs (GRWD-DROP1).
+    pub(crate) converted: Option<Darc<DistRwLock<T>>>,
 }
 
 #[pinned_drop]
@@ -1050,23 +1054,35 @@ impl<T: Sync + Send> Future for IntoGlobalRwDarcHandle<T> {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         self.launched = true;
         let mut this = self.project();
-        ready!(this.outstanding_future.as_mut().poll(cx));
-        let id = this.darc.inc_local_cnt();
-        // SAFETY: the outstanding future has completed, so no other reference to the original darc remains and
-        // this handle is the sole owner of the item allocation, which is consumed exactly once here.
-        let item = unsafe { this.darc.get_item() };
-        let darc: Darc<DistRwLock<T>> = Darc {
-            inner: this.darc.inner(),
-            src_pe: this.darc.src_pe(),
-            id,
-        };
-        let item = Box::into_raw(Box::new(DistRwLock::new(item, this.team.clone())));
-        // SAFETY: the outstanding future has completed, so this new handle is the only one to the item and nothing
-        // else reads or writes its `item` or `drop` (see `Darc::set_item_and_drop`).
-        unsafe { darc.set_item_and_drop(item, Some(GlobalRwDarc::drop)) };
-        // the new item is in place: `WeakDarc`s downgraded from here on upgrade (H-1 / CORE-1)
-        darc.inner().end_conversion();
-        Poll::Ready(GlobalRwDarc { darc })
+        loop {
+            ready!(this.outstanding_future.as_mut().poll(cx));
+            if let Some(darc) = this.converted.take() {
+                // the closing barrier has completed: every PE has its `DistRwLock` in place
+                return Poll::Ready(GlobalRwDarc { darc });
+            }
+            let id = this.darc.inc_local_cnt();
+            // SAFETY: the outstanding future has completed, so no other reference to the original darc remains and
+            // this handle is the sole owner of the item allocation, which is consumed exactly once here.
+            let item = unsafe { this.darc.get_item() };
+            let darc: Darc<DistRwLock<T>> = Darc {
+                inner: this.darc.inner(),
+                src_pe: this.darc.src_pe(),
+                id,
+            };
+            let item = Box::into_raw(Box::new(DistRwLock::new(item, this.team.clone())));
+            // SAFETY: the outstanding future has completed, so this new handle is the only one to the item and nothing
+            // else reads or writes its `item` or `drop` (see `Darc::set_item_and_drop`).
+            unsafe { darc.set_item_and_drop(item, Some(GlobalRwDarc::drop)) };
+            // the new item is in place: `WeakDarc`s downgraded from here on upgrade (H-1 / CORE-1)
+            darc.inner().end_conversion();
+            // GRWD-DROP1: only now the conversion's closing barrier. Lock and unlock AMs run on team rank 0 against
+            // its `DistRwLock`; had this PE returned before rank 0 swapped its item in, its first lock AM could
+            // reach rank 0 while rank 0 still held the old item, and read that as the lock.
+            let inner = darc.inner.clone();
+            this.outstanding_future
+                .set(Box::pin(DarcInner::conversion_barrier(inner)));
+            *this.converted = Some(darc);
+        }
     }
 }
 
