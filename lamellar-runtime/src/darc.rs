@@ -92,6 +92,35 @@ pub(crate) mod handle;
 #[cfg(test)]
 mod auto_trait_bounds_test;
 
+#[cfg(test)]
+mod stall_warning_test {
+    use super::{DarcMode, darc_stall_warning};
+
+    /// DARC-REVIEW1 C4: the drop and conversion waits only warn; the warning names the Darc, this PE, the state and
+    /// the PEs that have not reached it.
+    #[test]
+    fn stall_warning_names_the_lagging_pes() {
+        let modes = [
+            Ok(DarcMode::Dropped),
+            Ok(DarcMode::Dropping),
+            Ok(DarcMode::Dropped),
+            Err(99),
+        ];
+        let w = darc_stall_warning((7, 3), 2, DarcMode::Dropped, &modes, 301.0);
+        assert!(w.contains("Darc (7, 3) on PE 2"), "{w}");
+        assert!(w.contains("state Dropped"), "{w}");
+        assert!(w.contains("(team ranks): [1, 3]"), "{w}");
+        assert!(w.contains("waited 301 s"), "{w}");
+        assert!(w.contains("Still waiting"), "{w}");
+    }
+
+    /// The RestartDrop state is gone: no mode word value decodes to anything outside the states a PE writes.
+    #[test]
+    fn no_restart_state() {
+        assert_eq!(DarcMode::from_word(DarcMode::Dropped as u64 + 1), Err(13));
+    }
+}
+
 static DARC_ID: AtomicUsize = AtomicUsize::new(0);
 
 // next Darc creation sequence number, per team (keyed by team hash); see `DarcInner::uid`
@@ -210,16 +239,12 @@ pub(crate) enum DarcMode {
     WorldTeam,
     Dropping,
     Dropped,
-    RestartDrop,
 }
 
 #[lamellar_prof::prof]
 impl DarcMode {
     fn drop_am_launched(&self) -> bool {
-        matches!(
-            self,
-            DarcMode::Dropping | DarcMode::Dropped | DarcMode::RestartDrop
-        )
+        matches!(self, DarcMode::Dropping | DarcMode::Dropped)
     }
 }
 
@@ -246,7 +271,6 @@ impl DarcMode {
             x if x == DarcMode::GlobalLockArray as u64 => DarcMode::GlobalLockArray,
             x if x == DarcMode::Dropping as u64 => DarcMode::Dropping,
             x if x == DarcMode::Dropped as u64 => DarcMode::Dropped,
-            x if x == DarcMode::RestartDrop as u64 => DarcMode::RestartDrop,
             x if x == DarcMode::WorldTeam as u64 => DarcMode::WorldTeam,
             other => return Err(other),
         })
@@ -624,6 +648,28 @@ impl<T> crate::active_messaging::DarcSerde for Darc<T> {
     }
 }
 
+/// The first line of the warning `wait_on_state` prints while it waits: the Darc, this PE, the state waited for, and
+/// the PEs whose mode word has not reached it yet (team ranks).
+fn darc_stall_warning(
+    uid: (u64, u64),
+    my_pe: usize,
+    state: DarcMode,
+    modes: &[Result<DarcMode, u64>],
+    waited_s: f64,
+) -> String {
+    let lagging: Vec<usize> = modes
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| **m != Ok(state))
+        .map(|(pe, _)| pe)
+        .collect();
+    format!(
+        "[{my_pe}][WARNING] -- Potential deadlock detected: Darc {uid:?} on PE {my_pe} has waited {waited_s:.0} s for \
+         every PE to reach state {state:?}; PEs not there yet (team ranks): {lagging:?}, states by PE: {modes:?}. Still \
+         waiting: the runtime is waiting for all remaining references to this distributed object to be dropped."
+    )
+}
+
 /// The current values of a Darc counter array (`ref_cnt_slice` and the like), read atomically: other threads of this PE
 /// update them atomically, and peers put into some of them (DARC-REVIEW1 C6; a plain read is a data race).
 fn load_counts(slice: &CommSlice<usize>) -> Vec<usize> {
@@ -827,75 +873,58 @@ impl<T: 'static> DarcInner<T> {
     /// Waits until every PE's mode word is `state`. Meanwhile, whenever exactly `local_refs` local references are left
     /// (the same count `block_on_outstanding` waits for, see there), reports the references received from other PEs
     /// as finished: none of them is alive on this PE any more.
+    ///
+    /// It only ever waits: if the wait lasts `warn_after` seconds it prints a warning naming the PEs that have not
+    /// reached `state`, again every `warn_after` seconds while it lasts. (It used to give up after half the deadlock
+    /// timeout and start a RestartDrop round, which each PE decided on its own, so a PE that had already finished
+    /// could be left out of the restarted barriers: DARC-REVIEW1 C4.)
     async fn wait_on_state(
         // inner: WrappedInner<T>,
         inner: DarcCommPtr<T>,
         state: DarcMode,
         local_refs: usize,
-        reset: bool,
-    ) -> bool {
+        warn_after: f64,
+    ) {
         let team = inner.rt_team();
         let rdma = team.lamellae.comm();
         rdma.thread_flush();
+        let start = std::time::Instant::now();
+        let mut last_warning = start;
         // Each PE's mode word is written by that PE over the network; poll it atomically (CORE-9 / H-15), never
         // through a plain reference that the compiler may read once and hoist out of the loop.
         for pe in 0..inner.mode_slice.len() {
-            let mut timer = std::time::Instant::now();
             while inner.mode_slice.load_mode(pe) != state {
                 if inner.local_cnt.load(Ordering::SeqCst) == local_refs {
                     join_all(inner.send_finished()).await;
                 }
-                if !reset && timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
+                if last_warning.elapsed().as_secs_f64() > warn_after {
                     println!(
-                        "[{:?}][{:?}][WARNING] -- Potential deadlock detected.\n\
-                        The runtime is currently waiting for all remaining references to this distributed object to be dropped.\n\
-                        The object is likely a {:?} with {:?} remaining local references and {:?} remaining remote references, ref cnts by pe {:?}\n\
+                        "{}\n\
+                        This PE has {:?} local references and {:?} references held by other PEs, received references by \
+                        PE {:?}.\n\
                         An example where this can occur can be found at https://docs.rs/lamellar/latest/lamellar/array/struct.ReadOnlyArray.html#method.into_local_lock\n\
                         The deadlock timeout can be set via the LAMELLAR_DEADLOCK_WARNING_TIMEOUT environment variable, the current timeout is {} seconds\n\
                         To view backtrace set RUST_LIB_BACKTRACE=1\n\
                         {}",
-                        inner.my_pe,
-                        std::thread::current().id(),
-                        inner.mode_slice.load_modes(),
+                        darc_stall_warning(
+                            inner.uid,
+                            inner.my_pe,
+                            state,
+                            &inner.mode_slice.load_modes(),
+                            start.elapsed().as_secs_f64()
+                        ),
                         inner.local_cnt.load(Ordering::SeqCst),
                         inner.dist_cnt.load(Ordering::SeqCst),
                         load_counts(&inner.ref_cnt_slice),
                         config().deadlock_warning_timeout,
                         std::backtrace::Backtrace::capture()
                     );
-                    timer = std::time::Instant::now();
-                }
-                if reset && timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout / 2.0
-                {
-                    println!(
-                        "[{:?}][{:?}][WARNING] -- Sending RestartDrop.\n\
-                        The runtime is currently waiting for all remaining references to this distributed object to be dropped. The object is likely a {:?}\n\
-                         with {:?} remaining local references and {:?} remaining remote references, ref cnts by pe {:?}\n\
-                        To view backtrace set RUST_LIB_BACKTRACE=1\n\
-                        {}",
-                        inner.my_pe,
-                        std::thread::current().id(),
-                        inner.mode_slice.load_modes(),
-                        inner.local_cnt.load(Ordering::SeqCst),
-                        inner.dist_cnt.load(Ordering::SeqCst),
-                        load_counts(&inner.ref_cnt_slice),
-                        std::backtrace::Backtrace::capture()
-                    );
-                    return false;
-                }
-                if reset
-                    && inner
-                        .mode_slice
-                        .load_modes()
-                        .contains(&Ok(DarcMode::RestartDrop))
-                {
-                    return false;
+                    last_warning = std::time::Instant::now();
                 }
                 rdma.thread_flush();
                 crate::utils::yield_now().await;
             }
         }
-        true
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -1019,9 +1048,13 @@ impl<T: 'static> DarcInner<T> {
                 std::thread::current().id(),
                 inner.as_ref()
             );
-            if !Self::wait_on_state(inner.clone(), orig_state, local_refs, false).await {
-                panic!("deadlock waiting for original state");
-            }
+            Self::wait_on_state(
+                inner.clone(),
+                orig_state,
+                local_refs,
+                config().deadlock_warning_timeout,
+            )
+            .await;
             // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
             let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
             barrier_fut.await;
@@ -1032,32 +1065,6 @@ impl<T: 'static> DarcInner<T> {
             );
 
             while outstanding_refs {
-                if inner
-                    .mode_slice
-                    .load_modes()
-                    .contains(&Ok(DarcMode::RestartDrop))
-                {
-                    Self::broadcast_state(inner.clone(), team.clone(), DarcMode::RestartDrop).await;
-                    if !(Self::wait_on_state(
-                        inner.clone(),
-                        DarcMode::RestartDrop,
-                        local_refs,
-                        false,
-                    )
-                    .await)
-                    {
-                        panic!("deadlock");
-                    }
-                    Self::broadcast_state(inner.clone(), team.clone(), orig_state).await;
-                    Box::pin(DarcInner::block_on_outstanding_inner(
-                        inner.clone(),
-                        state,
-                        local_refs,
-                        last_barrier,
-                    ))
-                    .await;
-                    return;
-                }
                 trace!(
                     "[{:?}] starting block_on loop iteration barrier_id: {:?} {:?}",
                     std::thread::current().id(),
@@ -1237,23 +1244,15 @@ impl<T: 'static> DarcInner<T> {
                 std::thread::current().id(),
                 inner.mode_slice.load_modes()
             );
-            if !Self::wait_on_state(inner.clone(), state, local_refs, true).await {
-                Self::broadcast_state(inner.clone(), team.clone(), DarcMode::RestartDrop).await;
-                if !(Self::wait_on_state(inner.clone(), DarcMode::RestartDrop, local_refs, false)
-                    .await)
-                {
-                    panic!("deadlock");
-                }
-                Self::broadcast_state(inner.clone(), team.clone(), orig_state).await;
-                Box::pin(DarcInner::block_on_outstanding_inner(
-                    inner.clone(),
-                    state,
-                    local_refs,
-                    last_barrier,
-                ))
-                .await;
-                return;
-            }
+            // every PE has put `state` (or is about to): waits only for the puts to land; a stall here is a lost or
+            // stuck put, reported at half the deadlock timeout (where this used to start a RestartDrop round)
+            Self::wait_on_state(
+                inner.clone(),
+                state,
+                local_refs,
+                config().deadlock_warning_timeout / 2.0,
+            )
+            .await;
 
             if last_barrier {
                 Self::conversion_barrier(inner).await;

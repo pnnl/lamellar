@@ -560,6 +560,10 @@ name = "darc_am_return_test"
 path = "tests/darc/darc_am_return_test.rs"
 
 [[example]]
+name = "darc_drop_stall_test"
+path = "tests/darc/darc_drop_stall_test.rs"
+
+[[example]]
 name = "add_test"
 path = "tests/array/arithmetic_ops/add_test.rs"
 
