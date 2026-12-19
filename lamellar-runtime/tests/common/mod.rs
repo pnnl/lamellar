@@ -3,20 +3,28 @@ use std::sync::Mutex;
 
 static BUILT: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 
-/// Cargo builds this test binary at `target/<profile>/deps/<bin>`, and example
-/// binaries at `target/<profile>/examples/<bin>` — both under the same profile
-/// dir for a given `cargo test --profile <profile>` invocation. Walking up from
-/// our own exe path recovers that profile name with no env var required.
+/// Cargo builds example binaries at `target/<profile>/examples/<bin>`, and this
+/// test binary under the same `<profile>` dir for a given `cargo test --profile
+/// <profile>` invocation: at `<profile>/deps/<bin>` in cargo's older build-dir
+/// layout, at `<profile>/build/<package>/<hash>/out/<bin>` in the layout cargo
+/// 1.100 uses by default. Walking up from our own exe path to the nearest `deps`
+/// or `build` directory recovers that profile name with no env var required.
 pub fn profile() -> String {
-    // A runner that built everything itself says which profile that was. Walking up from the exe only works when the
-    // test binary sits in `target/<profile>/deps`; with cargo's `build-dir` set elsewhere it does not, and the walk
-    // returns a hash directory name.
+    // A runner that built everything itself can say which profile that was (and must, if the build dir is laid out
+    // some other way).
     if let Some(p) = std::env::var_os("LAMELLAR_TEST_PROFILE") {
         return p.to_string_lossy().into_owned();
     }
     let exe = std::env::current_exe().expect("failed to get current exe path");
     exe.ancestors()
-        .nth(2)
+        .skip(1)
+        .find(|p| {
+            matches!(
+                p.file_name().and_then(|n| n.to_str()),
+                Some("deps" | "build")
+            )
+        })
+        .and_then(|p| p.parent())
         .and_then(|p| p.file_name())
         .and_then(|n| n.to_str())
         .unwrap_or("release")
