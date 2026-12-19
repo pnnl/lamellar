@@ -385,7 +385,7 @@ use the provider default; the runtime no longer sets a per-rank value.
 
 **Untested on CXI hardware; collaborators to validate.** Since 0.9.2 the `libfabric` backend can also run on the CXI
 (HPE Slingshot) provider. It was ported from C ROFI's CXI build and compiles, but it has only been run on InfiniBand
-(verbs). Until it is validated, `rofi_c` built with `rofi-cxi` stays the supported backend on Slingshot.
+(verbs). CXI (Slingshot) results are pending for both `libfabric` and `rofi_c` (built with `rofi-cxi`).
 
 Use it with the `enable-libfabric` feature (no `rofi-cxi` needed) and `LAMELLAR_ROFI_PROVIDER=cxi` (and
 `LAMELLAR_ROFI_DOMAIN=cxi0` or another domain if needed); a build that also has `rofi-cxi` defaults to `cxi`. Without it

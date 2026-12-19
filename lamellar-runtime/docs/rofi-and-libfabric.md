@@ -505,7 +505,7 @@ collectives are not affected; other backends ignore it. The default may change t
 ## The libfabric backend on CXI
 
 The `libfabric` backend has a CXI path, a port of C ROFI's CXI build. It compiles but is not yet tested on CXI
-hardware; until it is, use `rofi_c` built with `rofi-cxi` on Slingshot.
+hardware. CXI (Slingshot) results are pending for both `libfabric` and `rofi_c` (built with `rofi-cxi`).
 
 - Build with `enable-libfabric` against a libfabric with `cxi` (no extra feature) and run with
   `LAMELLAR_ROFI_PROVIDER=cxi` (and `LAMELLAR_ROFI_DOMAIN=cxi0` if needed). With `rofi_c` built for CXI in the same
