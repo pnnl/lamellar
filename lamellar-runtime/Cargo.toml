@@ -540,6 +540,10 @@ name = "weak_darc_generation_test"
 path = "tests/darc/weak_darc_generation_test.rs"
 
 [[example]]
+name = "globalrw_conversion_lock_test"
+path = "tests/darc/globalrw_conversion_lock_test.rs"
+
+[[example]]
 name = "add_test"
 path = "tests/array/arithmetic_ops/add_test.rs"
 
