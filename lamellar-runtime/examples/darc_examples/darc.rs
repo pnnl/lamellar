@@ -3,6 +3,9 @@ use lamellar::darc::prelude::*;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+// DarcAm executions on this PE, for the summary line at the end
+static AMS_RUN: AtomicUsize = AtomicUsize::new(0);
+
 use tracing_subscriber::prelude::*;
 
 // Each member has a darc so we use AmGroup(static) to only update its reference count once per AmGroup rather than once per instance (in the AmGroup)
@@ -27,14 +30,13 @@ struct DarcAm {
 #[lamellar::am(AmGroup)]
 impl LamellarAm for DarcAm {
     async fn exec(self) {
-        println!("in darc am!!");
         self.darc.fetch_add(1, Ordering::SeqCst); //this only updates atomic on the executing pe
-        println!("lrw: {:?} ", self.lrw_darc.read().await);
-        println!("global w: {:?}", self.global_darc.write().await);
-        println!("global r: {:?}", self.global_darc.read().await);
+        std::hint::black_box(*self.lrw_darc.read().await);
+        std::hint::black_box(*self.global_darc.write().await);
+        std::hint::black_box(*self.global_darc.read().await);
         let temp = *self.darc_tuple.0 + *self.darc_tuple.1;
-        println!("temp: {:?}", temp);
-        self.darc.print();
+        std::hint::black_box(temp);
+        AMS_RUN.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -77,15 +79,18 @@ fn main() {
 
     let global_darc = GlobalRwDarc::new(world.team(), 0).block().unwrap();
     let read_lock = global_darc.read().block();
-    println!("I have the read lock!!!! {:?}", my_pe);
     drop(read_lock);
+    // held for DARC_EXAMPLE_SLEEP_MS (default 10) ms; every PE takes the write lock in turn, so this phase lasts about
+    // num_pes times as long
+    let sleep_ms: u64 = std::env::var("DARC_EXAMPLE_SLEEP_MS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(10);
     let write_lock = global_darc.write().block();
-    println!("I have the write lock!!!! {:?}", my_pe);
-    std::thread::sleep(std::time::Duration::from_secs(1));
+    std::thread::sleep(std::time::Duration::from_millis(sleep_ms));
     drop(write_lock);
     //----
     let local_darc = LocalRwDarc::new(world.team(), 10).block().unwrap();
-    println!("created new local rw");
     // local_darc.print();
 
     let wrapped = WrappedWrappedWrappedDarc {
@@ -100,11 +105,9 @@ fn main() {
     if let Some(team) = even_team {
         let team_darc = Darc::new(team.clone(), AtomicUsize::new(10)).block();
         let mut tg = typed_am_group!(DarcAm, team.clone());
-        println!("{:?} created team darc", std::thread::current().id());
         if let Ok(team_darc) = team_darc {
             let test = team_darc.clone();
             test.fetch_add(1, Ordering::Relaxed);
-            println!("after team darc fetch add");
             let darc_am = DarcAm {
                 darc: team_darc,
                 lrw_darc: local_darc.clone(),
@@ -128,9 +131,10 @@ fn main() {
     // drop(darc1);
     // drop(darc2);
     // drop(wrapped);
-    println!("changing darc type");
     let ro_darc = global_darc.into_localrw().block().into_darc().block(); // we can call into_darc directly on global_Darc, but string the operations for testing purposes
-    println!("read only darc");
-    ro_darc.print();
-    println!("done");
+    println!(
+        "PE {my_pe}: darc example done, {} DarcAm executions here, final value {}",
+        AMS_RUN.load(Ordering::Relaxed),
+        *ro_darc
+    );
 }
