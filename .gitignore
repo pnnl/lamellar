@@ -28,3 +28,4 @@ TODO
 !process_management/prrte-src/prrte/src/tools/prte_info/output.c
 lamellar_env.sh
 verification/darc-model/traces/
+!verification/darc-model/run.sh
