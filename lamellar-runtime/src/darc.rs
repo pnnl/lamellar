@@ -640,7 +640,8 @@ impl<T: 'static> DarcInner<T> {
     /// but the weak handles taken before it stay invalid: conservative, and only after a cancelled collective.
     pub(crate) async fn block_on_conversion(inner: DarcCommPtr<T>, state: DarcMode) {
         inner.generation.fetch_or(1, Ordering::SeqCst);
-        DarcInner::block_on_outstanding(inner, state, 0).await;
+        // the one remaining local reference is the converting handle
+        DarcInner::block_on_outstanding(inner, state, 1).await;
     }
 
     /// `block_on_conversion` without its closing team barrier, for a conversion whose new item other PEs reach
@@ -650,7 +651,7 @@ impl<T: 'static> DarcInner<T> {
     /// barrier count is the same as for the other conversions: the one skipped here is the one awaited after.
     pub(crate) async fn block_on_conversion_unreleased(inner: DarcCommPtr<T>, state: DarcMode) {
         inner.generation.fetch_or(1, Ordering::SeqCst);
-        DarcInner::block_on_outstanding_inner(inner, state, 0, false).await;
+        DarcInner::block_on_outstanding_inner(inner, state, 1, false).await;
     }
 
     /// The closing team barrier of `block_on_outstanding`, or of a conversion begun with
@@ -815,11 +816,14 @@ impl<T: 'static> DarcInner<T> {
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
+    /// Waits until every PE's mode word is `state`. Meanwhile, whenever exactly `local_refs` local references are left
+    /// (the same count `block_on_outstanding` waits for, see there), reports the references received from other PEs
+    /// as finished: none of them is alive on this PE any more.
     async fn wait_on_state(
         // inner: WrappedInner<T>,
         inner: DarcCommPtr<T>,
         state: DarcMode,
-        extra_cnt: usize,
+        local_refs: usize,
         reset: bool,
     ) -> bool {
         let team = inner.rt_team();
@@ -830,7 +834,7 @@ impl<T: 'static> DarcInner<T> {
         for pe in 0..inner.mode_slice.len() {
             let mut timer = std::time::Instant::now();
             while inner.mode_slice.load_mode(pe) != state {
-                if inner.local_cnt.load(Ordering::SeqCst) == 1 + extra_cnt {
+                if inner.local_cnt.load(Ordering::SeqCst) == local_refs {
                     join_all(inner.send_finished()).await;
                 }
                 if !reset && timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
@@ -920,8 +924,16 @@ impl<T: 'static> DarcInner<T> {
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
-    async fn block_on_outstanding(inner: DarcCommPtr<T>, state: DarcMode, extra_cnt: usize) {
-        DarcInner::block_on_outstanding_inner(inner, state, extra_cnt, true).await;
+    /// Waits, collectively, until no reference to this Darc is left anywhere except the `local_refs` local ones the
+    /// caller accounts for on each PE, and then puts every PE in `state`.
+    ///
+    /// `local_refs` is the exact number of local `Darc`s that legitimately outlive the wait on this PE: 1 for a
+    /// conversion (the converting handle), 0 for the drop of an ordinary Darc (the drop AM holds none), and for a team
+    /// Darc, which points to itself, also the `team` clone this function holds (DARC-REVIEW1 C1). Any other live local
+    /// Darc, e.g. one held by a running AM that may still send it to another PE, keeps every PE waiting: the
+    /// consensus loop below only starts an iteration once this PE is down to `local_refs`.
+    async fn block_on_outstanding(inner: DarcCommPtr<T>, state: DarcMode, local_refs: usize) {
+        DarcInner::block_on_outstanding_inner(inner, state, local_refs, true).await;
     }
 
     /// `block_on_outstanding`; with `last_barrier` false it returns before its closing team barrier, which the
@@ -929,7 +941,7 @@ impl<T: 'static> DarcInner<T> {
     async fn block_on_outstanding_inner(
         inner: DarcCommPtr<T>,
         state: DarcMode,
-        extra_cnt: usize,
+        local_refs: usize,
         last_barrier: bool,
     ) {
         trace!(
@@ -951,7 +963,7 @@ impl<T: 'static> DarcInner<T> {
                 inner.as_ptr(),
                 inner.mode_slice.as_ptr(),
             );
-            while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
+            while inner.local_cnt.load(Ordering::SeqCst) > local_refs {
                 crate::utils::yield_now().await;
             }
             // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the pointer comes from the allocation's address, not from a reference, and the slot is only accessed atomically.
@@ -978,10 +990,10 @@ impl<T: 'static> DarcInner<T> {
                 barrier_id,
                 inner.as_ref(),
                 inner.local_cnt.load(Ordering::SeqCst),
-                extra_cnt
+                local_refs
             );
 
-            while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
+            while inner.local_cnt.load(Ordering::SeqCst) > local_refs {
                 crate::utils::yield_now().await;
             }
             trace!(
@@ -990,7 +1002,7 @@ impl<T: 'static> DarcInner<T> {
                 barrier_id,
                 inner.as_ref(),
                 inner.local_cnt.load(Ordering::SeqCst),
-                extra_cnt + 1
+                local_refs
             );
             join_all(inner.send_finished()).await;
 
@@ -999,7 +1011,7 @@ impl<T: 'static> DarcInner<T> {
                 std::thread::current().id(),
                 inner.as_ref()
             );
-            if !Self::wait_on_state(inner.clone(), orig_state, extra_cnt, false).await {
+            if !Self::wait_on_state(inner.clone(), orig_state, local_refs, false).await {
                 panic!("deadlock waiting for original state");
             }
             // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
@@ -1021,7 +1033,7 @@ impl<T: 'static> DarcInner<T> {
                     if !(Self::wait_on_state(
                         inner.clone(),
                         DarcMode::RestartDrop,
-                        extra_cnt,
+                        local_refs,
                         false,
                     )
                     .await)
@@ -1032,7 +1044,7 @@ impl<T: 'static> DarcInner<T> {
                     Box::pin(DarcInner::block_on_outstanding_inner(
                         inner.clone(),
                         state,
-                        extra_cnt,
+                        local_refs,
                         last_barrier,
                     ))
                     .await;
@@ -1054,7 +1066,7 @@ impl<T: 'static> DarcInner<T> {
                         .atomic_store_usize(pe, 0, Ordering::SeqCst);
                 }
                 let old_barrier_id = barrier_id; //we potentially will set barrier_id to 0 but want to maintiain the previously highest value
-                while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
+                while inner.local_cnt.load(Ordering::SeqCst) > local_refs {
                     crate::utils::yield_now().await;
                 }
                 join_all(inner.send_finished()).await;
@@ -1211,9 +1223,9 @@ impl<T: 'static> DarcInner<T> {
                 std::thread::current().id(),
                 inner.mode_slice.load_modes()
             );
-            if !Self::wait_on_state(inner.clone(), state, extra_cnt, true).await {
+            if !Self::wait_on_state(inner.clone(), state, local_refs, true).await {
                 Self::broadcast_state(inner.clone(), team.clone(), DarcMode::RestartDrop).await;
-                if !(Self::wait_on_state(inner.clone(), DarcMode::RestartDrop, extra_cnt, false)
+                if !(Self::wait_on_state(inner.clone(), DarcMode::RestartDrop, local_refs, false)
                     .await)
                 {
                     panic!("deadlock");
@@ -1222,7 +1234,7 @@ impl<T: 'static> DarcInner<T> {
                 Box::pin(DarcInner::block_on_outstanding_inner(
                     inner.clone(),
                     state,
-                    extra_cnt,
+                    local_refs,
                     last_barrier,
                 ))
                 .await;
@@ -1483,12 +1495,9 @@ impl<T> Darc<T> {
 
     #[lamellar_prof::prof]
     pub(crate) async fn into_inner(self) -> T {
-        DarcInner::block_on_outstanding(
-            self.inner.clone(),
-            DarcMode::Dropped,
-            1, //extra cnt
-        )
-        .await;
+        // two local references remain: this handle, and the clone of the team Darc that `block_on_outstanding` holds,
+        // which is this same Darc (the only caller is world teardown, on the world team's Darc)
+        DarcInner::block_on_outstanding(self.inner.clone(), DarcMode::Dropped, 2).await;
         trace!("into_inner after block on outstanding {:?}", self.id);
         let this = std::mem::ManuallyDrop::new(self);
         // SAFETY: `item` came from `Box::into_raw` and this consumes the Darc (ManuallyDrop) so ownership is reclaimed exactly once.
@@ -1867,8 +1876,9 @@ impl<T: Send + Sync> Darc<T> {
         Ok(d)
     }
 
+    /// `DarcInner::block_on_outstanding` for this handle plus `extra_cnt` other local references the caller holds.
     pub(crate) async fn block_on_outstanding(self, state: DarcMode, extra_cnt: usize) {
-        DarcInner::block_on_outstanding(self.inner.clone(), state, extra_cnt).await;
+        DarcInner::block_on_outstanding(self.inner.clone(), state, 1 + extra_cnt).await;
     }
 
     #[doc(alias = "Collective")]
@@ -2365,9 +2375,14 @@ impl LamellarAM for DroppedWaitAM {
         //if we are the world team we need to account for the extra refs for the world and team darcs available in the am
         //as well as the refs stored in the underlying am handles
         let extra_cnt = if is_world_team { 6 } else { 0 };
+        // The local references that remain during the consensus: none for an ordinary Darc (this AM holds only the
+        // erased pointer), and for a team Darc, which points to itself, the ones above plus the `team` clone that
+        // `block_on_outstanding` holds (DARC-REVIEW1 C1: this used to be `1 + extra_cnt` for every Darc, so a PE whose
+        // last reference was inside a running AM agreed the Darc was unused, and the others freed it under that AM).
+        let local_refs = if is_world_team { extra_cnt + 1 } else { 0 };
 
         let block_on_fut =
-            { DarcInner::block_on_outstanding(self.inner.clone(), DarcMode::Dropped, extra_cnt) };
+            { DarcInner::block_on_outstanding(self.inner.clone(), DarcMode::Dropped, local_refs) };
         block_on_fut.await;
 
         trace!(
@@ -2621,9 +2636,14 @@ impl<T> Darc<T> {
                 _phantom: PhantomData,
             };
             trace!("inner: {:?}", inner.as_ref());
-            inner.inc_pe_ref_count(ndarc.orig_team_pe, 1);
+            // The local count before the remote reference (DARC-REVIEW1 C1). This is the second half of the C1 fix and
+            // is needed on its own, besides the exact count in `block_on_outstanding`: with the remote reference first,
+            // a drop-consensus iteration can see it, repeat, and report it finished (`send_finished` sees no local
+            // Darc) while the `local_cnt` increment lands after the next count wait but before the snapshot, so the
+            // consensus ends with this Darc alive and it can later be sent to a PE that has freed it.
             inner.local_cnt.fetch_add(1, Ordering::SeqCst);
             let id = inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
+            inner.inc_pe_ref_count(ndarc.orig_team_pe, 1);
             trace!(target:"darc_clone","darc from network darc id: {} {:?}", id, inner.as_ref());
 
             Ok(Darc {
