@@ -2580,11 +2580,31 @@ impl<T> From<__NetworkDarc> for Darc<T> {
     }
 }
 
-impl Darc<()> {
-    /// Resolves a received handle only to update the Darc's reference counts, without the item-type check: the
-    /// runtime's result paths do this for every Darc in a returned value, whatever its item type.
-    pub(crate) fn from_network_darc_untyped(ndarc: __NetworkDarc) -> Self {
-        Darc::from_network_darc(ndarc, false).unwrap_or_else(|e| darc_type_mismatch(e))
+impl __NetworkDarc {
+    /// Accounts for a Darc handle in an AM result that the runtime discards without decoding (the request's handle
+    /// was dropped before the result arrived): the reference the sender counted for it is recorded as received from
+    /// the sender and released at once, as if a Darc had been decoded from it and dropped.
+    ///
+    /// Done on the counts directly (DARC-REVIEW1 C3): this used to decode the handle as a `Darc<()>` and drop it, and
+    /// that drop, when it was the last local reference, could win the race with a concurrent drop of the real Darc
+    /// and launch the drop AM with the item operations of `()` (the item then leaked without its destructor).
+    ///
+    /// The remote reference goes in before the local count is read, and `Drop for Darc` takes the local count down
+    /// before reading the remote ones (all SeqCst), so either this sees no local Darc and reports the reference
+    /// finished here, or the drop of the last local Darc (or the drop AM's waits) reports it.
+    pub(crate) fn release_unclaimed(self) {
+        let inner: DarcCommPtr<()> = DarcCommPtr {
+            alloc: Darc::<()>::network_darc_alloc(&self, false)
+                .unwrap_or_else(|e| darc_type_mismatch(e)),
+            _phantom: PhantomData,
+        };
+        // a change the drop consensus must see, as for a decoded Darc
+        inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
+        inner.inc_pe_ref_count(self.orig_team_pe, 1);
+        if inner.local_cnt.load(Ordering::SeqCst) == 0 {
+            // `DarcInner<()>` view of the header: `send_finished` reads only `T`-independent fields (see `DroppedWaitAM`)
+            inner.send_finished();
+        }
     }
 }
 
@@ -2596,6 +2616,36 @@ impl<T> Darc<T> {
         ndarc: __NetworkDarc,
         check_type: bool,
     ) -> Result<Self, DarcTypeMismatch> {
+        let alloc = Self::network_darc_alloc(&ndarc, check_type)?;
+        trace!("found alloc: {:?}", alloc);
+        let inner = DarcCommPtr {
+            alloc,
+            _phantom: PhantomData,
+        };
+        trace!("inner: {:?}", inner.as_ref());
+        // The local count before the remote reference (DARC-REVIEW1 C1). This is the second half of the C1 fix and
+        // is needed on its own, besides the exact count in `block_on_outstanding`: with the remote reference first,
+        // a drop-consensus iteration can see it, repeat, and report it finished (`send_finished` sees no local
+        // Darc) while the `local_cnt` increment lands after the next count wait but before the snapshot, so the
+        // consensus ends with this Darc alive and it can later be sent to a PE that has freed it.
+        inner.local_cnt.fetch_add(1, Ordering::SeqCst);
+        let id = inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
+        inner.inc_pe_ref_count(ndarc.orig_team_pe, 1);
+        trace!(target:"darc_clone","darc from network darc id: {} {:?}", id, inner.as_ref());
+
+        Ok(Darc {
+            inner,
+            src_pe: ndarc.orig_team_pe,
+            id,
+        })
+    }
+
+    /// The local allocation of the Darc a received handle refers to. With `check_type` it fails when the Darc's item
+    /// type on this PE is not `T`. Touches no count.
+    fn network_darc_alloc(
+        ndarc: &__NetworkDarc,
+        check_type: bool,
+    ) -> Result<CommAlloc, DarcTypeMismatch> {
         if let Some(lamellae) = LAMELLAES.read().get(&ndarc.backend) {
             trace!(target: "lamellae_debug", "creating darc from network darc lamellae cnt: {:?} ", Arc::strong_count(lamellae));
             // resolve by identity: the sender's address alone can match a stale table entry (see `LIVE_DARCS`)
@@ -2633,32 +2683,10 @@ impl<T> Darc<T> {
                     lamellae.comm().my_pe()
                 ),
             };
-            let alloc = lamellae
+            Ok(lamellae
                 .comm()
                 .get_alloc_cloned(local_addr)
-                .expect("alloc should be valid on remote PE");
-
-            trace!("found alloc: {:?}", alloc);
-            let inner = DarcCommPtr {
-                alloc,
-                _phantom: PhantomData,
-            };
-            trace!("inner: {:?}", inner.as_ref());
-            // The local count before the remote reference (DARC-REVIEW1 C1). This is the second half of the C1 fix and
-            // is needed on its own, besides the exact count in `block_on_outstanding`: with the remote reference first,
-            // a drop-consensus iteration can see it, repeat, and report it finished (`send_finished` sees no local
-            // Darc) while the `local_cnt` increment lands after the next count wait but before the snapshot, so the
-            // consensus ends with this Darc alive and it can later be sent to a PE that has freed it.
-            inner.local_cnt.fetch_add(1, Ordering::SeqCst);
-            let id = inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
-            inner.inc_pe_ref_count(ndarc.orig_team_pe, 1);
-            trace!(target:"darc_clone","darc from network darc id: {} {:?}", id, inner.as_ref());
-
-            Ok(Darc {
-                inner,
-                src_pe: ndarc.orig_team_pe,
-                id,
-            })
+                .expect("alloc should be valid on remote PE"))
         } else {
             println!(
                 "ndarc: 0x{:x} {:?} {:?} {:?} ",

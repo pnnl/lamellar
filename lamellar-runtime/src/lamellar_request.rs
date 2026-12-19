@@ -1,5 +1,4 @@
 use crate::active_messaging::{AmHandleInner, LamellarAny, MultiAmHandleInner, RemotePtr};
-use crate::darc::Darc;
 use crate::lamellar_task_group::{TaskGroupAmHandleInner, TaskGroupMultiAmHandleInner};
 
 use std::sync::Arc;
@@ -72,13 +71,11 @@ impl LamellarRequestResult {
         } else {
             // if the user dropped the handle we still need to handle if Darcs are returned
             if let InternalResult::NewRemote(_, darcs) = data {
-                // we need to appropriately set the reference counts if the returned data contains any Darcs
-                // we "cheat" in that we dont actually care what the Darc wraps (hence the cast to ()) we just care
-                // that the reference count is updated.
+                // the sender counted a reference for every Darc in the result: give each back
                 for darc in darcs {
                     match darc {
                         RemotePtr::NetworkDarc(darc) => {
-                            let _temp = Darc::<()>::from_network_darc_untyped(darc);
+                            darc.release_unclaimed();
                         }
                         RemotePtr::NetMemRegionHandle(_mr) => {
                             // let temp: Arc<MemRegionHandleInner> = mr.into();
