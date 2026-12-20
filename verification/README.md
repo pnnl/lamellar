@@ -5,9 +5,9 @@ here is shipped.
 
 | Directory | Tool | Status |
 |---|---|---|
-| `darc-model/` | [Stateright](https://crates.io/crates/stateright) 0.31.0: an explicit-state model of the cross-PE Darc protocols | phase 1 (this) |
+| `darc-model/` | [Stateright](https://crates.io/crates/stateright) 0.31.0: an explicit-state model of the cross-PE Darc protocols | phase 1 (sections 1-6) |
+| `darc-spin/` | [SPIN](https://spinroot.com) 6.5.2 / Promela: the same model, for liveness under fairness, plus a lock-only model | phase 2 (section 7) |
 | (later) | loom for the per-PE atomics (H-1 generation handshake, reference counts) on the real `darc.rs` | not started |
-| (later) | SPIN/Promela for liveness, and for a comparison with MPI-Spin | not started |
 
 `darc-model` is a standalone crate with its own `Cargo.lock` and an empty `[workspace]` table, so it is not a member
 of the `lamellar-runtime` workspace. It builds on the pinned stable toolchain (`rust-toolchain.toml`, 1.100.0).
@@ -126,6 +126,13 @@ consensus loop repeats; a Darc AM received during a drop; an upgrade succeeds; a
 generation; an upgrade after this PE's consensus; a lock granted; a write lock held with a reader waiting; a
 RestartDrop; a finished state.
 
+Bounded liveness (`eventually`, added in phase 2 as a cross-check of the SPIN results): every PE frees (drop
+scenario, or a drop after the conversion), every PE converts (convert scenario), every lock request is granted
+(lock configurations). Stateright 0.31 checks an `eventually` property only at terminal states, the states with no
+successor: a path that ends in a cycle is not reported (its documentation says so), and there is no notion of
+fairness. The three goals are monotone (once true they stay true), so what is checked is "every terminal state has
+reached the goal", deadlock freedom with a goal. Livelock, starvation and fairness are in section 7.
+
 ## 4. Running it
 
 ```sh
@@ -240,10 +247,758 @@ No counterexample was found with every fix on, apart from the known DARC-UPG2 ga
 
 ## 6. Limits
 
-- **No liveness yet.** "No deadlock" catches a state with no step left, but not livelock, starvation or unfair
-  scheduling ("eventually every Darc is freed" under fairness). That is for SPIN, later.
+- **Liveness in Stateright is bounded.** "No deadlock" and the `eventually` properties catch a run that stops
+  short of its goal, but not a livelock, starvation, or a run that needs fairness to finish. That is checked with
+  SPIN (section 7).
 - **Bounded.** 2 and 3 PEs, small numbers of sends, re-sends, WeakDarcs and locks. A pass says nothing about
   bigger configurations, though the protocols are symmetric and the bugs found so far all need 2 PEs.
 - **A model, not the code.** It was written by reading the code at `36a9c37d`; the fixed behaviours are modelled
   from the fix descriptions, not from the fix branches. Trace validation against the real runtime (record Darc
   events, replay them in the model) is future work.
+
+## 7. Liveness with SPIN (phase 2, 19 Dec 2026)
+
+`darc-spin/` holds two Promela models, a driver script and a trace formatter. SPIN is not vendored; it is built
+from the official 6.5.2 source (github.com/nimble-code/Spin, tag `version-6.5.2`, tarball sha256
+`e46a3bd308c4cd213cc466a8aaecfd5cedc02241190f3cb9a1d1b87e5f37080a`; `cd Src && make` with gcc 8.5 and bison 3.0).
+
+### 7.1 The Promela model and the cross-check with Stateright
+
+`darc.pml` models the same protocols at the same abstraction as `darc-model` (sections 1-2): the drop consensus
+(`block_on_outstanding_inner` with its five-barrier loop, FinishedAm credits, DroppedWaitAM, the free), the
+conversion `into_globalrw`, the DistRwLock on rank 0 with LockAm / UnlockAm, and WeakDarc downgrade / upgrade, with
+the same switches: H-1, GRWD-DROP1, C1 threshold, C1 increment order, C4, and the DARC-UPG2 guard (upgrade returns
+`None` once this PE's own mode is Dropping or Dropped; promoted to 0.9.x). Two switches are new: `LOCK_FIFO`, the
+GLA-SLOW1 fix A queue of commit `0f572e1f` (requests that cannot be granted at once wait in arrival order, every
+release grants from the front), and `TIMEOUTS` up to 3 for C4. Every step is one Stateright action with the same
+name and the same `code:` reference.
+
+Structure: all state is global. Each PE runs three processes: `User` (main program, received and upgraded handles,
+the WeakDarc, the second half of `Darc::drop`), `Coll` (the conversion future or DroppedWaitAM) and `Net` (delivery
+of the messages addressed to that PE); rank 0 also runs `LockExec` (the LockAm tasks, before GLA-SLOW1). Each
+option of each process is one `d_step` that returns to the loop head, so a SPIN state is exactly a Stateright state
+plus constant process counters. Busy-wait loops of the code are blocked guards in both models. Messages are counts
+per kind (a multiset, as in Stateright). Derived counters (handles per PE, messages in flight) are functions of the
+state and add no states.
+
+The safety run (`run-spin.sh <config> <n> safety`) asserts every `always` property of section 3 after every step, and
+the no-deadlock property through a `timeout` watchdog (a state where nothing can move must be a finished one). With
+`-DSEEN`, Stateright's reachability ghost bits are kept in the state too. **The state counts then agree exactly**: SPIN
+stores Stateright's unique-state count plus one (SPIN's initial state, before `init` starts the processes), in all 33
+configurations checked exhaustively (the 17 of section 5 at N=2 and N=3, every pass and must-fail one, except
+`drop-sends2` at N=3, below), and the same properties fail in the same configurations. Equal counts do not prove that
+the two reachable state spaces are the same, but over 33 configurations, from 230 to 51 M states, an encoding difference
+that keeps every count equal is very unlikely; the transition counts differ only by how each tool counts them. (Without
+`-DSEEN` SPIN stores fewer states, since the ghost bits split states in Stateright; for example 43,214 instead of 63,359
+for `drop` at N=2.)
+
+Safety, SPIN 6.5.2 vs Stateright 0.31.0, same node (AMD EPYC 7543, 64 hardware threads, 251 GB). SPIN `pan` is
+single-threaded (`-DSAFETY -DNOREDUCE -DCOLLAPSE`, DFS, `-c0` so that every violated property is reported);
+Stateright runs BFS on 64 threads. RSS includes pan's fixed hash table (512 MB at `-w26`, 2-32 GB for the large
+runs).
+
+| Config | N | Stateright unique | SPIN stored | diff | outcome (SR / SPIN) | SR s | SPIN s | SR MB | SPIN MB |
+|---|---|---|---|---|---|---|---|---|---|
+| drop | 2 | 63,359 | 63,360 | +1 | PASS / PASS | 0.09 | 0.19 | 25 | 577 |
+| drop | 3 | 3,790,770 | 3,790,771 | +1 | PASS / PASS | 6.33 | 26.90 | 610 | 2,212 |
+| drop-sends2 | 2 | 6,691,578 | 6,691,579 | +1 | PASS / PASS | 9.26 | 24.10 | 685 | 3,936 |
+| drop-weak-upg2 | 2 | 632,314 | 632,315 | +1 | PASS / PASS | 0.90 | 2.92 | 77 | 733 |
+| drop-weak-upg2 | 3 | 1,292,064 | 1,292,065 | +1 | PASS / PASS | 1.82 | 9.80 | 246 | 1,123 |
+| conv-lock | 2 | 768 | 769 | +1 | PASS / PASS | 0.00 | 0.00 | 5 | 560 |
+| conv-lock | 3 | 15,153 | 15,154 | +1 | PASS / PASS | 0.03 | 0.08 | 13 | 566 |
+| conv-weak | 2 | 50,924,952 | 50,924,953 | +1 | PASS / PASS | 67.23 | 215.00 | 4,586 | 22,250 |
+| conv-weak | 3 | 31,947,381 | 31,947,382 | +1 | PASS / PASS | 44.39 | 207.00 | 2,779 | 22,128 |
+| conv-weak-small | 2 | 420,209 | 420,210 | +1 | PASS / PASS | 0.65 | 1.50 | 59 | 675 |
+| conv-weak-small | 3 | 100,157 | 100,158 | +1 | PASS / PASS | 0.20 | 0.55 | 28 | 603 |
+| conv-lock-drop | 2 | 3,648 | 3,649 | +1 | PASS / PASS | 0.01 | 0.01 | 8 | 560 |
+| conv-lock-drop | 3 | 638,585 | 638,586 | +1 | PASS / PASS | 0.85 | 5.18 | 201 | 848 |
+| conv-full | 2 | 1,579,489 | 1,579,490 | +1 | PASS / PASS | 2.07 | 6.58 | 230 | 1,018 |
+| conv-full | 3 | 18,245,099 | 18,245,100 | +1 | PASS / PASS | 28.87 | 157.00 | 3,788 | 12,375 |
+| c4fix-late-puts | 2 | 258 | 259 | +1 | PASS / PASS | 0.00 | 0.00 | 6 | 559 |
+| c4fix-late-puts | 3 | 14,821 | 14,822 | +1 | PASS / PASS | 0.04 | 0.09 | 13 | 566 |
+| mf-c4-visible | 2 | 230 | 231 | +1 | PASS / PASS | 0.00 | 0.00 | 6 | 559 |
+| mf-c4-visible | 3 | 12,552 | 12,553 | +1 | PASS / PASS | 0.03 | 0.07 | 8 | 565 |
+| mf-h1 | 2 | 2,510,100 | 2,510,101 | +1 | COUNTEREXAMPLE / FAIL | 4.27 | 9.38 | 319 | 1,250 |
+| mf-h1 | 3 | 191,391 | 191,392 | +1 | COUNTEREXAMPLE / FAIL | 0.20 | 1.07 | 41 | 643 |
+| mf-grwd-drop1 | 2 | 772 | 773 | +1 | COUNTEREXAMPLE / FAIL | 0.00 | 0.01 | 7 | 560 |
+| mf-grwd-drop1 | 3 | 15,774 | 15,775 | +1 | COUNTEREXAMPLE / FAIL | 0.03 | 0.09 | 13 | 567 |
+| mf-c1 | 2 | 79,188 | 79,189 | +1 | COUNTEREXAMPLE / FAIL | 0.11 | 0.24 | 29 | 581 |
+| mf-c1 | 3 | 3,987,776 | 3,987,777 | +1 | COUNTEREXAMPLE / FAIL | 5.35 | 27.30 | 609 | 2,298 |
+| mf-c1-order | 2 | 123,161 | 123,162 | +1 | COUNTEREXAMPLE / FAIL | 0.15 | 0.38 | 36 | 593 |
+| mf-c1-order | 3 | 7,832,314 | 7,832,315 | +1 | COUNTEREXAMPLE / FAIL | 11.55 | 54.50 | 1,203 | 5,511 |
+| mf-c4 | 2 | 3,209 | 3,210 | +1 | COUNTEREXAMPLE / FAIL | 0.01 | 0.00 | 7 | 560 |
+| mf-c4 | 3 | 43,720,731 | 43,720,732 | +1 | COUNTEREXAMPLE / FAIL | 65.95 | 318.00 | 9,655 | 27,303 |
+| hardening | 2 | 133,504 | 133,505 | +1 | COUNTEREXAMPLE / FAIL | 0.17 | 0.43 | 35 | 596 |
+| hardening | 3 | 7,992,298 | 7,992,299 | +1 | COUNTEREXAMPLE / FAIL | 9.62 | 56.70 | 1,232 | 5,580 |
+| drop-weak | 2 | 4,457,709 | 4,457,710 | +1 | COUNTEREXAMPLE / FAIL | 6.56 | 18.00 | 449 | 1,786 |
+| drop-weak | 3 | 2,029,179 | 2,029,180 | +1 | COUNTEREXAMPLE / FAIL | 3.13 | 15.00 | 309 | 1,444 |
+
+`drop-sends2` at N=3 (351 M states) does not fit `-DCOLLAPSE` here (about 400 bytes per stored state at N=3, the vector
+is 444-468 bytes of mostly small counters), so it was run with hash compaction (`-DHC4`): PASS, 335,162,930 states
+stored, 4.5 % fewer than the 350,822,753 that exist, 2.39 G transitions, 1,550 s, 43 GB (`-w32`); Stateright: 442 s, 39
+GB, exhaustive. The loss is what an effective 32-bit fingerprint predicts: a new state is falsely matched with
+probability (stored states) / 2^32, which grows to 7.8 % at the end of this run, about 4 % on average, and each false
+match also cuts the subtree below it. So this pass is not a complete proof; the N=3 LTL runs below (at most 49 M stored)
+lose at most about 1 %.
+
+### 7.2 Liveness properties
+
+LTL formulas in `darc.pml` (`pan -a -N <name>`, with `-f` for weak fairness). Every property is checked on the
+runs without a terminal safety violation, `([] SAFE) -> P`: a run that crashes (message after free, a LockAm on the
+old item, an underflow) stops in the model, and that is a safety failure already reported by the safety run. A
+free with live references is not terminal, so its consequences (the DARC-UPG2 hang) are liveness failures here.
+
+| Name | Formula (after `([] SAFE) ->`) | Task item |
+|---|---|---|
+| `drop_term` | `[] (no handle anywhere && no Darc AM in flight -> <> every PE freed)` | (a) drop termination |
+| `drop_done` | `<> every PE freed` (the program also gets there) | (a) |
+| `conv_term` | `<> every PE converted` | (b) conversion termination |
+| `lock_progP` | `[] (PE P waits for a lock -> <> granted)` | (c) lock progress, inside the protocols |
+| `cons_termP` | `[] (PE P inside block_on_outstanding_inner -> <> it returns)` | (d) the consensus terminates |
+| `loop_fin` | `<> [] no PE is in the five-barrier loop` (no infinite repeat rounds) | (d) |
+
+Fairness: SPIN's weak fairness (`pan -f`) is per process: a process that stays enabled eventually moves. Here that
+means: a PE's network progress eventually delivers a message addressed to it (`Net`), a runnable protocol task is
+eventually polled (`Coll`), and the user program and received AMs eventually take their next step (`User`). Each
+property is checked with no fairness and with weak fairness.
+
+### 7.3 The lock alone, with clients that come back (`lock.pml`)
+
+In `darc.pml` every PE takes one lock, so every request is granted as soon as the program terminates; starvation
+needs clients that keep coming back. `lock.pml` keeps only the DistRwLock on rank 0: N clients (PE i, client 0 is
+rank 0 itself) each loop forever: send a LockAm for a read or a write (the checker chooses, or `RMASK`/`WMASK` fix
+the kinds), wait for the return, hold the guard, send the UnlockAm, wait for its return. Process `Am(i)` is client
+i's AM task on rank 0. `LOCK_FIFO=0` is the code at `36a9c37d` (writer: CAS `writer`, then wait for `readers == 0`;
+reader: wait for no writer, `readers += 1`, re-check, back off); `LOCK_FIFO=1` is GLA-SLOW1 fix A (`0f572e1f`).
+
+| Name | Formula | Meaning |
+|---|---|---|
+| `dlf` | `[] (some client waits -> <> some client holds)` | deadlock freedom |
+| `sfI` | `[] (client I waits -> <> client I holds)` | starvation freedom |
+| `rsfI`, `wsfI` | the same for a read / a write request | reader / writer starvation |
+| `ssfI`, `srsfI`, `swsfI` | `SF(I) -> ...`: the same, assuming strong fairness of `Am(I)` (enabled infinitely often => moves infinitely often), encoded in LTL with `_last`, plus `-f` | starvation under strong fairness |
+
+Strong fairness is only assumed for the starving request's own task: assuming it for every task at once gives a
+Buchi automaton of thousands of states. On the formulas with a `[]<>` antecedent, `pan -f` follows a very deep
+path before it closes a cycle (`ssf1`/`srsf1` with mixed kinds reach the 10 M depth limit and then report the
+cycle at depth 21-31); those runs are marked "depth-limit" and their verdict is the counterexample found. The
+writers-only and one-writer/one-reader runs of the same properties finish normally.
+
+### 7.4 Results
+
+Darc model (`darc.pml`), every LTL property, without fairness (`none`) and with weak fairness (`wf`). Same node
+as above; pan `-a [-f] -DNOREDUCE`. N=2 with `-DCOLLAPSE` (exhaustive); N=3 with `-DHC4` (hash compaction, which
+can omit states, about 1 % at these sizes, so an N=3 pass is very likely but not a proof; `drop-weak` N=3
+`cons_term0` and `cons_term2` with `-f` were repeated with `-DCOLLAPSE` and pass there too). States are pan's
+stored states (under HC4 with `-f` they include the fairness copies, section 7.7). A FAIL without fairness that
+passes with it is a fairness artefact (section 7.5). N=3 was run for the ten configurations below; the must-fail
+C1, C4 and hardening configurations (already decided at N=2) and the three largest pass configurations
+(`conv-weak`, `conv-full`, `drop-sends2`, 18-351 M safety states at N=3) were not. `drop-weak-s1` and
+`drop-weak-s1-upg2` (a WeakDarc plus one send, N=2) are the largest liveness runs: with `-DCOLLAPSE` and `-f` they
+exceed a 12 GB memory bound (marked INCOMPLETE, no counterexample found before it), so the `-f` runs of
+`drop-weak-s1-upg2` were repeated with `-DHC4 -w30` and a 44 GB bound: four properties pass, at 137-622 M stored
+fairness copies (where hash compaction may omit several per cent of them), and `loop_fin` hit the bound at 780 M. The other `-f` runs of `drop-weak-s1` (no guard) were not
+run: `drop-weak` already shows the hang.
+
+| Config | N | Property | Fairness | Result | States | Depth | RSS MB | s |
+|---|---|---|---|---|---|---|---|---|
+| drop | 2 | drop_term | none | PASS | 63,330 | 161 | 633 | 0.29 |
+| drop | 2 | drop_term | wf | PASS | 63,330 | 161 | 633 | 0.37 |
+| drop | 2 | drop_done | none | FAIL | 2,029 | 160 | 621 | 0.01 |
+| drop | 2 | drop_done | wf | PASS | 43,214 | 187 | 632 | 1.88 |
+| drop | 2 | cons_term0 | none | FAIL | 3,000 | 161 | 621 | 0.01 |
+| drop | 2 | cons_term0 | wf | PASS | 84,682 | 230 | 634 | 1.83 |
+| drop | 2 | cons_term1 | none | FAIL | 1,875 | 152 | 621 | 0.01 |
+| drop | 2 | cons_term1 | wf | PASS | 84,382 | 213 | 634 | 1.83 |
+| drop | 2 | loop_fin | none | FAIL | 3,330 | 161 | 621 | 0.02 |
+| drop | 2 | loop_fin | wf | PASS | 74,550 | 243 | 634 | 3.92 |
+| drop-sends2 | 2 | drop_term | none | PASS | 5,927,493 | 183 | 1,942 | 26.7 |
+| drop-sends2 | 2 | drop_term | wf | PASS | 5,927,493 | 183 | 1,986 | 29.7 |
+| drop-sends2 | 2 | drop_done | none | FAIL | 3,151 | 182 | 621 | 0.02 |
+| drop-sends2 | 2 | drop_done | wf | PASS | 4,869,094 | 259 | 1,923 | 248 |
+| drop-sends2 | 2 | cons_term0 | none | FAIL | 5,094 | 183 | 621 | 0.03 |
+| drop-sends2 | 2 | cons_term0 | wf | PASS | 9,695,562 | 279 | 2,217 | 276 |
+| drop-sends2 | 2 | cons_term1 | none | FAIL | 2,843 | 174 | 621 | 0.01 |
+| drop-sends2 | 2 | cons_term1 | wf | PASS | 9,685,454 | 252 | 2,217 | 272 |
+| drop-sends2 | 2 | loop_fin | none | FAIL | 4,895 | 183 | 622 | 0.03 |
+| drop-sends2 | 2 | loop_fin | wf | PASS | 9,345,149 | 297 | 2,195 | 672 |
+| drop-weak | 2 | drop_term | none | FAIL | 6,717 | 240 | 622 | 0.04 |
+| drop-weak | 2 | drop_term | wf | FAIL | 2,136,350 | 349 | 1,007 | 68.2 |
+| drop-weak | 2 | drop_done | none | FAIL | 6,717 | 240 | 622 | 0.04 |
+| drop-weak | 2 | drop_done | wf | FAIL | 1,243,264 | 349 | 953 | 66.5 |
+| drop-weak | 2 | cons_term0 | none | FAIL | 5,262 | 232 | 622 | 0.03 |
+| drop-weak | 2 | cons_term0 | wf | PASS | 6,379,242 | 340 | 1,694 | 185 |
+| drop-weak | 2 | cons_term1 | none | FAIL | 5,128 | 232 | 622 | 0.02 |
+| drop-weak | 2 | cons_term1 | wf | PASS | 6,365,566 | 342 | 1,694 | 177 |
+| drop-weak | 2 | loop_fin | none | FAIL | 10,084 | 241 | 623 | 0.08 |
+| drop-weak | 2 | loop_fin | wf | PASS | 5,701,277 | 349 | 1,653 | 420 |
+| drop-weak-upg2 | 2 | drop_term | none | FAIL | 2,662 | 166 | 621 | 0.01 |
+| drop-weak-upg2 | 2 | drop_term | wf | PASS | 861,108 | 261 | 764 | 25.3 |
+| drop-weak-upg2 | 2 | drop_done | none | FAIL | 2,662 | 166 | 621 | 0.01 |
+| drop-weak-upg2 | 2 | drop_done | wf | PASS | 445,719 | 235 | 739 | 25.6 |
+| drop-weak-upg2 | 2 | cons_term0 | none | FAIL | 3,881 | 167 | 621 | 0.02 |
+| drop-weak-upg2 | 2 | cons_term0 | wf | PASS | 842,730 | 254 | 763 | 20.2 |
+| drop-weak-upg2 | 2 | cons_term1 | none | FAIL | 2,414 | 158 | 621 | 0.02 |
+| drop-weak-upg2 | 2 | cons_term1 | wf | PASS | 834,154 | 235 | 763 | 18.9 |
+| drop-weak-upg2 | 2 | loop_fin | none | FAIL | 4,350 | 167 | 621 | 0.03 |
+| drop-weak-upg2 | 2 | loop_fin | wf | PASS | 662,413 | 241 | 752 | 27.3 |
+| drop-weak-s1 | 2 | drop_term | none | FAIL | 6,728 | 262 | 622 | 0.03 |
+| drop-weak-s1 | 2 | drop_term | wf | INCOMPLETE(memory-limit) | 49,692,750 | 373 | 12,003 | 441 |
+| drop-weak-s1 | 2 | drop_done | none | FAIL | 6,728 | 262 | 622 | 0.04 |
+| drop-weak-s1 | 2 | drop_done | wf | INCOMPLETE(memory-limit) | 35,124,385 | 373 | 12,003 | 2110 |
+| drop-weak-s1 | 2 | cons_term0 | none | FAIL | 5,273 | 254 | 622 | 0.03 |
+| drop-weak-s1-upg2 | 2 | drop_term | none | FAIL | 3,215 | 190 | 621 | 0.02 |
+| drop-weak-s1-upg2 | 2 | drop_term | wf | PASS | 136,581,170 | 313 | 14,555 | 375 |
+| drop-weak-s1-upg2 | 2 | drop_done | none | FAIL | 3,215 | 190 | 621 | 0.02 |
+| drop-weak-s1-upg2 | 2 | drop_done | wf | PASS | 622,491,080 | 305 | 36,805 | 2160 |
+| drop-weak-s1-upg2 | 2 | cons_term0 | none | FAIL | 4,515 | 191 | 621 | 0.02 |
+| drop-weak-s1-upg2 | 2 | cons_term0 | wf | PASS | 617,975,010 | 306 | 36,598 | 2220 |
+| drop-weak-s1-upg2 | 2 | cons_term1 | wf | PASS | 603,763,620 | 310 | 35,947 | 2190 |
+| drop-weak-s1-upg2 | 2 | loop_fin | wf | INCOMPLETE(memory-limit) | 779,778,950 | 351 | 44,004 | 4030 |
+| conv-lock | 2 | conv_term | none | PASS | 226 | 113 | 621 | 0 |
+| conv-lock | 2 | conv_term | wf | PASS | 226 | 113 | 621 | 0.01 |
+| conv-lock | 2 | lock_prog0 | none | PASS | 994 | 134 | 621 | 0.01 |
+| conv-lock | 2 | lock_prog0 | wf | PASS | 994 | 134 | 621 | 0 |
+| conv-lock | 2 | lock_prog1 | none | PASS | 994 | 134 | 621 | 0 |
+| conv-lock | 2 | lock_prog1 | wf | PASS | 994 | 134 | 621 | 0.01 |
+| conv-lock | 2 | cons_term0 | none | PASS | 865 | 134 | 621 | 0.01 |
+| conv-lock | 2 | cons_term0 | wf | PASS | 865 | 134 | 621 | 0 |
+| conv-lock | 2 | cons_term1 | none | PASS | 865 | 134 | 621 | 0 |
+| conv-lock | 2 | cons_term1 | wf | PASS | 865 | 134 | 621 | 0.01 |
+| conv-lock | 2 | loop_fin | none | PASS | 797 | 134 | 621 | 0.01 |
+| conv-lock | 2 | loop_fin | wf | PASS | 797 | 137 | 621 | 0.02 |
+| conv-lock-fifo | 2 | conv_term | none | PASS | 210 | 108 | 621 | 0 |
+| conv-lock-fifo | 2 | conv_term | wf | PASS | 210 | 108 | 621 | 0 |
+| conv-lock-fifo | 2 | lock_prog0 | none | PASS | 752 | 125 | 621 | 0 |
+| conv-lock-fifo | 2 | lock_prog0 | wf | PASS | 752 | 125 | 621 | 0 |
+| conv-lock-fifo | 2 | lock_prog1 | none | PASS | 752 | 125 | 621 | 0 |
+| conv-lock-fifo | 2 | lock_prog1 | wf | PASS | 752 | 125 | 621 | 0 |
+| conv-lock-fifo | 2 | cons_term0 | none | PASS | 718 | 125 | 621 | 0.01 |
+| conv-lock-fifo | 2 | cons_term0 | wf | PASS | 718 | 125 | 621 | 0 |
+| conv-lock-fifo | 2 | cons_term1 | none | PASS | 718 | 125 | 621 | 0 |
+| conv-lock-fifo | 2 | cons_term1 | wf | PASS | 718 | 125 | 621 | 0 |
+| conv-lock-fifo | 2 | loop_fin | none | PASS | 650 | 125 | 621 | 0 |
+| conv-lock-fifo | 2 | loop_fin | wf | PASS | 650 | 128 | 621 | 0.02 |
+| conv-weak-small | 2 | conv_term | none | FAIL | 3,794 | 152 | 622 | 0.02 |
+| conv-weak-small | 2 | conv_term | wf | PASS | 313,311 | 259 | 704 | 16.3 |
+| conv-weak-small | 2 | cons_term0 | none | FAIL | 3,882 | 144 | 622 | 0.02 |
+| conv-weak-small | 2 | cons_term0 | wf | PASS | 598,610 | 259 | 721 | 15.7 |
+| conv-weak-small | 2 | cons_term1 | none | FAIL | 3,542 | 144 | 622 | 0.02 |
+| conv-weak-small | 2 | cons_term1 | wf | PASS | 598,610 | 259 | 721 | 14.7 |
+| conv-weak-small | 2 | loop_fin | none | FAIL | 6,772 | 155 | 622 | 0.05 |
+| conv-weak-small | 2 | loop_fin | wf | PASS | 516,374 | 263 | 716 | 21.8 |
+| conv-lock-drop | 2 | drop_term | none | PASS | 5,481 | 226 | 622 | 0.02 |
+| conv-lock-drop | 2 | drop_term | wf | PASS | 5,481 | 226 | 622 | 0.06 |
+| conv-lock-drop | 2 | drop_done | none | PASS | 3,649 | 225 | 622 | 0.03 |
+| conv-lock-drop | 2 | drop_done | wf | PASS | 3,649 | 225 | 622 | 0.2 |
+| conv-lock-drop | 2 | conv_term | none | PASS | 346 | 125 | 621 | 0.01 |
+| conv-lock-drop | 2 | conv_term | wf | PASS | 346 | 125 | 621 | 0.01 |
+| conv-lock-drop | 2 | lock_prog0 | none | PASS | 4,122 | 226 | 622 | 0.01 |
+| conv-lock-drop | 2 | lock_prog0 | wf | PASS | 4,122 | 226 | 622 | 0.03 |
+| conv-lock-drop | 2 | lock_prog1 | none | PASS | 4,162 | 226 | 622 | 0.01 |
+| conv-lock-drop | 2 | lock_prog1 | wf | PASS | 4,162 | 226 | 622 | 0.02 |
+| conv-lock-drop | 2 | cons_term0 | none | PASS | 5,822 | 226 | 622 | 0.04 |
+| conv-lock-drop | 2 | cons_term0 | wf | PASS | 5,822 | 226 | 622 | 0.08 |
+| conv-lock-drop | 2 | cons_term1 | none | PASS | 5,710 | 226 | 622 | 0.03 |
+| conv-lock-drop | 2 | cons_term1 | wf | PASS | 5,710 | 226 | 622 | 0.07 |
+| conv-lock-drop | 2 | loop_fin | none | PASS | 3,795 | 226 | 622 | 0.02 |
+| conv-lock-drop | 2 | loop_fin | wf | PASS | 3,795 | 229 | 622 | 0.14 |
+| conv-lock-drop-fifo | 2 | drop_term | none | PASS | 5,134 | 217 | 622 | 0.02 |
+| conv-lock-drop-fifo | 2 | drop_term | wf | PASS | 5,134 | 217 | 622 | 0.06 |
+| conv-lock-drop-fifo | 2 | drop_done | none | PASS | 3,302 | 216 | 622 | 0.02 |
+| conv-lock-drop-fifo | 2 | drop_done | wf | PASS | 3,302 | 216 | 622 | 0.16 |
+| conv-lock-drop-fifo | 2 | conv_term | none | PASS | 330 | 120 | 621 | 0 |
+| conv-lock-drop-fifo | 2 | conv_term | wf | PASS | 330 | 120 | 621 | 0.01 |
+| conv-lock-drop-fifo | 2 | lock_prog0 | none | PASS | 3,588 | 217 | 622 | 0.01 |
+| conv-lock-drop-fifo | 2 | lock_prog0 | wf | PASS | 3,588 | 217 | 622 | 0.01 |
+| conv-lock-drop-fifo | 2 | lock_prog1 | none | PASS | 3,612 | 217 | 622 | 0.01 |
+| conv-lock-drop-fifo | 2 | lock_prog1 | wf | PASS | 3,612 | 217 | 622 | 0.02 |
+| conv-lock-drop-fifo | 2 | cons_term0 | none | PASS | 5,367 | 217 | 622 | 0.03 |
+| conv-lock-drop-fifo | 2 | cons_term0 | wf | PASS | 5,367 | 217 | 622 | 0.06 |
+| conv-lock-drop-fifo | 2 | cons_term1 | none | PASS | 5,271 | 217 | 622 | 0.02 |
+| conv-lock-drop-fifo | 2 | cons_term1 | wf | PASS | 5,271 | 217 | 622 | 0.06 |
+| conv-lock-drop-fifo | 2 | loop_fin | none | PASS | 3,448 | 217 | 622 | 0.02 |
+| conv-lock-drop-fifo | 2 | loop_fin | wf | PASS | 3,448 | 220 | 621 | 0.12 |
+| conv-full | 2 | drop_term | none | PASS | 1,522,881 | 330 | 954 | 9.23 |
+| conv-full | 2 | drop_term | wf | PASS | 1,522,881 | 330 | 965 | 22.7 |
+| conv-full | 2 | drop_done | none | FAIL | 57,713 | 311 | 637 | 0.41 |
+| conv-full | 2 | drop_done | wf | PASS | 1,135,410 | 329 | 942 | 76.9 |
+| conv-full | 2 | conv_term | none | FAIL | 7,678 | 183 | 623 | 0.04 |
+| conv-full | 2 | conv_term | wf | PASS | 378,323 | 260 | 728 | 21.8 |
+| conv-full | 2 | lock_prog0 | none | PASS | 1,278,035 | 330 | 940 | 6.34 |
+| conv-full | 2 | lock_prog0 | wf | PASS | 1,278,035 | 330 | 950 | 10.8 |
+| conv-full | 2 | lock_prog1 | none | PASS | 1,289,155 | 330 | 941 | 6.24 |
+| conv-full | 2 | lock_prog1 | wf | PASS | 1,289,155 | 330 | 951 | 9.62 |
+| conv-full | 2 | cons_term0 | none | FAIL | 31,886 | 240 | 627 | 0.18 |
+| conv-full | 2 | cons_term0 | wf | PASS | 1,884,677 | 330 | 987 | 45.6 |
+| conv-full | 2 | cons_term1 | none | FAIL | 3,542 | 145 | 622 | 0.02 |
+| conv-full | 2 | cons_term1 | wf | PASS | 1,858,405 | 330 | 986 | 41.6 |
+| conv-full | 2 | loop_fin | none | FAIL | 63,316 | 312 | 637 | 0.45 |
+| conv-full | 2 | loop_fin | wf | PASS | 1,380,238 | 346 | 956 | 71.3 |
+| conv-full-upg2 | 2 | drop_term | none | PASS | 1,522,881 | 330 | 954 | 9.45 |
+| conv-full-upg2 | 2 | drop_term | wf | PASS | 1,522,881 | 330 | 965 | 23.1 |
+| conv-full-upg2 | 2 | drop_done | none | FAIL | 57,713 | 311 | 637 | 0.41 |
+| conv-full-upg2 | 2 | drop_done | wf | PASS | 1,135,410 | 329 | 942 | 78.1 |
+| conv-full-upg2 | 2 | conv_term | none | FAIL | 7,678 | 183 | 623 | 0.04 |
+| conv-full-upg2 | 2 | conv_term | wf | PASS | 378,323 | 260 | 728 | 22.1 |
+| conv-full-upg2 | 2 | lock_prog0 | none | PASS | 1,278,035 | 330 | 940 | 6.4 |
+| conv-full-upg2 | 2 | lock_prog0 | wf | PASS | 1,278,035 | 330 | 950 | 11 |
+| conv-full-upg2 | 2 | lock_prog1 | none | PASS | 1,289,155 | 330 | 941 | 6.42 |
+| conv-full-upg2 | 2 | lock_prog1 | wf | PASS | 1,289,155 | 330 | 951 | 9.91 |
+| conv-full-upg2 | 2 | cons_term0 | none | FAIL | 31,886 | 240 | 627 | 0.18 |
+| conv-full-upg2 | 2 | cons_term0 | wf | PASS | 1,884,677 | 330 | 987 | 46.7 |
+| conv-full-upg2 | 2 | cons_term1 | none | FAIL | 3,542 | 145 | 622 | 0.02 |
+| conv-full-upg2 | 2 | cons_term1 | wf | PASS | 1,858,405 | 330 | 986 | 42.1 |
+| conv-full-upg2 | 2 | loop_fin | none | FAIL | 63,316 | 312 | 637 | 0.45 |
+| conv-full-upg2 | 2 | loop_fin | wf | PASS | 1,380,238 | 346 | 957 | 72.1 |
+| c4fix-late-puts | 2 | drop_term | none | PASS | 495 | 113 | 621 | 0 |
+| c4fix-late-puts | 2 | drop_term | wf | PASS | 495 | 113 | 621 | 0 |
+| c4fix-late-puts | 2 | drop_done | none | PASS | 259 | 112 | 621 | 0 |
+| c4fix-late-puts | 2 | drop_done | wf | PASS | 259 | 112 | 621 | 0.01 |
+| c4fix-late-puts | 2 | cons_term0 | none | PASS | 472 | 113 | 621 | 0 |
+| c4fix-late-puts | 2 | cons_term0 | wf | PASS | 472 | 113 | 621 | 0 |
+| c4fix-late-puts | 2 | cons_term1 | none | PASS | 468 | 113 | 621 | 0.01 |
+| c4fix-late-puts | 2 | cons_term1 | wf | PASS | 468 | 113 | 621 | 0 |
+| c4fix-late-puts | 2 | loop_fin | none | PASS | 291 | 113 | 621 | 0 |
+| c4fix-late-puts | 2 | loop_fin | wf | PASS | 291 | 116 | 621 | 0 |
+| mf-c4-visible | 2 | drop_term | none | PASS | 439 | 109 | 621 | 0 |
+| mf-c4-visible | 2 | drop_term | wf | PASS | 439 | 109 | 621 | 0 |
+| mf-c4-visible | 2 | drop_done | none | PASS | 231 | 108 | 621 | 0.01 |
+| mf-c4-visible | 2 | drop_done | wf | PASS | 231 | 108 | 621 | 0.01 |
+| mf-c4-visible | 2 | cons_term0 | none | PASS | 416 | 109 | 621 | 0 |
+| mf-c4-visible | 2 | cons_term0 | wf | PASS | 416 | 109 | 621 | 0 |
+| mf-c4-visible | 2 | cons_term1 | none | PASS | 412 | 109 | 621 | 0 |
+| mf-c4-visible | 2 | cons_term1 | wf | PASS | 412 | 109 | 621 | 0 |
+| mf-c4-visible | 2 | loop_fin | none | PASS | 259 | 109 | 621 | 0 |
+| mf-c4-visible | 2 | loop_fin | wf | PASS | 259 | 112 | 621 | 0.01 |
+| mf-c4 | 2 | drop_term | none | FAIL | 101 | 112 | 621 | 0.01 |
+| mf-c4 | 2 | drop_term | wf | FAIL | 101 | 112 | 621 | 0 |
+| mf-c4 | 2 | drop_done | none | FAIL | 101 | 112 | 621 | 0 |
+| mf-c4 | 2 | drop_done | wf | FAIL | 101 | 112 | 621 | 0 |
+| mf-c4 | 2 | cons_term0 | none | FAIL | 77 | 109 | 621 | 0 |
+| mf-c4 | 2 | cons_term0 | wf | FAIL | 77 | 111 | 621 | 0 |
+| mf-c4 | 2 | cons_term1 | none | FAIL | 77 | 109 | 621 | 0 |
+| mf-c4 | 2 | cons_term1 | wf | FAIL | 77 | 111 | 621 | 0.01 |
+| mf-c4 | 2 | loop_fin | none | PASS | 3,516 | 195 | 621 | 0.02 |
+| mf-c4 | 2 | loop_fin | wf | PASS | 3,516 | 198 | 621 | 0.14 |
+| mf-c4-t2 | 2 | drop_term | none | FAIL | 101 | 112 | 621 | 0 |
+| mf-c4-t2 | 2 | drop_term | wf | FAIL | 101 | 112 | 621 | 0 |
+| mf-c4-t2 | 2 | drop_done | none | FAIL | 101 | 112 | 621 | 0 |
+| mf-c4-t2 | 2 | drop_done | wf | FAIL | 101 | 112 | 621 | 0 |
+| mf-c4-t2 | 2 | cons_term0 | none | FAIL | 77 | 109 | 621 | 0 |
+| mf-c4-t2 | 2 | cons_term0 | wf | FAIL | 77 | 111 | 621 | 0 |
+| mf-c4-t2 | 2 | cons_term1 | none | FAIL | 77 | 109 | 621 | 0 |
+| mf-c4-t2 | 2 | cons_term1 | wf | FAIL | 77 | 111 | 621 | 0 |
+| mf-c4-t2 | 2 | loop_fin | none | PASS | 12,279 | 277 | 624 | 0.07 |
+| mf-c4-t2 | 2 | loop_fin | wf | PASS | 12,279 | 280 | 624 | 0.55 |
+| mf-c4-t3 | 2 | drop_term | none | FAIL | 101 | 112 | 621 | 0 |
+| mf-c4-t3 | 2 | drop_term | wf | FAIL | 101 | 112 | 621 | 0 |
+| mf-c4-t3 | 2 | drop_done | none | FAIL | 101 | 112 | 621 | 0 |
+| mf-c4-t3 | 2 | drop_done | wf | FAIL | 101 | 112 | 621 | 0 |
+| mf-c4-t3 | 2 | cons_term0 | none | FAIL | 77 | 109 | 621 | 0 |
+| mf-c4-t3 | 2 | cons_term0 | wf | FAIL | 77 | 111 | 621 | 0 |
+| mf-c4-t3 | 2 | cons_term1 | none | FAIL | 77 | 109 | 621 | 0 |
+| mf-c4-t3 | 2 | cons_term1 | wf | FAIL | 77 | 111 | 621 | 0.01 |
+| mf-c4-t3 | 2 | loop_fin | none | PASS | 29,316 | 359 | 628 | 0.17 |
+| mf-c4-t3 | 2 | loop_fin | wf | PASS | 29,316 | 362 | 628 | 1.37 |
+| mf-c1 | 2 | drop_term | none | PASS | 82,703 | 243 | 637 | 0.39 |
+| mf-c1 | 2 | drop_term | wf | PASS | 82,703 | 243 | 637 | 0.49 |
+| mf-c1 | 2 | drop_done | none | FAIL | 2,094 | 162 | 621 | 0.01 |
+| mf-c1 | 2 | drop_done | wf | PASS | 59,043 | 315 | 636 | 2.69 |
+| mf-c1 | 2 | cons_term0 | none | FAIL | 3,431 | 163 | 621 | 0.01 |
+| mf-c1 | 2 | cons_term0 | wf | PASS | 114,301 | 337 | 639 | 2.7 |
+| mf-c1 | 2 | cons_term1 | none | FAIL | 1,860 | 154 | 621 | 0.01 |
+| mf-c1 | 2 | cons_term1 | wf | PASS | 114,001 | 308 | 639 | 2.7 |
+| mf-c1 | 2 | loop_fin | none | FAIL | 3,216 | 163 | 621 | 0.03 |
+| mf-c1 | 2 | loop_fin | wf | PASS | 101,482 | 403 | 638 | 5.57 |
+| hardening | 2 | drop_term | none | PASS | 117,949 | 245 | 645 | 0.51 |
+| hardening | 2 | drop_term | wf | PASS | 117,949 | 245 | 645 | 0.6 |
+| hardening | 2 | drop_done | none | FAIL | 8,755 | 244 | 623 | 0.05 |
+| hardening | 2 | drop_done | wf | PASS | 88,329 | 353 | 644 | 3.76 |
+| hardening | 2 | cons_term0 | none | FAIL | 6,467 | 236 | 622 | 0.04 |
+| hardening | 2 | cons_term0 | wf | PASS | 166,882 | 344 | 648 | 3.62 |
+| hardening | 2 | cons_term1 | none | FAIL | 6,235 | 236 | 622 | 0.03 |
+| hardening | 2 | cons_term1 | wf | PASS | 166,426 | 346 | 648 | 3.54 |
+| hardening | 2 | loop_fin | none | FAIL | 12,601 | 245 | 623 | 0.08 |
+| hardening | 2 | loop_fin | wf | PASS | 142,038 | 353 | 647 | 7.21 |
+| drop | 3 | drop_term | none | PASS | 3,559,949 | 251 | 2,293 | 21.5 |
+| drop | 3 | drop_term | wf | PASS | 11,179,647 | 251 | 2,669 | 52.7 |
+| drop | 3 | drop_done | none | FAIL | 9,670 | 250 | 2,157 | 0.06 |
+| drop | 3 | drop_done | wf | PASS | 49,094,324 | 279 | 4,405 | 253 |
+| drop | 3 | cons_term0 | none | FAIL | 15,118 | 251 | 2,157 | 0.08 |
+| drop | 3 | cons_term0 | wf | PASS | 34,165,921 | 362 | 3,721 | 172 |
+| drop | 3 | cons_term1 | none | FAIL | 8,033 | 240 | 2,157 | 0.05 |
+| drop | 3 | cons_term1 | wf | PASS | 32,743,223 | 321 | 3,656 | 166 |
+| drop | 3 | cons_term2 | none | FAIL | 7,981 | 240 | 2,157 | 0.05 |
+| drop | 3 | cons_term2 | wf | PASS | 32,761,319 | 279 | 3,657 | 164 |
+| drop | 3 | loop_fin | none | FAIL | 13,803 | 251 | 2,157 | 0.1 |
+| drop | 3 | loop_fin | wf | PASS | 9,864,909 | 491 | 2,609 | 56.7 |
+| drop-weak | 3 | drop_term | none | FAIL | 63,692 | 292 | 2,159 | 0.43 |
+| drop-weak | 3 | drop_term | wf | PASS | 18,238,712 | 343 | 2,992 | 86.6 |
+| drop-weak | 3 | drop_done | none | FAIL | 63,692 | 292 | 2,159 | 0.41 |
+| drop-weak | 3 | drop_done | wf | PASS | 26,256,924 | 343 | 3,359 | 131 |
+| drop-weak | 3 | cons_term0 | none | FAIL | 36,818 | 282 | 2,158 | 0.21 |
+| drop-weak | 3 | cons_term0 | wf | PASS | 15,413,805 | 343 | 2,863 | 73.7 |
+| drop-weak | 3 | cons_term1 | none | FAIL | 34,923 | 282 | 2,158 | 0.21 |
+| drop-weak | 3 | cons_term1 | wf | PASS | 15,169,246 | 343 | 2,851 | 73.4 |
+| drop-weak | 3 | cons_term2 | none | FAIL | 34,923 | 282 | 2,158 | 0.21 |
+| drop-weak | 3 | cons_term2 | wf | PASS | 15,230,533 | 343 | 2,854 | 74.3 |
+| drop-weak | 3 | loop_fin | none | FAIL | 74,720 | 407 | 2,160 | 0.55 |
+| drop-weak | 3 | loop_fin | wf | PASS | 5,720,529 | 511 | 2,419 | 30.6 |
+| drop-weak-upg2 | 3 | drop_term | none | FAIL | 13,131 | 250 | 2,157 | 0.08 |
+| drop-weak-upg2 | 3 | drop_term | wf | PASS | 11,086,162 | 277 | 2,664 | 52.8 |
+| drop-weak-upg2 | 3 | drop_done | none | FAIL | 13,131 | 250 | 2,157 | 0.09 |
+| drop-weak-upg2 | 3 | drop_done | wf | PASS | 17,026,686 | 277 | 2,936 | 83.9 |
+| drop-weak-upg2 | 3 | cons_term0 | none | FAIL | 20,114 | 251 | 2,158 | 0.12 |
+| drop-weak-upg2 | 3 | cons_term0 | wf | PASS | 8,274,263 | 277 | 2,535 | 40.4 |
+| drop-weak-upg2 | 3 | cons_term1 | none | FAIL | 10,576 | 240 | 2,157 | 0.06 |
+| drop-weak-upg2 | 3 | cons_term1 | wf | PASS | 9,464,891 | 277 | 2,590 | 46.1 |
+| drop-weak-upg2 | 3 | cons_term2 | none | FAIL | 10,576 | 240 | 2,157 | 0.07 |
+| drop-weak-upg2 | 3 | cons_term2 | wf | PASS | 9,465,883 | 277 | 2,590 | 46.1 |
+| drop-weak-upg2 | 3 | loop_fin | none | FAIL | 18,619 | 281 | 2,157 | 0.14 |
+| drop-weak-upg2 | 3 | loop_fin | wf | PASS | 1,521,940 | 297 | 2,227 | 7.58 |
+| conv-lock | 3 | conv_term | none | PASS | 4,620 | 189 | 2,157 | 0.02 |
+| conv-lock | 3 | conv_term | wf | PASS | 76,915 | 189 | 2,160 | 0.25 |
+| conv-lock | 3 | lock_prog0 | none | PASS | 20,038 | 210 | 2,158 | 0.1 |
+| conv-lock | 3 | lock_prog0 | wf | PASS | 84,852 | 210 | 2,161 | 0.36 |
+| conv-lock | 3 | lock_prog1 | none | PASS | 20,038 | 210 | 2,157 | 0.1 |
+| conv-lock | 3 | lock_prog1 | wf | PASS | 87,392 | 210 | 2,161 | 0.37 |
+| conv-lock | 3 | lock_prog2 | none | PASS | 20,038 | 210 | 2,158 | 0.1 |
+| conv-lock | 3 | lock_prog2 | wf | PASS | 89,207 | 210 | 2,161 | 0.39 |
+| conv-lock | 3 | cons_term0 | none | PASS | 15,997 | 210 | 2,157 | 0.07 |
+| conv-lock | 3 | cons_term0 | wf | PASS | 26,727 | 210 | 2,158 | 0.11 |
+| conv-lock | 3 | cons_term1 | none | PASS | 15,997 | 210 | 2,157 | 0.07 |
+| conv-lock | 3 | cons_term1 | wf | PASS | 26,678 | 210 | 2,158 | 0.11 |
+| conv-lock | 3 | cons_term2 | none | PASS | 15,997 | 210 | 2,157 | 0.06 |
+| conv-lock | 3 | cons_term2 | wf | PASS | 26,627 | 210 | 2,158 | 0.11 |
+| conv-lock | 3 | loop_fin | none | PASS | 15,249 | 210 | 2,157 | 0.11 |
+| conv-lock | 3 | loop_fin | wf | PASS | 197,956 | 213 | 2,166 | 1.08 |
+| conv-lock-fifo | 3 | conv_term | none | PASS | 3,786 | 180 | 2,157 | 0.02 |
+| conv-lock-fifo | 3 | conv_term | wf | PASS | 56,333 | 180 | 2,159 | 0.18 |
+| conv-lock-fifo | 3 | lock_prog0 | none | PASS | 13,832 | 197 | 2,157 | 0.06 |
+| conv-lock-fifo | 3 | lock_prog0 | wf | PASS | 39,674 | 197 | 2,158 | 0.15 |
+| conv-lock-fifo | 3 | lock_prog1 | none | PASS | 13,832 | 197 | 2,157 | 0.07 |
+| conv-lock-fifo | 3 | lock_prog1 | wf | PASS | 40,598 | 197 | 2,159 | 0.16 |
+| conv-lock-fifo | 3 | lock_prog2 | none | PASS | 13,832 | 197 | 2,157 | 0.06 |
+| conv-lock-fifo | 3 | lock_prog2 | wf | PASS | 41,836 | 197 | 2,159 | 0.15 |
+| conv-lock-fifo | 3 | cons_term0 | none | PASS | 11,929 | 197 | 2,157 | 0.05 |
+| conv-lock-fifo | 3 | cons_term0 | wf | PASS | 21,966 | 197 | 2,158 | 0.09 |
+| conv-lock-fifo | 3 | cons_term1 | none | PASS | 11,929 | 197 | 2,157 | 0.04 |
+| conv-lock-fifo | 3 | cons_term1 | wf | PASS | 21,910 | 197 | 2,158 | 0.08 |
+| conv-lock-fifo | 3 | cons_term2 | none | PASS | 11,929 | 197 | 2,157 | 0.05 |
+| conv-lock-fifo | 3 | cons_term2 | wf | PASS | 21,849 | 197 | 2,158 | 0.08 |
+| conv-lock-fifo | 3 | loop_fin | none | PASS | 11,181 | 197 | 2,157 | 0.07 |
+| conv-lock-fifo | 3 | loop_fin | wf | PASS | 138,202 | 200 | 2,163 | 0.73 |
+| conv-weak-small | 3 | conv_term | none | FAIL | 14,542 | 227 | 2,157 | 0.09 |
+| conv-weak-small | 3 | conv_term | wf | PASS | 1,605,701 | 289 | 2,230 | 7.33 |
+| conv-weak-small | 3 | cons_term0 | none | FAIL | 14,991 | 227 | 2,157 | 0.09 |
+| conv-weak-small | 3 | cons_term0 | wf | PASS | 1,148,882 | 287 | 2,209 | 5.34 |
+| conv-weak-small | 3 | cons_term1 | none | FAIL | 13,261 | 227 | 2,157 | 0.08 |
+| conv-weak-small | 3 | cons_term1 | wf | PASS | 1,328,740 | 289 | 2,218 | 6.2 |
+| conv-weak-small | 3 | cons_term2 | none | FAIL | 13,261 | 227 | 2,157 | 0.08 |
+| conv-weak-small | 3 | cons_term2 | wf | PASS | 1,322,610 | 289 | 2,217 | 6.17 |
+| conv-weak-small | 3 | loop_fin | none | FAIL | 23,861 | 353 | 2,158 | 0.2 |
+| conv-weak-small | 3 | loop_fin | wf | PASS | 623,256 | 367 | 2,185 | 3.83 |
+| conv-lock-drop | 3 | drop_term | none | PASS | 974,624 | 372 | 2,194 | 7.82 |
+| conv-lock-drop | 3 | drop_term | wf | PASS | 4,273,093 | 372 | 2,352 | 24 |
+| conv-lock-drop | 3 | drop_done | none | PASS | 631,745 | 371 | 2,181 | 5.92 |
+| conv-lock-drop | 3 | drop_done | wf | PASS | 12,591,363 | 371 | 2,733 | 69.3 |
+| conv-lock-drop | 3 | conv_term | none | PASS | 42,970 | 221 | 2,158 | 0.18 |
+| conv-lock-drop | 3 | conv_term | wf | PASS | 628,172 | 221 | 2,185 | 1.78 |
+| conv-lock-drop | 3 | lock_prog0 | none | PASS | 682,669 | 372 | 2,183 | 3.55 |
+| conv-lock-drop | 3 | lock_prog0 | wf | PASS | 1,591,216 | 372 | 2,230 | 7.64 |
+| conv-lock-drop | 3 | lock_prog1 | none | PASS | 689,855 | 372 | 2,183 | 3.53 |
+| conv-lock-drop | 3 | lock_prog1 | wf | PASS | 1,749,853 | 372 | 2,237 | 8.09 |
+| conv-lock-drop | 3 | lock_prog2 | none | PASS | 695,361 | 372 | 2,183 | 3.62 |
+| conv-lock-drop | 3 | lock_prog2 | wf | PASS | 1,849,937 | 372 | 2,241 | 8.11 |
+| conv-lock-drop | 3 | cons_term0 | none | PASS | 1,114,957 | 372 | 2,199 | 9.08 |
+| conv-lock-drop | 3 | cons_term0 | wf | PASS | 6,185,513 | 372 | 2,440 | 34.1 |
+| conv-lock-drop | 3 | cons_term1 | none | PASS | 1,094,106 | 372 | 2,199 | 8.89 |
+| conv-lock-drop | 3 | cons_term1 | wf | PASS | 5,766,507 | 372 | 2,421 | 31.6 |
+| conv-lock-drop | 3 | cons_term2 | none | PASS | 1,078,917 | 372 | 2,198 | 8.7 |
+| conv-lock-drop | 3 | cons_term2 | wf | PASS | 5,266,484 | 372 | 2,398 | 28.4 |
+| conv-lock-drop | 3 | loop_fin | none | PASS | 632,619 | 372 | 2,181 | 5.54 |
+| conv-lock-drop | 3 | loop_fin | wf | PASS | 8,709,334 | 375 | 2,555 | 52.8 |
+| conv-lock-drop-fifo | 3 | drop_term | none | PASS | 929,075 | 359 | 2,192 | 6.6 |
+| conv-lock-drop-fifo | 3 | drop_term | wf | PASS | 4,263,233 | 359 | 2,352 | 22.1 |
+| conv-lock-drop-fifo | 3 | drop_done | none | PASS | 580,965 | 358 | 2,179 | 4.67 |
+| conv-lock-drop-fifo | 3 | drop_done | wf | PASS | 11,068,313 | 358 | 2,664 | 58.1 |
+| conv-lock-drop-fifo | 3 | conv_term | none | PASS | 40,042 | 212 | 2,158 | 0.16 |
+| conv-lock-drop-fifo | 3 | conv_term | wf | PASS | 538,757 | 212 | 2,181 | 1.43 |
+| conv-lock-drop-fifo | 3 | lock_prog0 | none | PASS | 612,475 | 359 | 2,180 | 2.59 |
+| conv-lock-drop-fifo | 3 | lock_prog0 | wf | PASS | 1,091,715 | 359 | 2,207 | 4.54 |
+| conv-lock-drop-fifo | 3 | lock_prog1 | none | PASS | 617,466 | 359 | 2,180 | 2.62 |
+| conv-lock-drop-fifo | 3 | lock_prog1 | wf | PASS | 1,187,946 | 359 | 2,211 | 4.72 |
+| conv-lock-drop-fifo | 3 | lock_prog2 | none | PASS | 620,343 | 359 | 2,181 | 3.3 |
+| conv-lock-drop-fifo | 3 | lock_prog2 | wf | PASS | 1,244,780 | 359 | 2,214 | 5.53 |
+| conv-lock-drop-fifo | 3 | cons_term0 | none | PASS | 1,039,591 | 359 | 2,196 | 8.51 |
+| conv-lock-drop-fifo | 3 | cons_term0 | wf | PASS | 5,693,752 | 359 | 2,417 | 30.7 |
+| conv-lock-drop-fifo | 3 | cons_term1 | none | PASS | 1,020,092 | 359 | 2,196 | 8.35 |
+| conv-lock-drop-fifo | 3 | cons_term1 | wf | PASS | 5,312,313 | 359 | 2,400 | 28.7 |
+| conv-lock-drop-fifo | 3 | cons_term2 | none | PASS | 1,008,794 | 359 | 2,195 | 8.14 |
+| conv-lock-drop-fifo | 3 | cons_term2 | wf | PASS | 4,760,960 | 359 | 2,375 | 25.8 |
+| conv-lock-drop-fifo | 3 | loop_fin | none | PASS | 581,842 | 359 | 2,179 | 5.32 |
+| conv-lock-drop-fifo | 3 | loop_fin | wf | PASS | 7,986,408 | 362 | 2,523 | 46.9 |
+| c4fix-late-puts | 3 | drop_term | none | PASS | 28,423 | 197 | 2,158 | 0.19 |
+| c4fix-late-puts | 3 | drop_term | wf | PASS | 168,854 | 197 | 2,164 | 0.77 |
+| c4fix-late-puts | 3 | drop_done | none | PASS | 14,822 | 196 | 2,157 | 0.1 |
+| c4fix-late-puts | 3 | drop_done | wf | PASS | 242,681 | 196 | 2,168 | 1.11 |
+| c4fix-late-puts | 3 | cons_term0 | none | PASS | 28,749 | 197 | 2,158 | 0.2 |
+| c4fix-late-puts | 3 | cons_term0 | wf | PASS | 148,310 | 197 | 2,163 | 0.68 |
+| c4fix-late-puts | 3 | cons_term1 | none | PASS | 28,525 | 197 | 2,158 | 0.18 |
+| c4fix-late-puts | 3 | cons_term1 | wf | PASS | 149,596 | 197 | 2,164 | 0.68 |
+| c4fix-late-puts | 3 | cons_term2 | none | PASS | 28,365 | 197 | 2,158 | 0.2 |
+| c4fix-late-puts | 3 | cons_term2 | wf | PASS | 153,526 | 197 | 2,164 | 0.7 |
+| c4fix-late-puts | 3 | loop_fin | none | PASS | 15,007 | 197 | 2,157 | 0.06 |
+| c4fix-late-puts | 3 | loop_fin | wf | PASS | 64,258 | 200 | 2,160 | 0.29 |
+| mf-c4-visible | 3 | drop_term | none | PASS | 23,885 | 185 | 2,158 | 0.16 |
+| mf-c4-visible | 3 | drop_term | wf | PASS | 125,795 | 185 | 2,162 | 0.54 |
+| mf-c4-visible | 3 | drop_done | none | PASS | 12,553 | 184 | 2,157 | 0.09 |
+| mf-c4-visible | 3 | drop_done | wf | PASS | 201,894 | 184 | 2,166 | 0.89 |
+| mf-c4-visible | 3 | cons_term0 | none | PASS | 24,211 | 185 | 2,158 | 0.17 |
+| mf-c4-visible | 3 | cons_term0 | wf | PASS | 105,252 | 185 | 2,162 | 0.45 |
+| mf-c4-visible | 3 | cons_term1 | none | PASS | 23,987 | 185 | 2,158 | 0.16 |
+| mf-c4-visible | 3 | cons_term1 | wf | PASS | 106,538 | 185 | 2,161 | 0.45 |
+| mf-c4-visible | 3 | cons_term2 | none | PASS | 23,827 | 185 | 2,157 | 0.16 |
+| mf-c4-visible | 3 | cons_term2 | wf | PASS | 110,468 | 185 | 2,162 | 0.46 |
+| mf-c4-visible | 3 | loop_fin | none | PASS | 12,648 | 185 | 2,157 | 0.05 |
+| mf-c4-visible | 3 | loop_fin | wf | PASS | 20,219 | 188 | 2,158 | 0.08 |
+
+Lock model (`lock.pml`), N=2 and N=3 clients. "w0r1": client 0 only writes, client 1 only reads; "writers": both only
+write. States are pan's stored states; RSS is mostly pan's fixed hash table and DFS stack (`-w26 -m10000000`); every run
+takes under 15 s.
+
+| Config | N | Property | Fairness | Result | States | Depth | RSS MB | s |
+|---|---|---|---|---|---|---|---|---|
+| lock-fifo0 | 2 | dlf | none | PASS | 512 | 322 | 1,048 | 0 |
+| lock-fifo0 | 2 | dlf | wf | PASS | 512 | 322 | 1,048 | 0 |
+| lock-fifo0 | 2 | sf0 | none | FAIL | 29 | 60 | 1,048 | 0 |
+| lock-fifo0 | 2 | sf0 | wf | FAIL | 87 | 185 | 1,048 | 0 |
+| lock-fifo0 | 2 | sf1 | none | FAIL | 18 | 30 | 1,048 | 0 |
+| lock-fifo0 | 2 | sf1 | wf | FAIL | 54 | 117 | 1,048 | 0 |
+| lock-fifo0 | 2 | rsf0 | none | FAIL | 29 | 60 | 1,048 | 0 |
+| lock-fifo0 | 2 | rsf0 | wf | FAIL | 87 | 185 | 1,048 | 0 |
+| lock-fifo0 | 2 | wsf0 | none | FAIL | 104 | 154 | 1,048 | 0 |
+| lock-fifo0 | 2 | wsf0 | wf | FAIL | 114 | 248 | 1,048 | 0 |
+| lock-fifo0 | 2 | rsf1 | none | FAIL | 18 | 30 | 1,048 | 0 |
+| lock-fifo0 | 2 | rsf1 | wf | FAIL | 54 | 117 | 1,048 | 0 |
+| lock-fifo0 | 2 | wsf1 | none | FAIL | 53 | 46 | 1,048 | 0 |
+| lock-fifo0 | 2 | wsf1 | wf | FAIL | 61 | 90 | 1,048 | 0 |
+| lock-fifo0 | 2 | ssf1 | wf | FAIL(depth-limit) | 5,000,020 | 9999999 | 1,620 | 3.2 |
+| lock-fifo0 | 2 | srsf1 | wf | FAIL(depth-limit) | 5,000,020 | 9999999 | 1,620 | 3.17 |
+| lock-fifo0 | 2 | swsf1 | wf | PASS | 1,152 | 360 | 1,048 | 0 |
+| lock-fifo0 | 3 | dlf | none | PASS | 7,886 | 4266 | 1,049 | 0.01 |
+| lock-fifo0 | 3 | dlf | wf | PASS | 7,886 | 4266 | 1,049 | 0.03 |
+| lock-fifo0 | 3 | sf0 | none | FAIL | 145 | 294 | 1,048 | 0 |
+| lock-fifo0 | 3 | sf0 | wf | FAIL | 811 | 1793 | 1,048 | 0.01 |
+| lock-fifo0 | 3 | sf1 | none | FAIL | 29 | 62 | 1,048 | 0 |
+| lock-fifo0 | 3 | sf1 | wf | FAIL | 594 | 1125 | 1,048 | 0.01 |
+| lock-fifo0 | 3 | rsf0 | none | FAIL | 145 | 294 | 1,048 | 0.01 |
+| lock-fifo0 | 3 | rsf0 | wf | FAIL | 811 | 1793 | 1,048 | 0 |
+| lock-fifo0 | 3 | wsf0 | none | FAIL | 897 | 1248 | 1,048 | 0 |
+| lock-fifo0 | 3 | wsf0 | wf | FAIL | 1,152 | 2878 | 1,048 | 0.01 |
+| lock-fifo0 | 3 | rsf1 | none | FAIL | 29 | 62 | 1,048 | 0 |
+| lock-fifo0 | 3 | rsf1 | wf | FAIL | 594 | 1125 | 1,048 | 0.01 |
+| lock-fifo0 | 3 | wsf1 | none | FAIL | 264 | 160 | 1,048 | 0 |
+| lock-fifo0 | 3 | wsf1 | wf | FAIL | 540 | 992 | 1,048 | 0.01 |
+| lock-fifo0 | 3 | sf2 | none | FAIL | 18 | 32 | 1,048 | 0 |
+| lock-fifo0 | 3 | sf2 | wf | FAIL | 628 | 1221 | 1,048 | 0 |
+| lock-fifo0 | 3 | ssf1 | wf | FAIL(depth-limit) | 10,000,392 | 9999999 | 1,773 | 13.4 |
+| lock-fifo0 | 3 | srsf1 | wf | FAIL(depth-limit) | 10,000,392 | 9999999 | 1,774 | 13.4 |
+| lock-fifo0 | 3 | swsf1 | wf | PASS | 17,360 | 4596 | 1,049 | 0.03 |
+| lock-fifo0-writers | 2 | sf0 | none | FAIL | 36 | 46 | 1,048 | 0 |
+| lock-fifo0-writers | 2 | sf0 | wf | FAIL | 36 | 116 | 1,048 | 0 |
+| lock-fifo0-writers | 2 | sf1 | none | FAIL | 30 | 30 | 1,048 | 0 |
+| lock-fifo0-writers | 2 | sf1 | wf | FAIL | 30 | 66 | 1,048 | 0 |
+| lock-fifo0-w0r1 | 2 | sf0 | none | FAIL | 41 | 46 | 1,048 | 0 |
+| lock-fifo0-w0r1 | 2 | sf0 | wf | PASS | 146 | 114 | 1,048 | 0 |
+| lock-fifo0-w0r1 | 2 | sf1 | none | FAIL | 28 | 34 | 1,048 | 0 |
+| lock-fifo0-w0r1 | 2 | sf1 | wf | FAIL | 34 | 84 | 1,048 | 0.01 |
+| lock-fifo0-w0r1 | 2 | ssf1 | wf | FAIL | 40 | 124 | 1,048 | 0 |
+| lock-fifo0-writers | 2 | ssf1 | wf | PASS | 406 | 116 | 1,048 | 0 |
+| lock-fifo1 | 2 | dlf | none | PASS | 264 | 198 | 1,048 | 0 |
+| lock-fifo1 | 2 | dlf | wf | PASS | 264 | 198 | 1,048 | 0 |
+| lock-fifo1 | 2 | sf0 | none | FAIL | 21 | 44 | 1,048 | 0 |
+| lock-fifo1 | 2 | sf0 | wf | PASS | 248 | 198 | 1,048 | 0 |
+| lock-fifo1 | 2 | sf1 | none | FAIL | 14 | 22 | 1,048 | 0 |
+| lock-fifo1 | 2 | sf1 | wf | PASS | 248 | 198 | 1,048 | 0 |
+| lock-fifo1 | 2 | rsf0 | none | FAIL | 21 | 44 | 1,048 | 0.01 |
+| lock-fifo1 | 2 | rsf0 | wf | PASS | 212 | 198 | 1,048 | 0.01 |
+| lock-fifo1 | 2 | wsf0 | none | FAIL | 73 | 116 | 1,048 | 0 |
+| lock-fifo1 | 2 | wsf0 | wf | PASS | 210 | 198 | 1,048 | 0 |
+| lock-fifo1 | 2 | rsf1 | none | FAIL | 14 | 22 | 1,048 | 0 |
+| lock-fifo1 | 2 | rsf1 | wf | PASS | 212 | 198 | 1,048 | 0 |
+| lock-fifo1 | 2 | wsf1 | none | FAIL | 35 | 34 | 1,048 | 0 |
+| lock-fifo1 | 2 | wsf1 | wf | PASS | 210 | 198 | 1,048 | 0 |
+| lock-fifo1 | 2 | ssf1 | wf | PASS | 720 | 198 | 1,048 | 0 |
+| lock-fifo1 | 2 | srsf1 | wf | PASS | 618 | 198 | 1,048 | 0 |
+| lock-fifo1 | 2 | swsf1 | wf | PASS | 609 | 198 | 1,048 | 0 |
+| lock-fifo1 | 3 | dlf | none | PASS | 3,458 | 2170 | 1,048 | 0.01 |
+| lock-fifo1 | 3 | dlf | wf | PASS | 3,458 | 2170 | 1,048 | 0 |
+| lock-fifo1 | 3 | sf0 | none | FAIL | 89 | 182 | 1,048 | 0 |
+| lock-fifo1 | 3 | sf0 | wf | PASS | 3,251 | 2170 | 1,048 | 0.01 |
+| lock-fifo1 | 3 | sf1 | none | FAIL | 21 | 46 | 1,048 | 0 |
+| lock-fifo1 | 3 | sf1 | wf | PASS | 3,251 | 2170 | 1,048 | 0 |
+| lock-fifo1 | 3 | rsf0 | none | FAIL | 89 | 182 | 1,048 | 0 |
+| lock-fifo1 | 3 | rsf0 | wf | PASS | 2,736 | 2170 | 1,048 | 0.01 |
+| lock-fifo1 | 3 | wsf0 | none | FAIL | 389 | 422 | 1,048 | 0 |
+| lock-fifo1 | 3 | wsf0 | wf | PASS | 2,725 | 2170 | 1,048 | 0 |
+| lock-fifo1 | 3 | rsf1 | none | FAIL | 21 | 46 | 1,048 | 0 |
+| lock-fifo1 | 3 | rsf1 | wf | PASS | 2,736 | 2170 | 1,048 | 0.01 |
+| lock-fifo1 | 3 | wsf1 | none | FAIL | 169 | 122 | 1,048 | 0 |
+| lock-fifo1 | 3 | wsf1 | wf | PASS | 2,725 | 2170 | 1,048 | 0.01 |
+| lock-fifo1 | 3 | sf2 | none | FAIL | 14 | 24 | 1,048 | 0 |
+| lock-fifo1 | 3 | sf2 | wf | PASS | 3,251 | 2170 | 1,048 | 0.01 |
+| lock-fifo1 | 3 | ssf1 | wf | PASS | 9,469 | 2430 | 1,049 | 0.02 |
+| lock-fifo1 | 3 | srsf1 | wf | PASS | 7,999 | 2430 | 1,048 | 0.02 |
+| lock-fifo1 | 3 | swsf1 | wf | PASS | 7,933 | 2430 | 1,048 | 0.01 |
+| lock-fifo1-writers | 2 | sf0 | none | FAIL | 29 | 34 | 1,048 | 0 |
+| lock-fifo1-writers | 2 | sf0 | wf | PASS | 84 | 98 | 1,048 | 0 |
+| lock-fifo1-writers | 2 | sf1 | none | FAIL | 25 | 22 | 1,048 | 0 |
+| lock-fifo1-writers | 2 | sf1 | wf | PASS | 84 | 98 | 1,048 | 0 |
+| lock-fifo1-w0r1 | 2 | sf0 | none | FAIL | 29 | 34 | 1,048 | 0 |
+| lock-fifo1-w0r1 | 2 | sf0 | wf | PASS | 84 | 98 | 1,048 | 0 |
+| lock-fifo1-w0r1 | 2 | sf1 | none | FAIL | 25 | 22 | 1,048 | 0 |
+| lock-fifo1-w0r1 | 2 | sf1 | wf | PASS | 84 | 98 | 1,048 | 0 |
+| lock-fifo1-w0r1 | 2 | ssf1 | wf | PASS | 245 | 100 | 1,048 | 0 |
+| lock-fifo1-writers | 2 | ssf1 | wf | PASS | 245 | 100 | 1,048 | 0 |
+
+### 7.5 Findings
+
+**No new liveness bug in the Darc protocols with every fix and the DARC-UPG2 guard on.** In every pass
+configuration, at N=2 and (where tractable, section 7.4) N=3, drop termination, conversion termination, lock
+progress inside the protocols, termination of every `block_on_outstanding_inner` call and finiteness of the
+five-barrier loop all hold under weak fairness.
+
+1. **What needs fairness, and which kind.**
+   - Nothing in the Darc protocols needs strong fairness; weak fairness of the PEs' tasks is enough everywhere.
+   - The properties that fail without fairness all fail the same way, by an unfair cycle in the consensus loop:
+     a Darc AM (or a re-sent one) is in flight, its receiver's network progress never delivers it, and every PE
+     spins through the five barriers because the received-count sum never matches the sent total (trace:
+     `drop-n2-drop_done-none.txt`, steps 88-114 repeat). With weak fairness of `Net` the AM is delivered and the
+     loop exits. These are fairness artefacts, not bugs (`drop_done`, `cons_termP`, `loop_fin`, `conv_term` in
+     every configuration with a send, an upgrade or a re-send).
+   - `drop_term` (once no handle is left, everything frees) holds without fairness in every configuration except the
+     `drop-weak*` ones: once nothing is in flight the loop converges in one more round. With a WeakDarc that can upgrade
+     during the drop it needs weak fairness: "no handle left" is not final, since a WeakDarc may upgrade between
+     `Darc::drop`'s `local_cnt -= 1` and its tail's `set_dropping` (own mode still Darc, so the DARC-UPG2 guard lets it
+     through; the tail then sees `local_cnt == 1` and does not launch the drop, and the later drop of the upgraded
+     handle does). That is correct behaviour; the property just needs the upgraded handle's AM delivered
+     (`drop-weak-upg2-n2-drop_term-none.txt`).
+   - Configurations without any send or WeakDarc (conv-lock(-fifo), conv-lock-drop(-fifo), c4fix-late-puts,
+     mf-c4-visible) have no cycles at all; every property holds without fairness.
+2. **DARC-UPG2 hang confirmed, and gone with the guard.** `drop-weak` (every existing fix, no guard): `drop_term`
+   and `drop_done` fail under weak fairness at N=2 (an acceptance cycle that is a stuttering deadlock: PE 1 waits
+   in DroppedWaitAM's final count loop for `dist_cnt == 0` forever) and the safety run reports the deadlock (the
+   watchdog's invalid end). Trace `drop-weak-n2-drop_done-wf.txt`: PE 0's WeakDarc upgrades during PE 0's
+   final count wait, the upgraded handle and a received one are dropped, the failed second upgrade step undoes
+   its increment with a plain `fetch_sub` (darc.rs ~570-575) so the last local reference goes without
+   `send_finished`, PE 0 frees with `ref_cnt[0][1] = 1` unreturned. With the guard (`drop-weak-upg2` at N=2 and N=3,
+   `conv-full-upg2` at N=2) every property holds under weak fairness; `drop-weak-s1-upg2` (N=2, hash compaction)
+   passes four of five, `loop_fin` incomplete. Stateright's
+   new `eventually every PE freed` agrees (violated in `drop-weak` at N=2, holds with the guard). At N=3 the
+   reduced configuration (one PE with a WeakDarc, two senders) reaches the bug only as its terminal safety
+   violations (free with a live reference, then a message to the freed item), with no hang: the safety run
+   reports no deadlock there, and under `([] SAFE) ->` every liveness property of `drop-weak` holds at N=3
+   (Stateright's `eventually every PE freed` fails there only at the crashed terminal state).
+3. **C4 (restart) is a real liveness failure, not a fairness one.** `mf-c4` (C4 unfixed, late mode puts, 1-3 timeouts):
+   `drop_term`, `drop_done` and `cons_termP` fail with and without fairness (the deadlock of section 5; trace
+   `mf-c4-n2-drop_done-wf.txt`). The restart rounds themselves do not livelock: `loop_fin` holds for 1, 2 and 3
+   timeouts. With C4 fixed (`c4fix-late-puts`) everything holds, without fairness.
+4. **C1 and the hardening tip** (`mf-c1`, and `hardening` with C1 threshold, C1 order and C4 unfixed but puts
+   visible), N=2: they fail only through their terminal safety violations; with `([] SAFE) ->` every liveness
+   property holds under weak fairness, i.e. neither adds a hang beyond the crash. The other must-fail switches
+   (C1 order alone, H-1, GRWD-DROP1) were checked for safety only.
+5. **Lock starvation (lock.pml), before GLA-SLOW1.** Deadlock-free without any fairness (someone always gets the
+   lock). Not starvation-free:
+   - a **writer** can starve under weak fairness: two writers race on the `writer` CAS and one can lose forever
+     (`lock-fifo0-writers-n2-sf1-wf.txt`); its CAS is enabled only while the lock is free, so weak fairness does
+     not force it. Under **strong** fairness of its own task it is granted (`writers ssf1`, `swsf1` hold);
+   - a **reader** can starve **even under strong fairness** of its own task: it raises `readers` while the lock is
+     free, a writer CASes `writer` in between, the reader re-checks, backs off, the writer gets the lock, and this
+     repeats (`lock-fifo0-w0r1-n2-ssf1-wf.txt`). Its task moves infinitely often, so no scheduler fairness helps;
+     only luck in timing does;
+   - a writer never starves against readers alone (`w0r1 sf0` holds under weak fairness: the writer's CAS blocks
+     new readers).
+   **With GLA-SLOW1 fix A (FIFO, 0f572e1f) every request is granted under weak fairness**, readers and writers,
+   N=2 and N=3, and `dlf` holds without fairness; it fails without fairness only because a client's own task may
+   never be scheduled (`lock-fifo1-n2-sf1-none.txt`).
+
+### 7.6 Do Lamellar's schedulers provide the fairness these results assume?
+
+- **Weak fairness of tasks.** A waiting task in the runtime either parks on a waker or spins with
+  `utils::yield_now`, which wakes itself and returns Pending, so the executor re-queues it behind the other ready
+  tasks. Every runnable task is therefore polled again after finitely many other polls, as long as each worker
+  thread keeps returning to its queue. That is weak fairness at the task level, and it is all the Darc protocols
+  need. It breaks when a thread blocks outside the executor: GRWD-T1 (`block_on` on a single worker that never
+  runs the spawned UnlockAm) is exactly a weak-fairness violation, and is out of this model's scope.
+- **Weak fairness of message delivery.** The `Net` process stands for the lamellae progress (worker threads and
+  the progress loop polling the fabric). A message that has been sent is delivered after finitely many polls on a
+  healthy fabric; a put that stalls forever is the C4 scenario (`visible_puts = false`), and with C4 fixed the
+  protocols tolerate it until it lands.
+- **Strong fairness.** Not provided, and the results show it would not help the readers anyway: a spinning task
+  sees the lock only at its own polls, and nothing aligns those with the moments the lock is free. With FIFO, a
+  waiter is granted by the releasing task, so only weak fairness is needed; that is the right design (and the
+  GLA-SLOW1 fix uses wakers, so the granted task is woken and polled).
+
+### 7.7 SPIN and Stateright, for the paper
+
+- **Effort.** The Stateright model (about 2,100 lines of Rust with tests) came first; the Promela model (about 900
+  lines, a 200-line lock model, a 150-line driver and a 110-line trace formatter) was a translation of it, about half a
+  day including the cross-check. Writing it from scratch would cost about as much as the Rust one: the work is in
+  reading the code. Promela needed one structural decision for fairness: SPIN's weak fairness is per process, so the
+  tasks that must not starve each other are separate processes (per PE: user program, protocol task, network), and every
+  option is a `d_step` so that no intermediate states appear and states match Stateright's.
+- **Expressiveness.** Stateright: invariants (`always`), reachability (`sometimes`) and `eventually` at terminal
+  states only; no cycles, no fairness, so liveness stops at "no deadlock". SPIN: full LTL with weak fairness
+  (`-f`), acceptance cycles; strong fairness and enabledness have to be written into the formula (`_last`, an
+  enabledness predicate), which is cheap for one process and blows up for several.
+- **Performance (safety, the same 33 state spaces).** Stateright BFS on 64 threads is 2-6x faster in wall time
+  (largest common run: `mf-c4` N=3, 43.7 M states, 66 s vs 318 s) and uses 3-5x less memory (9.7 GB vs 27 GB;
+  SPIN's state vector is 444-468 bytes at N=3 and `-DCOLLAPSE` gains little on a global-variable model). Per core
+  SPIN is about 10x faster (one thread vs 64). The 351 M-state `drop-sends2` at N=3: Stateright 442 s, 39 GB,
+  exhaustive; SPIN needed hash compaction: 1,550 s, 43 GB, and it stored 4.5 % fewer states than exist, so its
+  pass there is not a complete proof.
+- **Liveness cost.** With `-f`, pan's "stored" count under `-DCOLLAPSE` is the number of distinct model states
+  (43,214 for `drop` at N=2 with `drop_done`, exactly the safety count without ghost bits), while under `-DHC4` it
+  counts the fairness copies separately (`drop-weak` N=3 `cons_term0`: 2.7 M with collapse, 15.4 M with HC4, the
+  same 118 M transitions), so state counts in the table are comparable only within one store. The cost of
+  fairness and the nested cycle search shows in the transitions: 43 per state for that run, against 6.6 per
+  state in the `drop-weak` N=3 safety run. Most runs take seconds to minutes (`drop-sends2` N=2 `loop_fin`,
+  672 s; `drop` N=3 `drop_done`, 253 s, 4.3 GB); the WeakDarc-plus-send configuration at N=2 takes 36 minutes and
+  37 GB per property with hash compaction, and `loop_fin` there did not fit 44 GB in 67 minutes. N=3 liveness is tractable for the small and medium configurations with hash
+  compaction.
+- **Counterexamples.** Stateright's BFS gives short traces with our own formatter; SPIN's DFS trails are long
+  (100-350 steps) and need the formatter `trail2txt.py` to be readable, but they show the cycle explicitly.
+- **Against MPI-Spin.** MPI-Spin models MPI calls in Promela with SPIN's process fairness; Lamellar's protocols
+  are one-sided (puts, AMs) and asynchronous, which maps to message counts plus per-PE network processes here,
+  not to MPI-Spin's channel primitives. The same weak-fairness-of-delivery assumption appears in both.
+
+### 7.8 Running it
+
+```sh
+cd verification/darc-spin
+export PATH=<spin-6.5.2>/bin:$PATH
+./run-spin.sh list
+./run-spin.sh drop 2 safety                                  # safety; SEENFLAG=-DSEEN for Stateright's counts
+./run-spin.sh drop 2 ltl "drop_term drop_done loop_fin" "none wf"
+MODEL=lock.pml LOCKFLAGS="-DLOCK_FIFO=1" ./run-spin.sh lock-fifo1 3 ltl "dlf sf0 sf1 sf2" "wf"
+TRAILS=traces ./run-spin.sh drop-weak 2 ltl drop_done wf      # keeps the trail and a replay;
+python3 -I trail2txt.py darc.pml 2 < traces/drop-weak-n2-drop_done-wf.spin-trace.txt
+```
+
+Large runs: `HASH` (pan `-w`), `STORE=hc4` (hash compaction), `MEMLIM`, `LIMIT` (timeout per run).
+
+### 7.9 What remains
+
+- **Larger N and bounds.** N=4 is out of reach for this encoding (the N=3 state vectors are already ~450 bytes);
+  a symmetry reduction over the non-zero PEs, bit-packed counters (`unsigned x : 2`) and partial-order reduction
+  with local variables would be the first steps. Liveness at N=3 for the largest configurations (`conv-weak`,
+  `conv-full`, `drop-sends2`) and the must-fail C1/C4/hardening ones was not run.
+- **loom** for the per-PE code: the atomics of upgrade/downgrade, the generation handshake and the count updates
+  that the models treat as atomic steps, on the real `darc.rs` once the darc-drop and glalock branches land.
+- **The fixed code.** Both models follow the fix descriptions; the C1 and C4 fixes and the DARC-UPG2 guard should
+  be re-checked against the darc-drop branch's code once it lands (the guard's exact placement matters: the model
+  checks own mode at both upgrade steps).
+- Strong fairness for several tasks at once (only the starving task's own was assumed), and the collective write
+  lock (not modelled).
