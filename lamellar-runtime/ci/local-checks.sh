@@ -6,6 +6,7 @@
 #   ci/local-checks.sh --only runtime-tests  one step or group (repeatable, or comma-separated)
 #   ci/local-checks.sh --skip doc,deny       everything except these
 #   ci/local-checks.sh --list                the steps and their groups
+#   ci/local-checks.sh --only solvers        the lamellar-solvers checks (opt-in; or set LAMELLAR_CHECK_SOLVERS=1)
 #
 # Needs: the toolchain pinned in ../rust-toolchain.toml (rustup installs it on first use, with rustfmt and clippy),
 # python3 for the clippy ratchet, and the native build tools listed in ../NATIVE_DEPENDENCIES.md. cargo-deny is
@@ -40,9 +41,11 @@ STEPS=(
   "clippy-ratchet|clippy-ratchet|cargo check --lib && { cargo clippy --lib --message-format=json > \"\$RUN_LOCAL_TMP/clippy.json\" || true; } && python3 ci/clippy-ratchet.py \"\$RUN_LOCAL_TMP/clippy.json\" --check ci/clippy-baseline.json"
   "deny|deny|cargo deny --all-features check licenses bans sources"
   "deny-advisories|deny|cargo deny --all-features check advisories"
+  # opt-in (not part of "every step"): the separate lamellar-solvers workspace and its own checks
+  "solvers|solvers|../lamellar-solvers/ci/local-checks.sh"
 )
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
 
 ONLY=() SKIP=()
 while [ $# -gt 0 ]; do
@@ -76,6 +79,9 @@ for s in "${STEPS[@]}"; do
   IFS='|' read -r name group cmd <<<"$s"
   if [ ${#ONLY[@]} -gt 0 ] && ! matches "$name" "$group" "${ONLY[@]}"; then continue; fi
   if [ ${#SKIP[@]} -gt 0 ] && matches "$name" "$group" "${SKIP[@]}"; then continue; fi
+  if [ "$group" = solvers ] && [ ${#ONLY[@]} -eq 0 ] && [ -z "${LAMELLAR_CHECK_SOLVERS:-}" ]; then
+    continue   # opt-in: --only solvers, or LAMELLAR_CHECK_SOLVERS=1
+  fi
   if [ "$group" = deny ] && ! cargo deny --version >/dev/null 2>&1; then
     echo "=== $name: SKIPPED (cargo-deny is not installed; cargo install cargo-deny to run it)"
     RESULTS+=("$(printf '%-18s SKIPPED (no cargo-deny)' "$name")")
