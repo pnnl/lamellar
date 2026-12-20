@@ -99,8 +99,9 @@ pub trait HermitianOperator {
     fn local_len(&self) -> usize;
 
     /// `y = H x` on this PE's block. **Collective.** `x.len() == y.len() == local_len()`; `y` is fully overwritten.
-    /// Must be deterministic. On error it must obey the all-or-none rule: complete every collective call it would
-    /// make on success, or make none.
+    /// Must be deterministic. On error it must obey the all-or-none rule (crate documentation): a failure seen on
+    /// this PE only is returned after every collective call a successful `apply` makes (for a `dist::Halo`: after
+    /// `with_published` returns); making none is only allowed when every PE fails identically.
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error>;
 
     /// This PE's part of `Re <x, H x>`. **Collective**, like [`apply`](Self::apply). The default applies `H` into a

@@ -20,11 +20,14 @@
 //! reduced values, which [`comm::Comm::allreduce_sum`] makes bitwise identical on every PE, so every PE takes the same
 //! branches and makes the same collective calls.
 //!
-//! **All or none.** A function or callback that makes collective calls must, on every PE, either complete all of the
-//! collective calls it would make on success, or make none of them, before it returns an error. The library then
-//! agrees on the error collectively (one all-reduce of an error flag), so that every PE returns: the PE that failed
-//! with its own error, the others with a `Remote` error. An error returned in the middle of a sequence of collective
-//! calls leaves the other PEs waiting in a collective that never completes.
+//! **All or none.** Before a function or callback that makes collective calls returns an error, either every PE has
+//! completed all of the collective calls it would make on success, or no PE has made any. "None" is only possible
+//! for a condition that every PE detects identically (for example an argument checked on every PE); a **PE-local**
+//! failure (an I/O error, a NaN in this PE's block, an injected fault) must be returned *after* the failing PE has
+//! completed its collective calls, as the other PEs are already waiting in them. The library then agrees on the error
+//! collectively (one all-reduce of an error flag), so that every PE returns: the PE that failed with its own error,
+//! the others with a `Remote` error. An error returned in the middle of a sequence of collective calls, or before
+//! the first one on one PE only, leaves the other PEs waiting in a collective that never completes.
 //!
 //! **One thread per PE.** On one PE, all calls into a [`comm::Comm`] or a `dist::Halo` must come from one thread at a
 //! time (native collectives match calls by their issue order). Calling from a rayon worker inside `pool.install` is
