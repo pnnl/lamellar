@@ -12,6 +12,9 @@ here is shipped.
 `darc-model` is a standalone crate with its own `Cargo.lock` and an empty `[workspace]` table, so it is not a member
 of the `lamellar-runtime` workspace. It builds on the pinned stable toolchain (`rust-toolchain.toml`, 1.100.0).
 
+How to build and run both models, every switch and configuration, expected run times and known pitfalls:
+[`TOOLCHAIN.md`](TOOLCHAIN.md).
+
 ## 1. What is modelled
 
 The model is a plain `stateright::Model` (`darc-model/src/lib.rs`). One global state holds, for each of N PEs
