@@ -1,0 +1,711 @@
+//! The distributed harness of lamellar-solvers. Every PE runs the same subcommands; each ends with an agreed
+//! PASS / FAIL line on PE 0, and `DIGEST` lines (bit-pattern hashes of results) that a driver script compares across
+//! backends and processes.
+//!
+//! ```text
+//! solvers-dist [all | fold | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
+//!               | ckpt DIR full|die:K|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
+//! ```
+
+// `ensure!(x <= bound)` negates the comparison on purpose: a NaN must fail the check. The expansion of
+// `#[lamellar::main]` (runtime code) trips `manual_div_ceil`.
+#![allow(clippy::neg_cmp_op_on_partial_ord, clippy::manual_div_ceil)]
+
+use lamellar::{LamellarTeam, LamellarWorld};
+use lamellar_solvers::c64;
+use lamellar_solvers::checkpoint::{CheckpointConfig, Checkpointer, Resume, Slots};
+use lamellar_solvers::comm::{
+    Comm, CommError, ReduceOp, TeamComm, any_failed, check_agreement, left_fold, left_fold_u64,
+};
+use lamellar_solvers::dist::{HaloOpts, Partition};
+use lamellar_solvers::krylov::{Cursor, Evolution, Evolver, KrylovError, KrylovOpts, KrylovStats};
+use lamellar_solvers_dist_tests::{
+    Chain, Distributed, FailAt, Heat, OpError, Serial, Stencil, Xxz, digest, digest_u64, max_diff,
+    mix, val,
+};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Instant;
+
+type R = Result<(), String>;
+
+/// The documented tier-2 bound (README): serial vs distributed, unit-norm states, `tol <= 1e-10`.
+const TIER2: f64 = 1e-13;
+
+macro_rules! ensure {
+    ($c:expr, $($fmt:tt)*) => {
+        if !$c {
+            return Err(format!($($fmt)*));
+        }
+    };
+}
+
+fn e2s<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+struct Ctx {
+    team: Arc<LamellarTeam>,
+    comm: TeamComm,
+    me: usize,
+    np: usize,
+}
+
+impl Ctx {
+    fn digest(&self, name: &str, d: u64) {
+        if self.me == 0 {
+            println!("DIGEST np={} {name} {d:016x}", self.np);
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ reductions
+
+/// f64 and u64 all-reduces against the serial left fold in PE order, bitwise, on both sides of the all-gather /
+/// reduce-scatter switch (4096) and of the scratch round (65536).
+fn fold(cx: &mut Ctx) -> R {
+    let (me, np) = (cx.me, cx.np);
+    for &len in &[1usize, 60, 4096, 4097, 65536, 70000, 200_000] {
+        let seed = 0x5eed ^ len as u64;
+        let mut x: Vec<f64> = (0..len).map(|i| val(seed, me, i)).collect();
+        cx.comm.allreduce_sum(&mut x).map_err(e2s)?;
+        let parts: Vec<Vec<f64>> = (0..np)
+            .map(|p| (0..len).map(|i| val(seed, p, i)).collect())
+            .collect();
+        let refs: Vec<&[f64]> = parts.iter().map(|v| v.as_slice()).collect();
+        let oracle = left_fold(&refs).ok_or("left_fold")?;
+        let bad = x
+            .iter()
+            .zip(&oracle)
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count();
+        ensure!(
+            bad == 0,
+            "f64 len {len}: {bad} elements differ from the PE-order fold"
+        );
+        // the reverse order differs somewhere (the test has teeth) once there are 3 or more PEs
+        let rev: Vec<&[f64]> = refs.iter().rev().copied().collect();
+        let rv = left_fold(&rev).ok_or("left_fold")?;
+        let order_matters = x
+            .iter()
+            .zip(&rv)
+            .filter(|(a, b)| a.to_bits() != b.to_bits())
+            .count();
+        let xb: Vec<u64> = x.iter().map(|v| v.to_bits()).collect();
+        let mut line = format!("fold-{len}");
+        for op in [ReduceOp::Sum, ReduceOp::Max, ReduceOp::Or] {
+            let gen_u = |p: usize, i: usize| mix(seed ^ (p as u64) << 32 ^ i as u64) >> (i % 17);
+            let mut y: Vec<u64> = (0..len).map(|i| gen_u(me, i)).collect();
+            cx.comm.allreduce_u64(&mut y, op).map_err(e2s)?;
+            let up: Vec<Vec<u64>> = (0..np)
+                .map(|p| (0..len).map(|i| gen_u(p, i)).collect())
+                .collect();
+            let ur: Vec<&[u64]> = up.iter().map(|v| v.as_slice()).collect();
+            let o = left_fold_u64(&ur, op).ok_or("left_fold_u64")?;
+            ensure!(y == o, "u64 {op:?} len {len} differs from the fold");
+            line += &format!(" {op:?}={:016x}", digest_u64(&y));
+        }
+        if me == 0 {
+            println!(
+                "  len {len}: f64 bitwise = PE-order fold; reverse order differs in {order_matters}"
+            );
+        }
+        cx.digest(&format!("{line} f64"), digest_u64(&xb));
+    }
+    Ok(())
+}
+
+/// check_agreement: equal values pass; one bit on the last PE fails on every PE.
+fn agree(cx: &mut Ctx) -> R {
+    check_agreement(&mut cx.comm, &[1, 2, u64::MAX, 0xdead_beef]).map_err(e2s)?;
+    if cx.np >= 2 {
+        let v = if cx.me == cx.np - 1 { 1u64 << 40 } else { 0 };
+        let r = check_agreement(&mut cx.comm, &[7, v, 9]);
+        ensure!(
+            matches!(r, Err(CommError::Disagreement { index: 1 })),
+            "expected Disagreement at 1 on every PE, got {r:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Partition::from_local_rows with empty PEs; the same offsets on every PE.
+fn layout(cx: &mut Ctx) -> R {
+    let rows = if cx.me % 2 == 1 { 0 } else { 3 + cx.me as u64 };
+    let p = Partition::from_local_rows(&mut cx.comm, rows).map_err(e2s)?;
+    ensure!(
+        p.np() == cx.np && p.len_of(cx.me) as u64 == rows,
+        "local rows"
+    );
+    check_agreement(&mut cx.comm, p.offsets()).map_err(e2s)?;
+    let exp: u64 = (0..cx.np)
+        .map(|q| if q % 2 == 1 { 0 } else { 3 + q as u64 })
+        .sum();
+    ensure!(p.n() == exp, "n = {} != {exp}", p.n());
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ evolutions
+
+/// Distributed run of `s` from `psi0` (the global vector; each PE takes its block): the gathered outputs on the root.
+fn run_dist<S: Stencil + Copy>(
+    cx: &mut Ctx,
+    s: S,
+    part: Partition,
+    part_rows: usize,
+    psi0: &[c64],
+    times: &[f64],
+    opts: KrylovOpts,
+) -> Result<(Vec<Vec<c64>>, KrylovStats), String> {
+    let mut op =
+        Distributed::new(&cx.team, s, part, part_rows, HaloOpts::default()).map_err(e2s)?;
+    let r = op.rows();
+    let mut psi = psi0[r.start as usize..r.end as usize].to_vec();
+    let mut outs = Vec::new();
+    let st = Evolver::new(opts)
+        .map_err(e2s)?
+        .evolve(&mut op, &mut cx.comm, &mut psi, times, |op, _, _, p| {
+            if let Some(g) = op.halo.gather_to_root_c64(p)? {
+                outs.push(g);
+            }
+            Ok(())
+        })
+        .map_err(e2s)?;
+    Ok((outs, st))
+}
+
+fn run_serial<S: Stencil>(
+    s: S,
+    psi0: &[c64],
+    times: &[f64],
+    opts: KrylovOpts,
+) -> Result<Vec<Vec<c64>>, String> {
+    let mut psi = psi0.to_vec();
+    let mut outs = Vec::new();
+    lamellar_solvers::krylov::evolve(
+        &mut Serial(s),
+        &mut lamellar_solvers::comm::SerialComm,
+        &mut psi,
+        times,
+        opts,
+        |_, _, _, p| {
+            outs.push(p.to_vec());
+            Ok(())
+        },
+    )
+    .map_err(e2s)?;
+    Ok(outs)
+}
+
+/// Tier 2 against the serial run (and bitwise on one PE); a digest for tier 1 across backends.
+fn compare(cx: &Ctx, name: &str, dist: &[Vec<c64>], serial: &[Vec<c64>], bound: f64) -> R {
+    if cx.me != 0 {
+        return Ok(());
+    }
+    ensure!(
+        dist.len() == serial.len(),
+        "{name}: {} outputs vs {}",
+        dist.len(),
+        serial.len()
+    );
+    // relative to the state's norm (the documented tier-2 bound is for unit-norm states)
+    let scale = serial
+        .iter()
+        .map(|v| v.iter().map(|z| z.norm_sqr()).sum::<f64>().sqrt())
+        .fold(1.0, f64::max);
+    let dev = dist
+        .iter()
+        .zip(serial)
+        .map(|(a, b)| max_diff(a, b))
+        .fold(0.0, f64::max)
+        / scale;
+    let same = dist.iter().zip(serial).all(|(a, b)| digest(a) == digest(b));
+    println!("  {name}: max |psi_P - psi_serial| / |psi| = {dev:.3e} (bitwise equal: {same})");
+    ensure!(dev <= bound, "{name}: deviation {dev:e} > {bound:e}");
+    let all: Vec<c64> = dist.iter().flatten().copied().collect();
+    cx.digest(name, digest(&all));
+    Ok(())
+}
+
+fn neel(l: u32) -> Vec<c64> {
+    let s: u64 = (0..l).filter(|i| i % 2 == 1).map(|i| 1u64 << i).sum();
+    let mut v = vec![c64::new(0.0, 0.0); 1 << l];
+    v[s as usize] = c64::new(1.0, 0.0);
+    v
+}
+
+fn wave(n: usize) -> Vec<c64> {
+    let mut v: Vec<c64> = (0..n)
+        .map(|i| c64::new((i as f64 * 0.37).sin(), (i as f64 * 0.11).cos() * 0.5))
+        .collect();
+    let s = v.iter().map(|z| z.norm_sqr()).sum::<f64>().sqrt();
+    v.iter_mut().for_each(|z| *z /= s);
+    v
+}
+
+/// XX (tight-binding) chain over several chunks and the Heisenberg chain with scattered ghosts, with
+/// check_agreement on.
+fn xx(cx: &mut Ctx) -> R {
+    let times = [0.5, 1.0, 2.0, 3.5];
+    let opts = KrylovOpts::new(30, 1e-10).with_check_agreement(true);
+    let ch = Chain {
+        n: 50_000,
+        j: 1.0,
+        mu: 0.1,
+    };
+    let psi0 = wave(ch.n as usize);
+    let part = Partition::equal(ch.n, cx.np).map_err(e2s)?;
+    let (d, st) = run_dist(cx, ch, part, 0, &psi0, &times, opts)?;
+    let s = if cx.me == 0 {
+        run_serial(ch, &psi0, &times, opts)?
+    } else {
+        Vec::new()
+    };
+    compare(cx, "xx-chain", &d, &s, TIER2)?;
+    check_agreement(
+        &mut cx.comm,
+        &[st.builds as u64, st.matvecs as u64, st.max_err.to_bits()],
+    )
+    .map_err(e2s)?;
+
+    let h = Xxz {
+        l: 14,
+        j: 1.0,
+        delta: 1.0,
+    };
+    let psi0 = neel(h.l);
+    let part = Partition::equal(h.n(), cx.np).map_err(e2s)?;
+    let (d, _) = run_dist(cx, h, part, 0, &psi0, &times, opts)?;
+    let s = if cx.me == 0 {
+        run_serial(h, &psi0, &times, opts)?
+    } else {
+        Vec::new()
+    };
+    compare(cx, "heisenberg-14", &d, &s, TIER2)?;
+    Ok(())
+}
+
+/// One halo part vs many parts (and an uneven partition): bitwise equal results.
+fn parts(cx: &mut Ctx) -> R {
+    let times = [0.7, 1.4];
+    let opts = KrylovOpts::new(25, 1e-10);
+    let h = Xxz {
+        l: 12,
+        j: 1.0,
+        delta: 0.5,
+    };
+    let psi0 = neel(h.l);
+    let part = Partition::equal(h.n(), cx.np).map_err(e2s)?;
+    let (a, _) = run_dist(cx, h, part.clone(), 0, &psi0, &times, opts)?;
+    let (b, _) = run_dist(cx, h, part, 97, &psi0, &times, opts)?;
+    // an uneven partition: PE p holds a share proportional to p + 1
+    let w: u64 = (1..=cx.np as u64).sum();
+    let mut off = vec![0u64];
+    for p in 0..cx.np as u64 {
+        off.push(if p + 1 == cx.np as u64 {
+            h.n()
+        } else {
+            off[p as usize] + h.n() * (p + 1) / w
+        });
+    }
+    let (c, _) = run_dist(
+        cx,
+        h,
+        Partition::from_offsets(off).map_err(e2s)?,
+        33,
+        &psi0,
+        &times,
+        opts,
+    )?;
+    if cx.me == 0 {
+        let da: Vec<u64> = a.iter().map(|v| digest(v)).collect();
+        let db: Vec<u64> = b.iter().map(|v| digest(v)).collect();
+        ensure!(da == db, "many halo parts differ from one part");
+        let dev = a
+            .iter()
+            .zip(&c)
+            .map(|(x, y)| max_diff(x, y))
+            .fold(0.0, f64::max);
+        println!(
+            "  parts: one vs 97-row parts bitwise equal; uneven partition deviates by {dev:.3e}"
+        );
+        ensure!(dev <= TIER2, "uneven partition deviates by {dev:e}");
+    }
+    Ok(())
+}
+
+/// Heat equation, against the exact discrete solution and the serial run.
+fn heat(cx: &mut Ctx) -> R {
+    let hs = Heat {
+        nx: 128,
+        ny: 100,
+        kappa: 0.1,
+    };
+    let (nx, ny) = (hs.nx as usize, hs.ny as usize);
+    let (hx, hy) = (1.0 / (nx + 1) as f64, 1.0 / (ny + 1) as f64);
+    let pi = std::f64::consts::PI;
+    let m: Vec<c64> = (0..nx * ny)
+        .map(|k| {
+            c64::new(
+                ((k % nx + 1) as f64 * pi * hx).sin() * ((k / nx + 1) as f64 * 2.0 * pi * hy).sin(),
+                0.0,
+            )
+        })
+        .collect();
+    let lam = hs.kappa
+        * (4.0 / (hx * hx) * (pi * hx / 2.0).sin().powi(2)
+            + 4.0 / (hy * hy) * (pi * hy).sin().powi(2));
+    let times = [0.01, 0.1, 0.3];
+    let opts = KrylovOpts::new(30, 1e-11).with_evolution(Evolution::Diffusive);
+    let part = Partition::equal(hs.n(), cx.np).map_err(e2s)?;
+    let (d, _) = run_dist(cx, hs, part, 0, &m, &times, opts)?;
+    if cx.me == 0 {
+        let mut err = 0.0f64;
+        for (o, t) in d.iter().zip(times) {
+            let f = (-t * lam).exp();
+            err = err.max(
+                o.iter()
+                    .zip(&m)
+                    .map(|(a, b)| (a - b * f).norm())
+                    .fold(0.0, f64::max),
+            );
+        }
+        println!("  heat2d: max |u - exact| = {err:.3e}");
+        ensure!(
+            err <= 1e-9,
+            "heat2d deviates from the exact solution by {err:e}"
+        );
+    }
+    let s = if cx.me == 0 {
+        run_serial(hs, &m, &times, opts)?
+    } else {
+        Vec::new()
+    };
+    compare(cx, "heat2d", &d, &s, TIER2)
+}
+
+/// One PE fails at its third product: every PE returns an error (Operator there, Remote elsewhere) within the time
+/// limit, and the team stays usable.
+fn fail(cx: &mut Ctx) -> R {
+    let ch = Chain {
+        n: 20_000,
+        j: 1.0,
+        mu: 0.0,
+    };
+    let part = Partition::equal(ch.n, cx.np).map_err(e2s)?;
+    let inner =
+        Distributed::new(&cx.team, ch, part.clone(), 0, HaloOpts::default()).map_err(e2s)?;
+    let pe = cx.np - 1;
+    let mut op = FailAt {
+        inner,
+        pe,
+        at: 3,
+        me: cx.me,
+        count: 0,
+    };
+    let psi0 = wave(ch.n as usize);
+    let r = op.inner.rows();
+    let mut psi = psi0[r.start as usize..r.end as usize].to_vec();
+    let t0 = Instant::now();
+    let res = Evolver::new(KrylovOpts::new(30, 1e-10))
+        .map_err(e2s)?
+        .evolve(
+            &mut op,
+            &mut cx.comm,
+            &mut psi,
+            &[1.0, 2.0],
+            |_, _, _, _| Ok(()),
+        );
+    let dt = t0.elapsed().as_secs_f64();
+    match (&res, cx.me == pe) {
+        (Err(KrylovError::Operator(OpError::Injected)), true)
+        | (Err(KrylovError::Remote), false) => {}
+        _ => return Err(format!("PE {}: unexpected {res:?}", cx.me)),
+    }
+    println!(
+        "  fail: PE {} returned {:?} after {dt:.3}s",
+        cx.me,
+        res.err().map(|e| e.to_string())
+    );
+    ensure!(dt < 30.0, "returned after {dt}s");
+    // the team is still usable
+    let s: Vec<c64> = (0..ch.n as usize)
+        .map(|i| c64::new(1.0 / (1.0 + i as f64), 0.0))
+        .collect();
+    run_dist(cx, ch, part, 0, &s, &[0.5], KrylovOpts::new(20, 1e-10)).map(|_| ())
+}
+
+/// n < P (some PEs own no rows): evolve with a checkpoint every step, load the last one, compare.
+fn empty(cx: &mut Ctx, dir: &Path) -> R {
+    if cx.np < 2 {
+        if cx.me == 0 {
+            println!("  empty: skipped (needs 2 or more PEs)");
+        }
+        return Ok(());
+    }
+    let ch = Chain {
+        n: (cx.np - 1) as u64,
+        j: 1.0,
+        mu: 0.3,
+    };
+    let part = Partition::equal(ch.n, cx.np).map_err(e2s)?;
+    let mut op =
+        Distributed::new(&cx.team, ch, part.clone(), 0, HaloOpts::default()).map_err(e2s)?;
+    let r = op.rows();
+    let psi0: Vec<c64> = (0..ch.n).map(|i| c64::new(1.0, i as f64)).collect();
+    let mut psi = psi0[r.start as usize..r.end as usize].to_vec();
+    let times = [0.3, 0.9];
+    let opts = KrylovOpts::new(8, 1e-12);
+    let cfg = CheckpointConfig::new(dir.join("empty"), 11);
+    let mut ck = Checkpointer::new(&mut cx.comm, cfg, r.start, psi.len(), ch.n, &opts, &times)
+        .map_err(e2s)?;
+    let mut last = Vec::new();
+    Evolver::new(opts)
+        .map_err(e2s)?
+        .evolve_resumable(
+            &mut op,
+            &mut cx.comm,
+            &mut psi,
+            &times,
+            None,
+            |op, _, _, p| {
+                if let Some(g) = op.halo.gather_to_root_c64(p)? {
+                    last = g;
+                }
+                Ok(())
+            },
+            |_, comm, at| Ok(ck.write(comm, &at, Some(b"empty"))?),
+        )
+        .map_err(e2s)?;
+    let mut back = vec![c64::new(0.0, 0.0); psi.len()];
+    match ck.load(&mut cx.comm, &mut back).map_err(e2s)? {
+        Resume::Resumed { cursor, .. } => ensure!(cursor.ti == times.len(), "cursor {cursor:?}"),
+        o => return Err(format!("expected Resumed, got {o:?}")),
+    }
+    ensure!(digest(&back) == digest(&psi), "loaded block differs");
+    if cx.me == 0 {
+        let s = run_serial(ch, &psi0, &times, opts)?;
+        let dev = max_diff(&last, &s[1]);
+        println!(
+            "  empty: n = {} on {} PEs, max deviation {dev:.3e}",
+            ch.n, cx.np
+        );
+        ensure!(dev <= TIER2, "deviation {dev:e}");
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ checkpoints
+
+type Problem = (Chain, Partition, Vec<c64>, Vec<f64>, KrylovOpts);
+
+fn ckpt_problem(np: usize) -> Result<Problem, String> {
+    let ch = Chain {
+        n: 40_000,
+        j: 1.0,
+        mu: 0.05,
+    };
+    let part = Partition::equal(ch.n, np).map_err(e2s)?;
+    let times: Vec<f64> = (1..=6).map(|k| k as f64 * 0.75).collect();
+    Ok((
+        ch,
+        part,
+        wave(ch.n as usize),
+        times,
+        KrylovOpts::new(10, 1e-9),
+    ))
+}
+
+/// A run with a checkpoint after every step. `stop_after`: return a callback error after that many checkpoints;
+/// `die_after`: exit the process right after that checkpoint (all PEs); `resume`: load first. Returns the digest of
+/// the final state (gathered) and of all outputs after the start.
+fn ckpt_run(
+    cx: &mut Ctx,
+    dir: &Path,
+    slots: Slots,
+    resume: bool,
+    stop_after: Option<u64>,
+    die_after: Option<u64>,
+) -> Result<Option<(u64, Vec<u64>)>, String> {
+    let (ch, part, psi0, times, opts) = ckpt_problem(cx.np)?;
+    let mut op = Distributed::new(&cx.team, ch, part, 0, HaloOpts::default()).map_err(e2s)?;
+    let r = op.rows();
+    let mut psi = psi0[r.start as usize..r.end as usize].to_vec();
+    let cfg = CheckpointConfig::new(dir, 0xc0ffee).with_slots(slots);
+    let mut ck = Checkpointer::new(&mut cx.comm, cfg, r.start, psi.len(), ch.n, &opts, &times)
+        .map_err(e2s)?;
+    let start: Option<(Cursor, KrylovStats)> = if resume {
+        match ck.load(&mut cx.comm, &mut psi).map_err(e2s)? {
+            Resume::Resumed { cursor, stats, .. } => Some((cursor, stats)),
+            o => return Err(format!("expected a checkpoint, got {o:?}")),
+        }
+    } else {
+        None
+    };
+    let mut outs = Vec::new();
+    let mut written = 0u64;
+    let team = cx.team.clone();
+    let res = Evolver::new(opts).map_err(e2s)?.evolve_resumable(
+        &mut op,
+        &mut cx.comm,
+        &mut psi,
+        &times,
+        start,
+        |op, _, _, p| {
+            if let Some(g) = op.halo.gather_to_root_c64(p)? {
+                outs.push(digest(&g));
+            }
+            Ok(())
+        },
+        |_, comm, at| {
+            ck.write(comm, &at, None)?;
+            written += 1;
+            if die_after == Some(written) {
+                // a kill right after a published checkpoint: no drops, no world teardown
+                comm.barrier()?;
+                team.barrier();
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                std::process::exit(42);
+            }
+            if stop_after == Some(written) {
+                return Err("stop".into());
+            }
+            Ok(())
+        },
+    );
+    match res {
+        Ok(_) => {}
+        Err(KrylovError::Callback(_)) | Err(KrylovError::Remote) if stop_after.is_some() => {
+            return Ok(None);
+        }
+        Err(e) => return Err(e.to_string()),
+    }
+    let g = op.halo.gather_to_root_c64(&psi).map_err(e2s)?;
+    Ok(Some((g.map(|v| digest(&v)).unwrap_or(0), outs)))
+}
+
+/// Stop after 3 checkpoints, resume in the same process, compare bitwise with an uninterrupted run; both slot modes.
+fn ckpt_inproc(cx: &mut Ctx, dir: &Path) -> R {
+    let full = ckpt_run(cx, &dir.join("full"), Slots::Two, false, None, None)?.ok_or("full")?;
+    for (name, slots) in [("two", Slots::Two), ("one", Slots::One)] {
+        let d = dir.join(name);
+        ensure!(
+            ckpt_run(cx, &d, slots, false, Some(3), None)?.is_none(),
+            "stop"
+        );
+        let (fin, outs) = ckpt_run(cx, &d, slots, true, None, None)?.ok_or("resume")?;
+        if cx.me == 0 {
+            ensure!(fin == full.0, "{name}: final state differs after resume");
+            ensure!(
+                full.1.ends_with(&outs),
+                "{name}: outputs after resume differ"
+            );
+            println!(
+                "  ckpt {name}: resumed after 3 checkpoints, {} outputs, bitwise equal",
+                outs.len()
+            );
+        }
+    }
+    cx.digest("ckpt-final", full.0);
+    Ok(())
+}
+
+/// The cross-process form: `full` (no resume), `die:K` (exit after checkpoint K), `resume`.
+fn ckpt(cx: &mut Ctx, dir: &Path, mode: &str) -> R {
+    let r = match mode {
+        "full" => ckpt_run(cx, dir, Slots::Two, false, None, None)?,
+        "resume" => ckpt_run(cx, dir, Slots::Two, true, None, None)?,
+        m => {
+            let k: u64 = m.strip_prefix("die:").ok_or("mode")?.parse().map_err(e2s)?;
+            ckpt_run(cx, dir, Slots::Two, false, None, Some(k))?
+        }
+    };
+    let (fin, _) = r.ok_or("no result")?;
+    cx.digest(&format!("ckpt-{mode}"), fin);
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ main
+
+fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
+    let dir = || -> Result<PathBuf, String> {
+        rest.first()
+            .map(PathBuf::from)
+            .ok_or("needs a directory".into())
+    };
+    match cmd {
+        "fold" => fold(cx),
+        "agree" => agree(cx),
+        "layout" => layout(cx),
+        "xx" => xx(cx),
+        "parts" => parts(cx),
+        "heat" => heat(cx),
+        "fail" => fail(cx),
+        "empty" => empty(cx, &dir()?),
+        "ckpt-inproc" => ckpt_inproc(cx, &dir()?),
+        "ckpt" => ckpt(
+            cx,
+            &dir()?,
+            rest.get(1).map(String::as_str).unwrap_or("full"),
+        ),
+        c => Err(format!("unknown subcommand {c}")),
+    }
+}
+
+#[lamellar::main]
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).take_while(|a| a != "--").collect();
+    let world: LamellarWorld = lamellar::LamellarWorldBuilder::new().build();
+    let team = world.team();
+    let (me, np) = (world.my_pe(), world.num_pes());
+    let comm = match TeamComm::new(&team) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("PE {me}: TeamComm: {e}");
+            std::process::exit(2);
+        }
+    };
+    let mut cx = Ctx { team, comm, me, np };
+    let (cmds, rest): (Vec<String>, Vec<String>) = match args.first().map(String::as_str) {
+        None | Some("all") => (
+            [
+                "fold",
+                "agree",
+                "layout",
+                "xx",
+                "parts",
+                "heat",
+                "fail",
+                "empty",
+                "ckpt-inproc",
+            ]
+            .map(String::from)
+            .to_vec(),
+            args.get(1).cloned().into_iter().collect(),
+        ),
+        Some(c) => (vec![c.to_string()], args[1..].to_vec()),
+    };
+    let mut failed = false;
+    for c in &cmds {
+        let t0 = Instant::now();
+        let r = run(&mut cx, c, &rest);
+        if let Err(e) = &r {
+            eprintln!("PE {me}: {c}: {e}");
+        }
+        let any = any_failed(&mut cx.comm, r.is_err()).unwrap_or(true);
+        if me == 0 {
+            println!(
+                "{} {c} np={np} ({:.2}s)",
+                if any { "FAIL" } else { "PASS" },
+                t0.elapsed().as_secs_f64()
+            );
+        }
+        failed |= any;
+    }
+    // drop order: library objects before the world
+    drop(cx);
+    drop(world);
+    if failed {
+        std::process::exit(1);
+    }
+}
