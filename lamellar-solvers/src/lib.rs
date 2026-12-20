@@ -10,8 +10,56 @@
 //!   `lamellar` feature [`comm::TeamComm`], a fixed-order all-reduce that gives the same bits on every PE and on every
 //!   Lamellar backend at a given PE count.
 //! - [`checkpoint`]: checkpoint/restart of a block-distributed vector, a cursor and statistics, with collective
-//!   refusal of a mismatched checkpoint.
-//! - [`dist`] (feature `lamellar`): block layouts, halo plans and a halo exchange over one Lamellar array.
+//!   refusal of a mismatched checkpoint; `write_blocks` / `load_blocks` for blocks of other element types (`u64`,
+//!   `f64`, ...) with the caller's identity entries.
+//!
+//! The [`comm::Comm`] all-reduce covers `f64` sums and, on the same transport, `u64` sum / max / or
+//! ([`comm::Comm::allreduce_u64`]).
+//! - [`layout`]: [`layout::Partition`] (arbitrary row offsets per PE, built collectively from local row counts with
+//!   [`layout::Partition::from_local_rows`]) and [`layout::BlockLayout`] (`ceil(n / P)` rows per PE).
+//! - [`dist`] (feature `lamellar`): halo plans and a halo exchange `Halo<T>` (any array element type, `width`
+//!   elements per row) over one Lamellar array, and `gather_to_root`.
+//!
+//! # Quick start (serial)
+//!
+//! ```
+//! use lamellar_solvers::c64;
+//! use lamellar_solvers::comm::SerialComm;
+//! use lamellar_solvers::krylov::{self, HermitianOperator, KrylovOpts};
+//! use std::convert::Infallible;
+//!
+//! /// The open tight-binding chain (hopping 1): one excitation of an XX spin chain.
+//! struct Chain(usize);
+//!
+//! impl HermitianOperator for Chain {
+//!     type Error = Infallible;
+//!     fn local_len(&self) -> usize {
+//!         self.0
+//!     }
+//!     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Infallible> {
+//!         for (i, yi) in y.iter_mut().enumerate() {
+//!             let left = if i > 0 { x[i - 1] } else { c64::new(0.0, 0.0) };
+//!             let right = x.get(i + 1).copied().unwrap_or_default();
+//!             *yi = left + right;
+//!         }
+//!         Ok(())
+//!     }
+//! }
+//!
+//! let mut psi = vec![c64::new(0.0, 0.0); 64];
+//! psi[32] = c64::new(1.0, 0.0);
+//! let opts = KrylovOpts::new(30, 1e-12);
+//! let stats = krylov::evolve(&mut Chain(64), &mut SerialComm, &mut psi, &[0.5, 1.0], opts, |_, _, t, p| {
+//!     let norm2: f64 = p.iter().map(|z| z.norm_sqr()).sum();
+//!     println!("t = {t}: |psi|^2 = {norm2:.15}");
+//!     Ok(())
+//! })?;
+//! assert!(stats.max_norm_drift < 1e-12);
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! The distributed form replaces [`comm::SerialComm`] by [`comm::TeamComm`] and reads remote rows through a
+//! `dist::Halo` inside `apply`; see the README and the `dist-tests` package of the repository.
 //!
 //! # Collective rules
 //!

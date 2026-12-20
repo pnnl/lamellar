@@ -3,8 +3,9 @@
 //!
 //! # Contract
 //!
-//! - **Collective.** [`Checkpointer::new`], [`Checkpointer::due`], [`Checkpointer::write`] and
-//!   [`Checkpointer::load`] are called by every PE, in the same order. Every error is agreed collectively: either
+//! - **Collective.** [`Checkpointer::new`] / [`Checkpointer::with_identity`], [`Checkpointer::due`],
+//!   [`Checkpointer::write`] / [`Checkpointer::write_blocks`] and [`Checkpointer::load`] / [`Checkpointer::load_blocks`]
+//!   are called by every PE or by none, in the same order. Every error is agreed collectively: either
 //!   every PE succeeds, or every PE returns an error (the PE where it happened returns the specific error; the others
 //!   return the same kind where it carries no data, else [`CkptError::Remote`]).
 //! - **Shared directory.** `dir` must be the same path on every PE and on a file system shared by all of them;
@@ -38,8 +39,9 @@
 //!                     times_hash, the cursor and the deterministic statistics (floats as hex bit patterns), the
 //!                     timings (decimal), app_len and app_crc32c; the last line is the CRC-32C of the lines before it
 //!   app.bin           the application blob (root), opaque to the library
-//!   pe00000.bin ...   one per PE: magic "LSCKPE01", then u64 LE: np, me, lo, len, n_global, scalar tag (1 = c64);
-//!                     the data (re, im as f64 LE); the CRC-32C (u32 LE) of everything before it
+//!   pe00000.bin ...   one per PE: magic "LSCKPE01", then u64 LE: np, me, lo, len, n_global, element tag (1 = c64,
+//!                     re and im as f64 LE; for write_blocks also 2 = f64, 3 = u64, 4 = i64, 5 = u32, 6 = i32, LE);
+//!                     the data; the CRC-32C (u32 LE) of everything before it
 //! ```
 //!
 //! # Write protocol
