@@ -1,0 +1,77 @@
+//! Generic distributed numerical solvers built on [Lamellar](https://github.com/pnnl/lamellar).
+//!
+//! Version 0.1 provides:
+//!
+//! - [`krylov`]: Lanczos propagation `psi(t) = exp(-i t H) psi(0)` ([`krylov::Evolution::Unitary`]) and
+//!   `psi(t) = exp(-t A) psi(0)` ([`krylov::Evolution::Diffusive`]) for a matrix-free Hermitian operator, with an a
+//!   posteriori step-size control, dense output at requested times, and resumable runs.
+//! - [`linalg::tridiag`]: a symmetric tridiagonal eigensolver (implicit QL with Wilkinson shifts).
+//! - [`comm`]: the [`comm::Comm`] trait (sum over the PEs of a team, barrier), [`comm::SerialComm`], and with the
+//!   `lamellar` feature [`comm::TeamComm`], a fixed-order all-reduce that gives the same bits on every PE and on every
+//!   Lamellar backend at a given PE count.
+//! - [`checkpoint`]: checkpoint/restart of a block-distributed vector, a cursor and statistics, with collective
+//!   refusal of a mismatched checkpoint.
+//! - [`dist`] (feature `lamellar`): block layouts, halo plans and a halo exchange over one Lamellar array.
+//!
+//! # Collective rules
+//!
+//! Every function documented as **collective** must be called by every PE of the team, in the same order, with the
+//! same arguments (except the PE-local blocks of vectors). The library makes every control decision from globally
+//! reduced values, which [`comm::Comm::allreduce_sum`] makes bitwise identical on every PE, so every PE takes the same
+//! branches and makes the same collective calls.
+//!
+//! **All or none.** A function or callback that makes collective calls must, on every PE, either complete all of the
+//! collective calls it would make on success, or make none of them, before it returns an error. The library then
+//! agrees on the error collectively (one all-reduce of an error flag), so that every PE returns: the PE that failed
+//! with its own error, the others with a `Remote` error. An error returned in the middle of a sequence of collective
+//! calls leaves the other PEs waiting in a collective that never completes.
+//!
+//! **One thread per PE.** On one PE, all calls into a [`comm::Comm`] or a `dist::Halo` must come from one thread at a
+//! time (native collectives match calls by their issue order). Calling from a rayon worker inside `pool.install` is
+//! fine. These are blocking calls: never call them from inside a Lamellar active message or async task.
+//!
+//! **Drop order (feature `lamellar`).** Drop every object that holds a Lamellar array or team handle
+//! ([`comm::TeamComm`], `dist::Halo`, application operators that own them) on every PE, before the
+//! `LamellarWorld`. Scope them inside the world (see the distributed examples).
+//!
+//! # Determinism
+//!
+//! See [`krylov`] for the full contract. In short, for a deterministic operator:
+//!
+//! - **Tier 1, bitwise:** for a fixed configuration (binary, PE count, block layout, rayon thread count or `par`
+//!   setting, Lamellar backend), repeated runs and killed-and-resumed runs give identical bits. Because
+//!   [`comm::TeamComm`] sums in PE order with its own algorithm, this holds across Lamellar backends at a fixed PE
+//!   count, and across thread counts.
+//! - **Tier 2, tolerance:** across PE counts and machines, results agree to rounding (local partial sums depend on the
+//!   block boundaries); the tests bound the difference (see the README).
+//! - **Tier 3**, bitwise across PE counts (binned or reproducible summation), is not provided in 0.1.
+#![deny(unsafe_code)]
+#![deny(unsafe_op_in_unsafe_fn)]
+#![deny(missing_docs)]
+#![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
+
+pub mod checkpoint;
+pub mod comm;
+#[cfg(feature = "lamellar")]
+pub mod dist;
+mod kernels;
+pub mod krylov;
+pub mod layout;
+pub mod linalg;
+
+/// The complex scalar of the vectors: `num_complex::Complex<f64>` (the same type that faer re-exports as `c64`).
+#[allow(non_camel_case_types)]
+pub type c64 = num_complex::Complex<f64>;
+
+/// The boxed error that callbacks return ([`krylov::KrylovError::Callback`]).
+pub type CallbackError = Box<dyn std::error::Error + Send + Sync + 'static>;
+
+/// Elements per chunk of every local reduction (dot products and norms). Partial sums over chunks of this many
+/// elements are added in chunk order, whatever the thread count; it is part of the determinism contract and is
+/// recorded in checkpoints.
+pub const VCHUNK: usize = 1 << 13;
+
+#[cfg(feature = "lamellar")]
+pub use lamellar;
+pub use num_complex;

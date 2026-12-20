@@ -1,0 +1,495 @@
+//! The checkpoint protocol (serial): round trip, kill/resume of a Krylov run bitwise, every refusal (ident, layout,
+//! options, times, format, checksums, element type), "kills" at every rename point in both slot modes (the
+//! `CrashPoint` hook leaves the files as a crash there would), stale-file cleanup, and the generic `write_blocks`.
+
+mod common;
+use common::*;
+use lamellar_solvers::c64;
+use lamellar_solvers::checkpoint::*;
+use lamellar_solvers::comm::SerialComm;
+use lamellar_solvers::krylov::*;
+use std::path::PathBuf;
+
+fn tmpdir(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("lsckpt-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+fn cfg(d: &PathBuf, slots: Slots) -> CheckpointConfig {
+    CheckpointConfig::new(d, 42)
+        .with_slots(slots)
+        .with_sync(false)
+}
+
+const TIMES: [f64; 6] = [0.0, 1.0, 2.0, 3.0, 4.0, 5.0];
+
+fn opts() -> KrylovOpts {
+    KrylovOpts::new(8, 1e-10)
+}
+
+/// A full run writing a checkpoint after every step with blob = number of outputs so far; returns the outputs.
+fn full_run(dir: Option<&PathBuf>, slots: Slots) -> Vec<(u64, Vec<(u64, u64)>)> {
+    let n = 50;
+    let mut psi = unit(n, 10);
+    let mut ck = dir.map(|d| {
+        Checkpointer::new(
+            &mut SerialComm,
+            cfg(d, slots),
+            0,
+            n,
+            n as u64,
+            &opts(),
+            &TIMES,
+        )
+        .unwrap()
+    });
+    let mut outs = Vec::new();
+    let outs_cell = std::cell::RefCell::new(&mut outs);
+    Evolver::new(opts())
+        .unwrap()
+        .evolve_resumable(
+            &mut Chain { n, j: 1.0, mu: 0.0 },
+            &mut SerialComm,
+            &mut psi,
+            &TIMES,
+            None,
+            |_, _, t, x| {
+                outs_cell.borrow_mut().push((t.to_bits(), bits(x)));
+                Ok(())
+            },
+            |_, c, s| {
+                if let Some(ck) = ck.as_mut() {
+                    let blob = (outs_cell.borrow().len() as u64).to_le_bytes();
+                    ck.write(c, &s, Some(&blob))?;
+                }
+                Ok(())
+            },
+        )
+        .unwrap();
+    outs
+}
+
+/// Outputs as (index, bit patterns of the state).
+type Outs = Vec<(u64, Vec<(u64, u64)>)>;
+
+/// Resume from the directory and finish; returns (resumed?, outputs after the cursor, blob count).
+fn resume(dir: &PathBuf, slots: Slots) -> (Resume, Outs) {
+    let n = 50;
+    let mut ck = Checkpointer::new(
+        &mut SerialComm,
+        cfg(dir, slots),
+        0,
+        n,
+        n as u64,
+        &opts(),
+        &TIMES,
+    )
+    .unwrap();
+    let mut psi = unit(n, 10);
+    let res = ck.load(&mut SerialComm, &mut psi).unwrap();
+    let start = match &res {
+        Resume::Resumed { cursor, stats, .. } => Some((*cursor, stats.clone())),
+        _ => {
+            psi = unit(n, 10);
+            None
+        }
+    };
+    let mut outs = Vec::new();
+    Evolver::new(opts())
+        .unwrap()
+        .evolve_resumable(
+            &mut Chain { n, j: 1.0, mu: 0.0 },
+            &mut SerialComm,
+            &mut psi,
+            &TIMES,
+            start,
+            |_, _, t, x| {
+                outs.push((t.to_bits(), bits(x)));
+                Ok(())
+            },
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+    (res, outs)
+}
+
+#[test]
+fn kill_and_resume_bitwise() {
+    let reference = full_run(None, Slots::Two);
+    for slots in [Slots::Two, Slots::One] {
+        let d = tmpdir(&format!("resume-{slots:?}"));
+        let all = full_run(Some(&d), slots);
+        assert_eq!(all, reference);
+        // the last checkpoint is after the last step: resuming finishes with no more outputs
+        let (res, more) = resume(&d, slots);
+        let Resume::Resumed {
+            app_state, step, ..
+        } = res
+        else {
+            panic!("{res:?}")
+        };
+        assert!(step >= 1);
+        assert_eq!(
+            u64::from_le_bytes(app_state.try_into().unwrap()) as usize,
+            reference.len()
+        );
+        assert!(more.is_empty());
+        // exactly one step directory remains
+        let steps: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with("step-"))
+            .collect();
+        assert_eq!(steps.len(), 1, "{steps:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+/// Write checkpoints at steps 1..=k of a run, the k-th with a crash point; then load and continue.
+fn crash_case(slots: Slots, at: CrashPoint) -> (Resume, bool) {
+    let d = tmpdir(&format!("crash-{slots:?}-{at:?}"));
+    let reference = full_run(None, slots);
+    let n = 50;
+    let mut ck = Checkpointer::new(
+        &mut SerialComm,
+        cfg(&d, slots),
+        0,
+        n,
+        n as u64,
+        &opts(),
+        &TIMES,
+    )
+    .unwrap();
+    let mut ck_crash = None;
+    let mut psi = unit(n, 10);
+    let mut step = 0;
+    let mut nout = 0usize;
+    let r = Evolver::new(opts()).unwrap().evolve_resumable(
+        &mut Chain { n, j: 1.0, mu: 0.0 },
+        &mut SerialComm,
+        &mut psi,
+        &TIMES,
+        None,
+        |_, _, _, _| {
+            nout += 1;
+            Ok(())
+        },
+        |_, c, s| {
+            step += 1;
+            if step < 2 {
+                ck.write(c, &s, Some(&[1u8]))?;
+            } else {
+                // the second checkpoint crashes
+                let mut k2 = Checkpointer::new(
+                    c,
+                    cfg(&d, slots).with_crash_point(at),
+                    0,
+                    n,
+                    n as u64,
+                    &opts(),
+                    &TIMES,
+                )?;
+                let r = k2.write(c, &s, Some(&[2u8]));
+                ck_crash = Some(r.is_err());
+                return Err(Box::new(std::io::Error::other("killed")));
+            }
+            Ok(())
+        },
+    );
+    assert!(r.is_err());
+    assert_eq!(ck_crash, Some(true), "the crash point fired");
+    // resume and finish: outputs after the resume point equal the uninterrupted run's
+    let (res, more) = resume(&d, slots);
+    let tail_ok =
+        reference.ends_with(&more) && (matches!(res, Resume::Resumed { .. }) || more == reference);
+    let _ = std::fs::remove_dir_all(&d);
+    (res, tail_ok)
+}
+
+#[test]
+fn crash_points_two_slots_always_leave_a_checkpoint() {
+    for at in [
+        CrashPoint::AfterBlocks,
+        CrashPoint::AfterDirRename,
+        CrashPoint::AfterLatestTmp,
+        CrashPoint::AfterLatestRename,
+    ] {
+        let (res, ok) = crash_case(Slots::Two, at);
+        let Resume::Resumed { app_state, .. } = &res else {
+            panic!("{at:?}: {res:?}")
+        };
+        // before LATEST is renamed the old checkpoint (blob 1) is current; after, the new one (blob 2)
+        let want = if at == CrashPoint::AfterLatestRename {
+            2
+        } else {
+            1
+        };
+        assert_eq!(app_state, &vec![want], "{at:?}");
+        assert!(ok, "{at:?}: bitwise continuation");
+    }
+}
+
+#[test]
+fn crash_points_one_slot() {
+    for at in [
+        CrashPoint::OneAfterLatestRemoved,
+        CrashPoint::OneAfterOldRemoved,
+        CrashPoint::AfterBlocks,
+        CrashPoint::AfterDirRename,
+        CrashPoint::AfterLatestTmp,
+    ] {
+        let (res, ok) = crash_case(Slots::One, at);
+        assert!(
+            matches!(res, Resume::NoValid { .. })
+                || (at == CrashPoint::OneAfterOldRemoved && res == Resume::Fresh),
+            "{at:?}: {res:?}"
+        );
+        assert!(ok, "{at:?}: restart from t = 0 reproduces the run");
+    }
+    let (res, ok) = crash_case(Slots::One, CrashPoint::AfterLatestRename);
+    assert!(matches!(res, Resume::Resumed { ref app_state, .. } if app_state == &vec![2u8]));
+    assert!(ok);
+}
+
+#[test]
+fn stale_tmp_is_cleaned_and_numbering_continues() {
+    let d = tmpdir("stale");
+    std::fs::create_dir_all(d.join(".step-000007.tmp")).unwrap();
+    std::fs::write(d.join("LATEST.tmp"), "junk").unwrap();
+    let all = full_run(Some(&d), Slots::Two);
+    assert!(!all.is_empty());
+    let names: Vec<_> = std::fs::read_dir(&d)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(!names.iter().any(|n| n.ends_with(".tmp")), "{names:?}");
+    assert!(
+        names
+            .iter()
+            .any(|n| n.starts_with("step-0000") && n.as_str() > "step-000007"),
+        "{names:?}"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn refusals() {
+    let d = tmpdir("refuse");
+    full_run(Some(&d), Slots::Two);
+    let n = 50usize;
+    let load = |c: CheckpointConfig, lo: u64, len: usize, ng: u64, o: KrylovOpts, t: &[f64]| {
+        let mut ck = Checkpointer::new(&mut SerialComm, c, lo, len, ng, &o, t).unwrap();
+        let mut psi = vec![c64::new(0.0, 0.0); len];
+        ck.load(&mut SerialComm, &mut psi)
+    };
+    let c = || cfg(&d, Slots::Two);
+    assert!(matches!(
+        load(
+            CheckpointConfig::new(&d, 43).with_sync(false),
+            0,
+            n,
+            n as u64,
+            opts(),
+            &TIMES
+        ),
+        Err(CkptError::OtherProblem)
+    ));
+    assert!(matches!(
+        load(c(), 0, n + 1, n as u64 + 1, opts(), &TIMES),
+        Err(CkptError::LayoutMismatch)
+    ));
+    assert!(matches!(
+        load(c(), 0, n, n as u64, KrylovOpts::new(9, 1e-10), &TIMES),
+        Err(CkptError::OptsMismatch)
+    ));
+    assert!(matches!(
+        load(
+            c(),
+            0,
+            n,
+            n as u64,
+            opts().with_reorth(Reorth::Adaptive { eta: 0.7 }),
+            &TIMES
+        ),
+        Err(CkptError::OptsMismatch)
+    ));
+    assert!(matches!(
+        load(c(), 0, n, n as u64, opts(), &[0.0, 1.0, 2.0, 3.0, 4.0, 5.5]),
+        Err(CkptError::TimesMismatch)
+    ));
+    // `par` does not change results and is not checked
+    assert!(matches!(
+        load(c(), 0, n, n as u64, opts().with_par(false), &TIMES),
+        Ok(Resume::Resumed { .. })
+    ));
+    // corrupt the PE block, the manifest, the blob
+    let latest = std::fs::read_to_string(d.join("LATEST")).unwrap();
+    let sd = d.join(latest.trim());
+    let pe = sd.join("pe00000.bin");
+    let mut b = std::fs::read(&pe).unwrap();
+    b[100] ^= 1;
+    std::fs::write(&pe, &b).unwrap();
+    assert!(matches!(
+        load(c(), 0, n, n as u64, opts(), &TIMES),
+        Err(CkptError::Checksum)
+    ));
+    b[100] ^= 1;
+    std::fs::write(&pe, &b[..b.len() - 1]).unwrap();
+    assert!(matches!(
+        load(c(), 0, n, n as u64, opts(), &TIMES),
+        Err(CkptError::Checksum)
+    ));
+    std::fs::write(&pe, &b).unwrap();
+    let app = sd.join("app.bin");
+    let a = std::fs::read(&app).unwrap();
+    std::fs::write(&app, [&a[..], &[0]].concat()).unwrap();
+    assert!(matches!(
+        load(c(), 0, n, n as u64, opts(), &TIMES),
+        Err(CkptError::Checksum)
+    ));
+    std::fs::write(&app, &a).unwrap();
+    let man = sd.join("manifest");
+    let m = std::fs::read_to_string(&man).unwrap();
+    std::fs::write(&man, m.replace("builds = ", "builds = 1")).unwrap();
+    assert!(matches!(
+        load(c(), 0, n, n as u64, opts(), &TIMES),
+        Err(CkptError::Checksum)
+    ));
+    // without the checksum line
+    std::fs::write(
+        &man,
+        m.lines()
+            .filter(|l| !l.starts_with("crc32c"))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .unwrap();
+    let r = load(c(), 0, n, n as u64, opts(), &TIMES);
+    assert!(matches!(r, Err(CkptError::Format(_))), "{r:?}");
+    // an unknown format with a valid checksum
+    let body: String = m
+        .lines()
+        .filter(|l| !l.starts_with("crc32c"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    let body = body.replace("lamellar-solvers-ckpt-1", "lamellar-solvers-ckpt-9");
+    std::fs::write(
+        &man,
+        format!("{body}crc32c = {:08x}\n", Crc32c::of(body.as_bytes())),
+    )
+    .unwrap();
+    assert!(matches!(
+        load(c(), 0, n, n as u64, opts(), &TIMES),
+        Err(CkptError::Format(_))
+    ));
+    std::fs::write(&man, &m).unwrap();
+    assert!(matches!(
+        load(c(), 0, n, n as u64, opts(), &TIMES),
+        Ok(Resume::Resumed { .. })
+    ));
+    // wrong psi length at load: an argument error
+    let mut ck = Checkpointer::new(&mut SerialComm, c(), 0, n, n as u64, &opts(), &TIMES).unwrap();
+    assert!(matches!(
+        ck.load(&mut SerialComm, &mut [c64::new(0.0, 0.0); 3]),
+        Err(CkptError::InvalidArgument(_))
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn generic_blocks_u64_keep_one() {
+    let d = tmpdir("blocks");
+    let id = vec![("field".to_string(), "p=2305843009213693951".to_string())];
+    let mut ck =
+        Checkpointer::with_identity(&mut SerialComm, cfg(&d, Slots::One), 0, 5, 5, id.clone())
+            .unwrap();
+    let mut out = [0u64; 5];
+    assert_eq!(
+        ck.load_blocks(&mut SerialComm, &mut out).unwrap(),
+        BlockResume::Fresh
+    );
+    let data = [1u64, u64::MAX, 3, 4, 5];
+    let state = vec![("iteration".to_string(), "17".to_string())];
+    ck.write_blocks(&mut SerialComm, &data, &state, Some(b"blob"))
+        .unwrap();
+    ck.write_blocks(&mut SerialComm, &data, &state, Some(b"blob2"))
+        .unwrap();
+    let mut ck2 =
+        Checkpointer::with_identity(&mut SerialComm, cfg(&d, Slots::One), 0, 5, 5, id.clone())
+            .unwrap();
+    match ck2.load_blocks(&mut SerialComm, &mut out).unwrap() {
+        BlockResume::Resumed {
+            state: s,
+            app_state,
+            step,
+        } => {
+            assert_eq!(s, state);
+            assert_eq!(app_state, b"blob2");
+            assert_eq!(step, 2);
+        }
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(out, data);
+    // another element type is refused
+    let mut f = [0.0f64; 5];
+    assert!(matches!(
+        ck2.load_blocks(&mut SerialComm, &mut f),
+        Err(CkptError::Format(_))
+    ));
+    // another identity is refused
+    let mut ck3 = Checkpointer::with_identity(
+        &mut SerialComm,
+        cfg(&d, Slots::One),
+        0,
+        5,
+        5,
+        vec![("field".into(), "p=7".into())],
+    )
+    .unwrap();
+    assert!(matches!(
+        ck3.load_blocks(&mut SerialComm, &mut out),
+        Err(CkptError::OptsMismatch)
+    ));
+    // reserved or malformed keys are refused before any file operation
+    assert!(matches!(
+        ck2.write_blocks(&mut SerialComm, &data, &[("step".into(), "1".into())], None),
+        Err(CkptError::InvalidArgument(_))
+    ));
+    assert!(matches!(
+        ck2.write_blocks(&mut SerialComm, &data, &[("a".into(), "x\ny".into())], None),
+        Err(CkptError::InvalidArgument(_))
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn due_policy() {
+    let d = tmpdir("due");
+    let mut ck = Checkpointer::new(
+        &mut SerialComm,
+        cfg(&d, Slots::Two),
+        0,
+        1,
+        1,
+        &opts(),
+        &TIMES,
+    )
+    .unwrap();
+    let p = CheckpointPolicy::every_steps(3);
+    let v: Vec<bool> = (0..6)
+        .map(|_| ck.due(&mut SerialComm, &p).unwrap())
+        .collect();
+    assert_eq!(v, [false, false, true, false, false, true]);
+    assert!(
+        ck.due(&mut SerialComm, &CheckpointPolicy::every_seconds(0.0))
+            .unwrap()
+    );
+    assert!(
+        !ck.due(&mut SerialComm, &CheckpointPolicy::every_seconds(1e9))
+            .unwrap()
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}

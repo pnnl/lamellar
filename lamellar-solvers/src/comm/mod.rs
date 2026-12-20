@@ -1,0 +1,355 @@
+//! Sums over the PEs of a team, barriers, and the collective agreement helpers built on them.
+//!
+//! [`Comm`] is the only communication the numerical modules need. [`SerialComm`] is the one-process case;
+//! [`TeamComm`] (feature `lamellar`) is a Lamellar team with a fixed-order all-reduce.
+//!
+//! # The reduction order
+//!
+//! [`Comm::allreduce_sum`] must give **bitwise identical** results on every PE (the library's control decisions
+//! depend on reduced values, so a last-bit difference between PEs would send them down different branches and leave
+//! them in mismatched collectives). [`TeamComm`] also fixes the summation order: element `i` of the result is the
+//! left fold, in PE order, of the PEs' contributions,
+//!
+//! ```text
+//! r[i] = ((x_0[i] + x_1[i]) + x_2[i]) + ... + x_{P-1}[i]
+//! ```
+//!
+//! independently of the buffer length, of the Lamellar backend and of the network. A serial left fold in the same
+//! order is the test oracle.
+
+// unsafe is allowed only in the `team` submodule (crate-level `deny(unsafe_code)`).
+
+#[cfg(feature = "lamellar")]
+mod team;
+#[cfg(feature = "lamellar")]
+pub use team::{ALLGATHER_MAX, CommStats, TeamComm};
+
+/// Errors of a [`Comm`] and of the agreement helpers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommError {
+    /// This process is not a member of the team.
+    NotInTeam,
+    /// [`check_agreement`]: value number `index` differs between PEs.
+    Disagreement {
+        /// position in the slice passed to [`check_agreement`]
+        index: usize,
+    },
+    /// A buffer longer than the communicator supports, or another argument error.
+    InvalidArgument(&'static str),
+    /// The runtime could not complete an operation (for example a transfer buffer that was still referenced).
+    Runtime(&'static str),
+    /// The communicator does not implement this operation (returned on every PE, before any collective call).
+    Unsupported(&'static str),
+}
+
+/// The element-wise operation of [`Comm::allreduce_u64`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ReduceOp {
+    /// wrapping sum (exact as long as the true sum is below 2^64)
+    Sum,
+    /// maximum
+    Max,
+    /// bitwise or
+    Or,
+}
+
+impl ReduceOp {
+    /// Apply the operation to two values.
+    pub fn apply(self, a: u64, b: u64) -> u64 {
+        match self {
+            ReduceOp::Sum => a.wrapping_add(b),
+            ReduceOp::Max => a.max(b),
+            ReduceOp::Or => a | b,
+        }
+    }
+}
+
+impl std::fmt::Display for CommError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CommError::NotInTeam => write!(f, "this PE is not a member of the team"),
+            CommError::Disagreement { index } => {
+                write!(f, "value {index} differs between PEs (check_agreement)")
+            }
+            CommError::InvalidArgument(s) => write!(f, "invalid argument: {s}"),
+            CommError::Runtime(s) => write!(f, "runtime error: {s}"),
+            CommError::Unsupported(s) => write!(f, "not supported by this communicator: {s}"),
+        }
+    }
+}
+
+impl std::error::Error for CommError {}
+
+/// Sum over the PEs of a team, and a barrier.
+///
+/// Every method is **collective**: all PEs of the team call it or none does, in the same order, with the same buffer
+/// length. On one PE, calls come from one thread at a time.
+pub trait Comm {
+    /// This PE's index in the team, `0..size()`.
+    fn rank(&self) -> usize;
+    /// Number of PEs in the team.
+    fn size(&self) -> usize;
+    /// In-place element-wise sum over all PEs.
+    ///
+    /// Postcondition: `buf` is bitwise identical on every PE. Implementations should also make the summation order
+    /// independent of anything but the team size (as [`TeamComm`] does), so that results are reproducible.
+    fn allreduce_sum(&mut self, buf: &mut [f64]) -> Result<(), CommError>;
+    /// Wait until every PE of the team has called `barrier`.
+    fn barrier(&mut self) -> Result<(), CommError>;
+    /// In-place element-wise reduction of integers over all PEs with `op`, in PE order (for `Sum` with wrapping, the
+    /// order does not matter: integer results are exact and independent of the backend). Postcondition: `buf` is
+    /// identical on every PE.
+    ///
+    /// [`TeamComm`] implements it on the same transport as [`Comm::allreduce_sum`]. The default returns
+    /// [`CommError::Unsupported`] on every PE without any collective call (so the all-or-none rule holds).
+    fn allreduce_u64(&mut self, buf: &mut [u64], op: ReduceOp) -> Result<(), CommError> {
+        let _ = (buf, op);
+        Err(CommError::Unsupported("allreduce_u64"))
+    }
+}
+
+/// The one-process communicator: the whole vector is local, the all-reduce is the identity, the barrier a no-op.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct SerialComm;
+
+impl Comm for SerialComm {
+    fn rank(&self) -> usize {
+        0
+    }
+    fn size(&self) -> usize {
+        1
+    }
+    fn allreduce_sum(&mut self, _buf: &mut [f64]) -> Result<(), CommError> {
+        Ok(())
+    }
+    fn barrier(&mut self) -> Result<(), CommError> {
+        Ok(())
+    }
+    fn allreduce_u64(&mut self, _buf: &mut [u64], _op: ReduceOp) -> Result<(), CommError> {
+        Ok(())
+    }
+}
+
+impl<C: Comm + ?Sized> Comm for &mut C {
+    fn rank(&self) -> usize {
+        (**self).rank()
+    }
+    fn size(&self) -> usize {
+        (**self).size()
+    }
+    fn allreduce_sum(&mut self, buf: &mut [f64]) -> Result<(), CommError> {
+        (**self).allreduce_sum(buf)
+    }
+    fn barrier(&mut self) -> Result<(), CommError> {
+        (**self).barrier()
+    }
+    fn allreduce_u64(&mut self, buf: &mut [u64], op: ReduceOp) -> Result<(), CommError> {
+        (**self).allreduce_u64(buf, op)
+    }
+}
+
+/// The serial oracle of [`Comm::allreduce_u64`]: the left fold with `op` of `parts` (one slice per PE, in PE order).
+pub fn left_fold_u64(parts: &[&[u64]], op: ReduceOp) -> Option<Vec<u64>> {
+    let (first, rest) = parts.split_first()?;
+    let mut acc = first.to_vec();
+    for p in rest {
+        if p.len() != acc.len() {
+            return None;
+        }
+        for (a, b) in acc.iter_mut().zip(p.iter()) {
+            *a = op.apply(*a, *b);
+        }
+    }
+    Some(acc)
+}
+
+/// The serial oracle of [`TeamComm`]'s order: the left fold of `parts` (one slice per PE, in PE order).
+///
+/// Returns `None` if `parts` is empty or the slices differ in length.
+pub fn left_fold(parts: &[&[f64]]) -> Option<Vec<f64>> {
+    let (first, rest) = parts.split_first()?;
+    let mut acc = first.to_vec();
+    for p in rest {
+        if p.len() != acc.len() {
+            return None;
+        }
+        for (a, b) in acc.iter_mut().zip(p.iter()) {
+            *a += *b;
+        }
+    }
+    Some(acc)
+}
+
+/// **Collective** (all PEs call it or none): has any PE failed? One all-reduce of a flag; the answer is the same on every PE.
+pub fn any_failed<C: Comm + ?Sized>(comm: &mut C, failed: bool) -> Result<bool, CommError> {
+    let mut b = [if failed { 1.0 } else { 0.0 }];
+    comm.allreduce_sum(&mut b)?;
+    Ok(b[0] > 0.5)
+}
+
+/// **Collective** (all PEs call it or none): which of `flags.len()` conditions hold on at least one PE (one all-reduce). Used to agree on the
+/// kind of an error.
+pub fn any_of<C: Comm + ?Sized>(comm: &mut C, flags: &[bool]) -> Result<Vec<bool>, CommError> {
+    let mut b: Vec<f64> = flags.iter().map(|&f| if f { 1.0 } else { 0.0 }).collect();
+    comm.allreduce_sum(&mut b)?;
+    Ok(b.iter().map(|&x| x > 0.5).collect())
+}
+
+/// 16-bit limbs of a u64, as exact f64 values.
+fn limbs(v: u64) -> [f64; 4] {
+    [
+        (v & 0xffff) as f64,
+        ((v >> 16) & 0xffff) as f64,
+        ((v >> 32) & 0xffff) as f64,
+        (v >> 48) as f64,
+    ]
+}
+
+/// A non-negative integer-valued f64 below 2^53 as an integer. All callers pass exact sums of small integers.
+fn exact_u128(x: f64) -> u128 {
+    if x.is_finite() && x >= 0.0 {
+        // exact: x is an integer below 2^53 (sums of at most 2^21 limbs or squared limbs)
+        x as u128
+    } else {
+        u128::MAX
+    }
+}
+
+/// **Collective** (all PEs call it or none): `value` as given on PE `root` (the other PEs' arguments are ignored). One all-reduce of four
+/// values; exact for any u64. Returns `InvalidArgument` (on every PE) if `root >= size()`.
+pub fn broadcast_u64<C: Comm + ?Sized>(
+    comm: &mut C,
+    root: usize,
+    value: u64,
+) -> Result<u64, CommError> {
+    if root >= comm.size() {
+        return Err(CommError::InvalidArgument("broadcast root out of range"));
+    }
+    let mut b = if comm.rank() == root {
+        limbs(value)
+    } else {
+        [0.0; 4]
+    };
+    comm.allreduce_sum(&mut b)?;
+    let mut v = 0u64;
+    for (k, x) in b.iter().enumerate() {
+        // each limb is an integer in 0..2^16 (only the root contributed)
+        let l = exact_u128(*x).min(0xffff) as u64;
+        v |= l << (16 * k);
+    }
+    Ok(v)
+}
+
+/// **Collective** (all PEs call it or none): check that every PE passed the same `values` (bit patterns; use `f64::to_bits` for floats).
+///
+/// One all-reduce of `8 * values.len()` doubles: per 16-bit limb the sum and the sum of squares, which are exact
+/// integers for up to 2^21 PEs. All PEs agree on a limb exactly when `sum^2 == P * sum_of_squares`. Since the reduced
+/// values are identical on every PE, every PE returns the same answer: `Ok(())`, or
+/// `Err(CommError::Disagreement { index })` with the first differing value. Every PE must pass a slice of the same
+/// length.
+pub fn check_agreement<C: Comm + ?Sized>(comm: &mut C, values: &[u64]) -> Result<(), CommError> {
+    if comm.size() <= 1 || values.is_empty() {
+        return Ok(());
+    }
+    if comm.size() >= 1 << 21 {
+        return Err(CommError::InvalidArgument(
+            "check_agreement supports up to 2^21 PEs",
+        ));
+    }
+    let mut b = Vec::with_capacity(8 * values.len());
+    for &v in values {
+        for l in limbs(v) {
+            b.push(l);
+            b.push(l * l);
+        }
+    }
+    comm.allreduce_sum(&mut b)?;
+    let p = comm.size() as u128;
+    for (i, ch) in b.as_chunks::<8>().0.iter().enumerate() {
+        for pair in ch.as_chunks::<2>().0 {
+            let (s, q) = (exact_u128(pair[0]), exact_u128(pair[1]));
+            if s == u128::MAX || q == u128::MAX || s * s != p * q {
+                return Err(CommError::Disagreement { index: i });
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A simulated team of P PEs inside one process, for testing the helpers: each "PE" is driven in turn by a
+    /// closure, and the reduction is the serial left fold of what they passed.
+    fn simulate<F: Fn(usize, &mut Vec<f64>)>(np: usize, f: F) -> Vec<f64> {
+        let parts: Vec<Vec<f64>> = (0..np)
+            .map(|p| {
+                let mut v = Vec::new();
+                f(p, &mut v);
+                v
+            })
+            .collect();
+        let refs: Vec<&[f64]> = parts.iter().map(|v| v.as_slice()).collect();
+        left_fold(&refs).unwrap()
+    }
+
+    #[test]
+    fn left_fold_order() {
+        let a = [1e16, 1.0];
+        let b = [1.0, 1e16];
+        let c = [-1e16, -1e16];
+        let r = left_fold(&[&a, &b, &c]).unwrap();
+        assert_eq!(r[0], ((1e16 + 1.0) + -1e16));
+        assert_eq!(r[1], ((1.0 + 1e16) + -1e16));
+        assert!(left_fold(&[]).is_none());
+        assert!(left_fold(&[&a[..], &a[..1]]).is_none());
+    }
+
+    #[test]
+    fn agreement_limbs() {
+        // equal values: sum^2 == P * sumsq for every limb
+        for &v in &[0u64, 1, u64::MAX, 0x1234_5678_9abc_def0] {
+            let r = simulate(5, |_, b| {
+                for l in limbs(v) {
+                    b.push(l);
+                    b.push(l * l);
+                }
+            });
+            for pair in r.as_chunks::<2>().0 {
+                let (s, q) = (exact_u128(pair[0]), exact_u128(pair[1]));
+                assert_eq!(s * s, 5 * q);
+            }
+        }
+        // one PE differs in one bit
+        let r = simulate(4, |p, b| {
+            let v = if p == 2 { 1u64 << 40 } else { 0 };
+            for l in limbs(v) {
+                b.push(l);
+                b.push(l * l);
+            }
+        });
+        let bad = r
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|pair| exact_u128(pair[0]).pow(2) != 4 * exact_u128(pair[1]));
+        assert!(bad);
+    }
+
+    #[test]
+    fn serial_comm_helpers() {
+        let mut c = SerialComm;
+        assert!(!any_failed(&mut c, false).unwrap());
+        assert!(any_failed(&mut c, true).unwrap());
+        assert_eq!(broadcast_u64(&mut c, 0, u64::MAX).unwrap(), u64::MAX);
+        assert_eq!(
+            broadcast_u64(&mut c, 1, 3),
+            Err(CommError::InvalidArgument("broadcast root out of range"))
+        );
+        check_agreement(&mut c, &[1, 2, 3]).unwrap();
+        assert_eq!(any_of(&mut c, &[true, false]).unwrap(), vec![true, false]);
+    }
+}

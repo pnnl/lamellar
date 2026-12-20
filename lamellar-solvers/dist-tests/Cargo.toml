@@ -1,0 +1,24 @@
+[package]
+name = "lamellar-solvers-dist-tests"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+description = "Distributed tests and examples of lamellar-solvers. It plays the application: it selects Lamellar's launcher and backends."
+
+[features]
+default = []
+ucx = ["lamellar/enable-ucx"]
+libfabric = ["lamellar/enable-libfabric"]
+rofi = ["lamellar/enable-rofi-c", "lamellar/rofi-pmix"]
+srun = ["lamellar/srun-launcher"]
+
+[dependencies]
+lamellar-solvers = { path = "..", features = ["lamellar"] }
+# default features: the vendored prterun launcher and the shmem backend
+lamellar = { version = "0.9.1", path = "../../lamellar-runtime" }
+rayon = "1.12.0"
+
+[[bin]]
+name = "solvers-dist"
+path = "src/bin/solvers-dist.rs"
