@@ -953,6 +953,8 @@ impl LamellarWorldBuilder {
     /// Specify the number of threads per PE to use for this execution (the Main thread is included in this count)
     ///
     /// With the default work stealing executor, a count of 1 runs the single thread executor (the main thread only).
+    /// There is then no worker thread: active messages sent to this PE, and the tasks it spawns, run only while the main
+    /// thread is inside a blocking call (`block()`, `block_on`, `wait_all`, `barrier`, ...).
     ///
     /// # Onesided Operation
     /// While calling `with_num_workers` is onesided and will not cause any issues if different PEs use different numbers of

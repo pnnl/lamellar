@@ -47,6 +47,12 @@
 //! - `LAMELLAR_PLACEMENT_REPORT` - set it (to anything) to print, on stderr, the cores each PE's executor threads were given and why
 //! - `LAMELLAR_THREADS` - The number of worker threads used within a lamellar PE, counting the main thread. [`set_num_threads`](crate::LamellarWorldBuilder::set_num_threads)
 //!   overrides it. A count is used as given, never reduced.
+//!     - The count includes the main thread: `LAMELLAR_THREADS=4` is the main thread plus 3 worker threads.
+//!     - `1` means no worker thread (the default `lamellar` executor runs as `single_thread`). Active messages sent to the
+//!       PE, and tasks it spawns, then run only while its main thread is inside a blocking call (`block()`,
+//!       `block_on`, `wait_all`, `barrier`, ...): a PE busy in its own computation does not serve other PEs' requests
+//!       until it blocks, so their operations on it wait that long. Use 2 or more where PEs must answer each other
+//!       while computing.
 //!     - unset -- [std::thread::available_parallelism] (the machine's cores, not the PE's share) if available, or else 4. With
 //!       8 unbound PEs on a 64-core node that is 64 polling threads per PE on 8 cores each, and the layout warning below says so
 //!     - `auto` -- the cores of this PE's share of the node after placement (see `LAMELLAR_NIC_NEAR`; it follows a launcher binding
