@@ -61,7 +61,7 @@
 //! |---|---|---|
 //! | rayon thread count, schedule, `par` | yes | every local reduction sums chunks of [`VCHUNK`](crate::VCHUNK) elements in chunk order |
 //! | kill and resume (same binary, PE count, layout) | yes | resumability above, plus an exact checkpoint of `psi`, the cursor and the deterministic statistics ([`crate::checkpoint`]) |
-//! | Lamellar backend at the same PE count | yes, with [`TeamComm`](crate::comm::TeamComm) | its all-reduce is a left fold in PE order on every backend |
+//! | Lamellar backend at the same PE count | yes, with `TeamComm` | its all-reduce is a left fold in PE order on every backend |
 //! | PE count, block layout | no (tier 2) | local partial sums depend on the block boundaries; results agree to rounding |
 //! | machine, OS, compiler, `target-cpu` | not promised | `sin`, `cos`, `exp` come from the platform's libm; codegen may differ |
 //! | `m`, `tol`, [`Reorth`], [`ErrorEstimate`], eigensolver | no | different algorithms |
@@ -169,6 +169,7 @@ pub fn apply_via_block<Op: HermitianOperator + ?Sized>(
 /// definition of `apply_block`), on every PE: `Ok(true)` on every PE if so. `x` is this PE's row-major
 /// `local_len x b` block (`Shape` otherwise, agreed). For an application's test suite: it makes the collective calls
 /// of one `apply_block(b)` and of `b` `apply`s.
+#[must_use = "`Ok(false)` means apply_block disagrees with the column loop over apply"]
 pub fn check_apply_block<Op: HermitianOperator, C: Comm + ?Sized>(
     op: &mut Op,
     comm: &mut C,
@@ -244,6 +245,7 @@ pub enum ErrorEstimate {
 /// ([`Evolver::new`]); not `Copy`, so that a field that is not `Copy` can be added later.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+#[must_use]
 pub struct KrylovOpts {
     /// Krylov dimension `m` (>= 1; useful range about 14-30).
     pub m: usize,
@@ -273,7 +275,6 @@ pub struct KrylovOpts {
 impl KrylovOpts {
     /// `Unitary`, `Full2`, `Leading`, `par = true`, `breakdown_rtol = 1e-13`, `out_rtol = 1e-12`, `bisect_iters = 60`,
     /// `check_agreement = false`.
-    #[must_use]
     pub fn new(m: usize, tol: f64) -> Self {
         Self {
             m,
@@ -289,61 +290,51 @@ impl KrylovOpts {
         }
     }
     /// Set [`Self::m`].
-    #[must_use]
     pub fn with_m(mut self, m: usize) -> Self {
         self.m = m;
         self
     }
     /// Set [`Self::tol`].
-    #[must_use]
     pub fn with_tol(mut self, tol: f64) -> Self {
         self.tol = tol;
         self
     }
     /// Set [`Self::par`].
-    #[must_use]
     pub fn with_par(mut self, par: bool) -> Self {
         self.par = par;
         self
     }
     /// Set [`Self::evolution`].
-    #[must_use]
     pub fn with_evolution(mut self, e: Evolution) -> Self {
         self.evolution = e;
         self
     }
     /// Set [`Self::reorth`].
-    #[must_use]
     pub fn with_reorth(mut self, r: Reorth) -> Self {
         self.reorth = r;
         self
     }
     /// Set [`Self::estimate`].
-    #[must_use]
     pub fn with_estimate(mut self, e: ErrorEstimate) -> Self {
         self.estimate = e;
         self
     }
     /// Set [`Self::breakdown_rtol`].
-    #[must_use]
     pub fn with_breakdown_rtol(mut self, r: f64) -> Self {
         self.breakdown_rtol = r;
         self
     }
     /// Set [`Self::out_rtol`].
-    #[must_use]
     pub fn with_out_rtol(mut self, r: f64) -> Self {
         self.out_rtol = r;
         self
     }
     /// Set [`Self::bisect_iters`].
-    #[must_use]
     pub fn with_bisect_iters(mut self, n: u32) -> Self {
         self.bisect_iters = n;
         self
     }
     /// Set [`Self::check_agreement`].
-    #[must_use]
     pub fn with_check_agreement(mut self, on: bool) -> Self {
         self.check_agreement = on;
         self
@@ -731,7 +722,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
             Ok(())
         })();
         // the agreement also checks the operator's layout (one all-reduce in all)
-        crate::layout::agree_entry(comm, local, &*op)?;
+        let _ = crate::layout::agree_entry(comm, local, &*op)?;
 
         let fresh = start.is_none();
         let (mut st, mut t, mut ti) = match start {

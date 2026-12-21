@@ -1,5 +1,5 @@
 //! Compressed sparse rows ([`CsrMatrix`]) over small integers or field elements, and (feature `lamellar`) their
-//! row distribution over a team ([`dist`]).
+//! row distribution over a team (`dist`).
 //!
 //! The module is shared with later floating-point solvers; nothing here depends on `modp`. In 0.1 it is compiled
 //! with the `modp` feature.

@@ -170,6 +170,7 @@ pub fn apply_via_block<F: PrimeField, Op: ModpOperator<F> + ?Sized>(
 /// **Collective.** Whether `op.apply_block(b, x, ..)` equals the column loop over `op.apply` (the definition of
 /// `apply_block`), on every PE: `Ok(true)` on every PE if so. `x` is this PE's row-major `local_len x b` block in
 /// the field's internal form (`Shape` otherwise, agreed). For an application's test suite.
+#[must_use = "`Ok(false)` means apply_block disagrees with the column loop over apply"]
 pub fn check_apply_block<F: PrimeField, Op: ModpOperator<F>, C: Comm + ?Sized>(
     op: &mut Op,
     comm: &mut C,
@@ -199,7 +200,7 @@ pub fn check_apply_block<F: PrimeField, Op: ModpOperator<F>, C: Comm + ?Sized>(
 
 /// The identity of an operator, recorded in Wiedemann checkpoints ([`WiedemannCheckpoint::new`]): the
 /// partition-independent [`MatrixId`](crate::modp::cert::MatrixId) of its matrix and a description of the other
-/// parameters (preconditioner, side, seed). A resume against another operator is refused.
+/// parameters (preconditioner, side, `precond_seed`). A resume against another operator is refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct OperatorIdent {
@@ -286,6 +287,7 @@ pub enum Projection {
 /// is `InvalidOpts` on the failing PE, `Remote` elsewhere).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+#[must_use]
 pub struct WiedemannOpts {
     /// What to read.
     pub target: Target,
@@ -311,7 +313,6 @@ pub struct WiedemannOpts {
 
 impl WiedemannOpts {
     /// Defaults: `b_u = b_v = 8`, seed 0, full length, divide-and-conquer BM, dense projection, `par = true`.
-    #[must_use]
     pub fn new(target: Target) -> Self {
         Self {
             target,
@@ -327,14 +328,12 @@ impl WiedemannOpts {
     }
 
     /// Set [`Self::target`].
-    #[must_use]
     pub fn with_target(mut self, t: Target) -> Self {
         self.target = t;
         self
     }
 
     /// Set both block sizes.
-    #[must_use]
     pub fn with_blocks(mut self, b_u: usize, b_v: usize) -> Self {
         self.block_left = b_u;
         self.block_right = b_v;
@@ -342,56 +341,48 @@ impl WiedemannOpts {
     }
 
     /// Set [`Self::block_left`].
-    #[must_use]
     pub fn with_block_left(mut self, b_u: usize) -> Self {
         self.block_left = b_u;
         self
     }
 
     /// Set [`Self::block_right`].
-    #[must_use]
     pub fn with_block_right(mut self, b_v: usize) -> Self {
         self.block_right = b_v;
         self
     }
 
     /// Set [`Self::seed`].
-    #[must_use]
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.seed = seed;
         self
     }
 
     /// Opt in to early termination after `k` stable terms (heuristic).
-    #[must_use]
     pub fn with_stable_steps(mut self, k: usize) -> Self {
         self.stable_steps = k;
         self
     }
 
     /// Set [`Self::max_steps`].
-    #[must_use]
     pub fn with_max_steps(mut self, max: Option<u64>) -> Self {
         self.max_steps = max;
         self
     }
 
     /// Set [`Self::bm`].
-    #[must_use]
     pub fn with_bm(mut self, bm: BmMethod) -> Self {
         self.bm = bm;
         self
     }
 
     /// Set [`Self::projection`].
-    #[must_use]
     pub fn with_projection(mut self, p: Projection) -> Self {
         self.projection = p;
         self
     }
 
     /// Set [`Self::par`].
-    #[must_use]
     pub fn with_par(mut self, par: bool) -> Self {
         self.par = par;
         self
@@ -472,7 +463,8 @@ impl BlockSequence {
 }
 
 /// A minimal right matrix generator `F(x)` (`b x b`, canonical residues): `coeffs[k * b * b + i * b + j]` is the
-/// coefficient of `x^k` of entry `(i, j)`, `k = 0..=degree`.
+/// coefficient of `x^k` of entry `(i, j)`, `k = 0..=degree`. The methods that take a field (`det`, `popov`, ...)
+/// need one over the generator's prime `p` (checked in debug builds); their results are canonical too.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MatrixGenerator {
     /// the prime
@@ -487,6 +479,11 @@ pub struct MatrixGenerator {
 
 impl MatrixGenerator {
     fn to_polymat<F: PrimeField>(&self, f: &F) -> poly::PolyMat<F::Elem> {
+        debug_assert_eq!(
+            f.modulus(),
+            self.p,
+            "MatrixGenerator: a field over another prime"
+        );
         let b = self.b;
         (0..b)
             .map(|j| {
@@ -869,7 +866,7 @@ where
         Ok(())
     })();
     // the agreement also checks the operator's layout (an inverted or misplaced range is a Shape error on that PE)
-    crate::layout::agree_entry(comm, local, &*op)?;
+    let _ = crate::layout::agree_entry(comm, local, &*op)?;
     let smp = Sampler::new(opts.seed);
     // U (local rows x b_u) and, unless resuming, X_0 = V[:, columns]
     let u: Vec<F::Elem> = match opts.projection {

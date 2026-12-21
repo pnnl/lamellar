@@ -100,6 +100,7 @@ pub enum CrashPoint {
 /// Where and how to checkpoint. Build with [`CheckpointConfig::new`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+#[must_use]
 pub struct CheckpointConfig {
     /// The directory (the same path on every PE, on a shared file system). Owned by the application; the library
     /// creates it and touches only the names listed in the [module documentation](self).
@@ -117,7 +118,6 @@ pub struct CheckpointConfig {
 
 impl CheckpointConfig {
     /// `Slots::Two`, `sync = true`, no crash point.
-    #[must_use]
     pub fn new(dir: impl Into<PathBuf>, ident: u64) -> Self {
         Self {
             dir: dir.into(),
@@ -128,19 +128,16 @@ impl CheckpointConfig {
         }
     }
     /// Set [`Self::slots`].
-    #[must_use]
     pub fn with_slots(mut self, s: Slots) -> Self {
         self.slots = s;
         self
     }
     /// Set [`Self::sync`].
-    #[must_use]
     pub fn with_sync(mut self, s: bool) -> Self {
         self.sync = s;
         self
     }
     /// Set [`Self::crash_at`] (testing only).
-    #[must_use]
     pub fn with_crash_point(mut self, c: CrashPoint) -> Self {
         self.crash_at = Some(c);
         self
@@ -150,6 +147,7 @@ impl CheckpointConfig {
 /// When to write. A checkpoint is due after a step if either condition holds.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 #[non_exhaustive]
+#[must_use]
 pub struct CheckpointPolicy {
     /// at least this many seconds since the last write (or since [`Checkpointer::new`]), by the root's clock
     pub every_s: Option<f64>,

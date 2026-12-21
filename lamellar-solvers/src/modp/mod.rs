@@ -11,7 +11,7 @@
 //!   the generator, the reading rules and resumable runs.
 //! - [`crt`]: CRT, symmetric lift, rational reconstruction (Wang and MQRR), vector CRT with a common denominator.
 //! - [`cert`]: certificates, verification, partition-independent digests, [`cert::RankRecord`].
-//! - [`dist`] (feature `lamellar`): the distributed product [`dist::DistSpmv`].
+//! - `dist` (feature `lamellar`): the distributed product `dist::DistSpmv`.
 //!
 //! # Exactness and determinism contract (design §6)
 //!
@@ -20,6 +20,17 @@
 //! global index), Lamellar backends (integer all-reduce of 32-bit limbs on the crate-owned path), machines and
 //! compilers (no inexact arithmetic in any value or decision), and kill / resume. Seeds, block sizes, the
 //! preconditioner and the prime change results only in the Monte Carlo sense.
+//!
+//! # Element representation
+//!
+//! `F::Elem` ([`field::PrimeField::Elem`]) is implementation-defined: a canonical residue for `Barrett31` and
+//! `Mersenne61`, the Montgomery form `a R mod p` for `Mont64`. It is used inside operator calls
+//! ([`wiedemann::ModpOperator::apply`] / `apply_block`, a halo inside one operator) and in containers typed by the
+//! field ([`elim::DenseMat`], [`spmm`] blocks); [`field::Sampler::nonzero_elem`] and `DenseMat::row` / `get` are
+//! field-typed producers. It is **never persisted, hashed, reduced by limbs, or compared across fields**. At every
+//! API boundary (results, cursors, checkpoints, certificates, [`elim::kernel_basis`], [`wiedemann::MatrixGenerator`])
+//! values are canonical `u64` residues in `0..p`, carried with their prime or tied to a field. Convert with
+//! [`field::PrimeField::to_canonical_slice`] and [`field::PrimeField::from_canonical_slice`].
 //!
 //! # Monte Carlo and Las Vegas (design §7)
 //!
@@ -32,7 +43,7 @@
 //! # The collective rule (design §4.9)
 //!
 //! Every collective here (`sparse::dist::DistCsr::from_local_rows`, `from_global`, `repartition`, `balanced_layout`,
-//! `redistribute_block`, [`dist::DistSpmv`] `new` / `apply` / `apply_t`, [`wiedemann::RankOperator::new`],
+//! `redistribute_block`, `dist::DistSpmv` `new` / `apply` / `apply_t`, `wiedemann::RankOperator::new`,
 //! [`wiedemann::ModpOperator::apply_block`], [`wiedemann::sequence`], [`wiedemann::block_wiedemann`] and
 //! `block_wiedemann_checkpointed`, and every checkpoint callback) follows **all PEs or none**: it either completes every
 //! collective call it makes on this PE, or makes none before returning `Err`. Argument checks are agreed (one

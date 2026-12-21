@@ -264,17 +264,22 @@ pub fn rref<F: PrimeField>(
     Ok((m, piv.iter().map(|&(_, c)| c as usize).collect()))
 }
 
-/// A kernel basis from the RREF: one vector per free column `j`, with 1 at `j`, 0 at the other free columns, and
-/// `-R[k][j]` at pivot column `k`. Canonical: the RREF is unique, so this basis is unique for a given matrix and
-/// column order.
-pub fn kernel_basis<F: PrimeField>(
-    m: DenseMat<F>,
-    par: bool,
-) -> Result<Vec<Vec<F::Elem>>, ElimError> {
+/// A kernel basis from the RREF, as canonical residues in `0..p`: one vector per free column `j`, with 1 at `j`, 0
+/// at the other free columns, and `-R[k][j]` at pivot column `k`. Canonical: the RREF is unique, so this basis is
+/// unique for a given matrix and column order. (A caller that feeds it back into field arithmetic converts with
+/// [`PrimeField::from_canonical_slice`].)
+pub fn kernel_basis<F: PrimeField>(m: DenseMat<F>, par: bool) -> Result<Vec<Vec<u64>>, ElimError> {
     let f = *m.field();
     let cols = m.cols();
     let (r, piv) = rref(m, par)?;
-    Ok(kernel_from_rref(&f, cols, &piv, |k, j| r.get(k, j)))
+    Ok(kernel_from_rref(&f, cols, &piv, |k, j| r.get(k, j))
+        .into_iter()
+        .map(|v| {
+            let mut c = vec![0u64; v.len()];
+            f.to_canonical_slice(&v, &mut c);
+            c
+        })
+        .collect())
 }
 
 /// Kernel vectors from a reduced echelon form given by `entry(k, j)` (row `k` has its leading 1 at `piv[k]`).
@@ -304,7 +309,7 @@ pub(crate) fn kernel_from_rref<F: PrimeField>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::modp::field::{Barrett31, Mersenne61, Sampler};
+    use crate::modp::field::{Barrett31, Mersenne61, Mont64, Sampler};
 
     fn rand_mat<F: PrimeField>(f: F, r: usize, c: usize, rank: usize, seed: u64) -> DenseMat<F> {
         // product of r x rank and rank x c random matrices
@@ -370,10 +375,29 @@ mod tests {
             for i in 0..8 {
                 let mut s = f.zero();
                 for (j, &vj) in v.iter().enumerate().take(11) {
-                    s = f.add(s, f.mul(m.get(i, j), vj));
+                    s = f.add(s, f.mul(m.get(i, j), f.from_u64(vj)));
                 }
                 assert_eq!(s, 0);
             }
         }
+    }
+
+    #[test]
+    fn kernel_basis_is_canonical_for_montgomery_form() {
+        // Mont64's internal form differs from the residue: the basis must be canonical (below p, the same
+        // residues as a canonical-form field over the same prime would give).
+        let p = 1_000_003;
+        let (fm, fb) = (Mont64::new(p).unwrap(), Barrett31::new(p).unwrap());
+        let vals: Vec<u64> = (0..6 * 9).map(|i| (i * i * 7 + 3) % 5).collect();
+        let km = kernel_basis(DenseMat::from_canonical(fm, 6, 9, &vals).unwrap(), false).unwrap();
+        let kb = kernel_basis(DenseMat::from_canonical(fb, 6, 9, &vals).unwrap(), false).unwrap();
+        assert!(!km.is_empty());
+        assert_eq!(km, kb);
+        assert!(km.iter().flatten().all(|&x| x < p));
+        let mut e = vec![0u64; 9];
+        fm.from_canonical_slice(&km[0], &mut e);
+        let mut back = vec![0u64; 9];
+        fm.to_canonical_slice(&e, &mut back);
+        assert_eq!(back, km[0]);
     }
 }

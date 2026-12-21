@@ -43,6 +43,7 @@ pub enum Transpose {
 /// Options of [`DistSpmv`] (by value to [`DistSpmv::new`], which keeps them).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+#[must_use]
 pub struct SpmvOpts {
     /// Vectors per product (block width `b`). 1 = SpMV.
     pub block: usize,
@@ -56,7 +57,6 @@ pub struct SpmvOpts {
 
 impl SpmvOpts {
     /// Width `block`, `ScatterAdd`, default get size, `par = true`.
-    #[must_use]
     pub fn new(block: usize) -> Self {
         Self {
             block,
@@ -67,28 +67,24 @@ impl SpmvOpts {
     }
 
     /// Set [`Self::block`].
-    #[must_use]
     pub fn with_block(mut self, block: usize) -> Self {
         self.block = block;
         self
     }
 
     /// Set [`Self::transpose`].
-    #[must_use]
     pub fn with_transpose(mut self, t: Transpose) -> Self {
         self.transpose = t;
         self
     }
 
     /// Set [`Self::get_piece`].
-    #[must_use]
     pub fn with_get_piece(mut self, n: usize) -> Self {
         self.get_piece = n;
         self
     }
 
     /// Set [`Self::par`].
-    #[must_use]
     pub fn with_par(mut self, par: bool) -> Self {
         self.par = par;
         self

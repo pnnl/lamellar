@@ -1,13 +1,13 @@
 //! Sums over the PEs of a team, barriers, and the collective agreement helpers built on them.
 //!
 //! [`Comm`] is the only communication the numerical modules need. [`SerialComm`] is the one-process case;
-//! [`TeamComm`] (feature `lamellar`) is a Lamellar team with a fixed-order all-reduce.
+//! `TeamComm` (feature `lamellar`) is a Lamellar team with a fixed-order all-reduce.
 //!
 //! # The reduction order
 //!
 //! [`Comm::allreduce_sum`] must give **bitwise identical** results on every PE (the library's control decisions
 //! depend on reduced values, so a last-bit difference between PEs would send them down different branches and leave
-//! them in mismatched collectives). [`TeamComm`] also fixes the summation order: element `i` of the result is the
+//! them in mismatched collectives). `TeamComm` also fixes the summation order: element `i` of the result is the
 //! left fold, in PE order, of the PEs' contributions,
 //!
 //! ```text
@@ -94,7 +94,7 @@ pub trait Comm {
     /// In-place element-wise sum over all PEs.
     ///
     /// Postcondition: `buf` is bitwise identical on every PE. Implementations should also make the summation order
-    /// independent of anything but the team size (as [`TeamComm`] does), so that results are reproducible.
+    /// independent of anything but the team size (as `TeamComm` does), so that results are reproducible.
     fn allreduce_sum(&mut self, buf: &mut [f64]) -> Result<(), CommError>;
     /// Wait until every PE of the team has called `barrier`.
     fn barrier(&mut self) -> Result<(), CommError>;
@@ -102,7 +102,7 @@ pub trait Comm {
     /// order does not matter: integer results are exact and independent of the backend). Postcondition: `buf` is
     /// identical on every PE.
     ///
-    /// [`TeamComm`] implements it on the same transport as [`Comm::allreduce_sum`]. The default returns
+    /// `TeamComm` implements it on the same transport as [`Comm::allreduce_sum`]. The default returns
     /// [`CommError::Unsupported`] on every PE without any collective call (so the all-or-none rule holds).
     fn allreduce_u64(&mut self, buf: &mut [u64], op: ReduceOp) -> Result<(), CommError> {
         let _ = (buf, op);
@@ -165,7 +165,7 @@ pub fn left_fold_u64(parts: &[&[u64]], op: ReduceOp) -> Option<Vec<u64>> {
     Some(acc)
 }
 
-/// The serial oracle of [`TeamComm`]'s order: the left fold of `parts` (one slice per PE, in PE order).
+/// The serial oracle of `TeamComm`'s order: the left fold of `parts` (one slice per PE, in PE order).
 ///
 /// Returns `None` if `parts` is empty or the slices differ in length.
 pub fn left_fold(parts: &[&[f64]]) -> Option<Vec<f64>> {

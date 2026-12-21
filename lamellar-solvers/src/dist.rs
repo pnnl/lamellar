@@ -256,6 +256,7 @@ impl<T: Dist + _ArrayOps + Copy + Default + 'static> HaloElem for T {}
 /// Options of a [`Halo`] (by value to [`Halo::new`], which keeps them).
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
+#[must_use]
 pub struct HaloOpts {
     /// Largest single get, in rows (default 2^20; 16 MiB of `c64`): bounds the runtime's transient buffers.
     pub get_piece: usize,
@@ -269,7 +270,6 @@ impl Default for HaloOpts {
 
 impl HaloOpts {
     /// Set [`Self::get_piece`] (at least 1).
-    #[must_use]
     pub fn with_get_piece(mut self, n: usize) -> Self {
         self.get_piece = n.max(1);
         self

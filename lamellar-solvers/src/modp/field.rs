@@ -110,6 +110,28 @@ pub trait PrimeField: Copy + Send + Sync + fmt::Debug + sealed::Sealed + 'static
     fn from_i64(&self, x: i64) -> Self::Elem;
     /// The residue in `0..p`.
     fn to_canonical(&self, a: Self::Elem) -> u64;
+    /// `out[i] = to_canonical(a[i])`: internal form to canonical residues, for results and persisted data.
+    ///
+    /// # Panics
+    /// If the lengths differ.
+    fn to_canonical_slice(&self, a: &[Self::Elem], out: &mut [u64]) {
+        assert_eq!(a.len(), out.len(), "to_canonical_slice: lengths differ");
+        for (o, &x) in out.iter_mut().zip(a) {
+            *o = self.to_canonical(x);
+        }
+    }
+    /// `out[i] = from_u64(a[i])`: canonical data (any `u64`, reduced mod `p`) to the internal form, for an
+    /// operator input.
+    ///
+    /// # Panics
+    /// If the lengths differ.
+    #[allow(clippy::wrong_self_convention)]
+    fn from_canonical_slice(&self, a: &[u64], out: &mut [Self::Elem]) {
+        assert_eq!(a.len(), out.len(), "from_canonical_slice: lengths differ");
+        for (o, &x) in out.iter_mut().zip(a) {
+            *o = self.from_u64(x);
+        }
+    }
     /// `a == 0`.
     fn is_zero(&self, a: Self::Elem) -> bool;
     /// `a + b`.

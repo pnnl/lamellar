@@ -50,6 +50,7 @@ impl From<CommError> for LayoutError {
 /// A partition of `0..n` into `P` contiguous ranges with arbitrary boundaries: PE `p` owns
 /// `offsets[p]..offsets[p + 1]`. Ranges may be empty.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[must_use]
 pub struct Partition {
     offsets: Vec<u64>,
 }

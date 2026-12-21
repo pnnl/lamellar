@@ -452,7 +452,7 @@ impl<F: PrimeField, V: ModpValue<F>> Products<F> for SerialProducts<V> {
     }
 }
 
-/// The options of [`RankOperator`], taken by value by [`RankOperator::serial`] and [`RankOperator::new`].
+/// The options of [`RankOperator`], taken by value by [`RankOperator::serial`] and `RankOperator::new`.
 ///
 /// Defaults: `Diagonal`, `precond_seed = 0`, `width = 0`, `par = true`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -466,10 +466,10 @@ pub struct RankOperatorOpts {
     pub precond_seed: u64,
     /// The native block width, a performance choice: [`apply_block`](ModpOperator::apply_block) accepts any `b`, in
     /// chunks of `width` columns. `0` = any width natively (serial), or the product's width (distributed: any other
-    /// value than 0 or the [`DistSpmv`](crate::modp::dist::DistSpmv) block is `InvalidOpts`).
+    /// value than 0 or the `DistSpmv` block is `InvalidOpts`).
     pub width: usize,
     /// Rayon in the serial products (results identical; ignored by the distributed backend, whose
-    /// [`SpmvOpts`](crate::modp::dist::SpmvOpts) has its own `par`).
+    /// `SpmvOpts` has its own `par`).
     pub par: bool,
 }
 
@@ -508,7 +508,7 @@ impl RankOperatorOpts {
 }
 
 /// The preconditioned square operator whose generator gives `rank(A)` (design §5.2), serial ([`RankOperator::serial`])
-/// or over a distributed product ([`RankOperator::new`], feature `lamellar`). For an `m x n` matrix with `m <= n` the
+/// or over a distributed product (`RankOperator::new`, feature `lamellar`). For an `m x n` matrix with `m <= n` the
 /// operator has size `m` (else the roles of `A` and `A^T` swap; no padding):
 ///
 /// ```text
