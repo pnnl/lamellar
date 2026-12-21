@@ -362,6 +362,10 @@ lamellar-libfabric-src = { path = "../communication_frameworks/libfabric-src" }
 # wrapper in communication_frameworks/libfabric. Remove this line once lamellar-libfabric 0.1.3 is published and the
 # lamellar-libfabric dependency above points at it.
 lamellar-libfabric = { path = "../communication_frameworks/libfabric" }
+# pmi: the in-repo pmi carries PMI-JOBID1 (PMI-1 job id env order; crates.io pmi 0.1.3 does not), so builds inside
+# this checkout use process_management/pmi. Remove this line once pmi 0.1.4 is published and the pmi dependency above
+# points at it.
+pmi = { path = "../process_management/pmi" }
 
 # --- Variant A: GitHub-hosted lamellar-repo (works from any checkout) ---
 # pmi = { git = "https://github.com/pnnl/lamellar", branch = "master" }
