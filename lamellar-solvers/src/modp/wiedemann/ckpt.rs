@@ -92,7 +92,8 @@ where
     let f = *op.field();
     let w = opts.block_right;
     let lr = op.local_range();
-    let nloc = (lr.end - lr.start) as usize;
+    // saturating: an inverted range is reported by the agreed check below, not by a panic on one PE
+    let nloc = lr.end.saturating_sub(lr.start) as usize;
     let mut buf = vec![0u64; nloc * w];
     let start = match ck.ck.load_blocks::<u64, C>(comm, &mut buf)? {
         BlockResume::Resumed {

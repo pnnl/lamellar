@@ -752,3 +752,126 @@ fn bench_bm() {
         }
     }
 }
+
+/// A communicator for `n` threads of one process (tests only): sums through shared slots and a barrier.
+struct ThreadComm {
+    rank: usize,
+    size: usize,
+    shared: std::sync::Arc<(std::sync::Mutex<Vec<Vec<u64>>>, std::sync::Barrier)>,
+}
+
+impl crate::comm::Comm for ThreadComm {
+    fn rank(&self) -> usize {
+        self.rank
+    }
+    fn size(&self) -> usize {
+        self.size
+    }
+    fn allreduce_sum(&mut self, buf: &mut [f64]) -> Result<(), crate::comm::CommError> {
+        // a left fold in rank order through the u64 slots, as TeamComm does
+        let (slots, bar) = &*self.shared;
+        slots
+            .lock()
+            .map_err(|_| crate::comm::CommError::Runtime("poisoned"))?[self.rank] =
+            buf.iter().map(|x| x.to_bits()).collect();
+        bar.wait();
+        {
+            let s = slots
+                .lock()
+                .map_err(|_| crate::comm::CommError::Runtime("poisoned"))?;
+            for (k, b) in buf.iter_mut().enumerate() {
+                *b = s
+                    .iter()
+                    .skip(1)
+                    .fold(f64::from_bits(s[0][k]), |a, v| a + f64::from_bits(v[k]));
+            }
+        }
+        bar.wait();
+        Ok(())
+    }
+    fn barrier(&mut self) -> Result<(), crate::comm::CommError> {
+        self.shared.1.wait();
+        Ok(())
+    }
+    fn allreduce_u64(
+        &mut self,
+        buf: &mut [u64],
+        op: crate::comm::ReduceOp,
+    ) -> Result<(), crate::comm::CommError> {
+        let (slots, bar) = &*self.shared;
+        slots
+            .lock()
+            .map_err(|_| crate::comm::CommError::Runtime("poisoned"))?[self.rank] = buf.to_vec();
+        bar.wait();
+        {
+            let s = slots
+                .lock()
+                .map_err(|_| crate::comm::CommError::Runtime("poisoned"))?;
+            for (k, b) in buf.iter_mut().enumerate() {
+                *b = s.iter().skip(1).fold(s[0][k], |a, v| op.apply(a, v[k]));
+            }
+        }
+        bar.wait();
+        Ok(())
+    }
+}
+
+/// An operator whose local range is inverted on one PE (finding A4).
+struct BadRange {
+    f: Mont64,
+    range: Range<u64>,
+}
+
+impl ModpOperator<Mont64> for BadRange {
+    type Error = OperatorError;
+    fn field(&self) -> &Mont64 {
+        &self.f
+    }
+    fn global_len(&self) -> u64 {
+        8
+    }
+    fn local_range(&self) -> Range<u64> {
+        self.range.clone()
+    }
+    fn apply_block(&mut self, _w: usize, x: &[u64], y: &mut [u64]) -> Result<(), OperatorError> {
+        y.copy_from_slice(x);
+        Ok(())
+    }
+}
+
+#[test]
+fn an_inverted_local_range_on_one_pe_is_reported_on_every_pe() {
+    let np = 2;
+    let shared = std::sync::Arc::new((
+        std::sync::Mutex::new(vec![Vec::new(); np]),
+        std::sync::Barrier::new(np),
+    ));
+    let hs: Vec<_> = (0..np)
+        .map(|rank| {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let mut comm = ThreadComm {
+                    rank,
+                    size: np,
+                    shared,
+                };
+                // PE 0 owns 0..4; PE 1 reports the inverted range 6..4
+                #[allow(clippy::reversed_empty_ranges)] // the point of the test
+                let range = if rank == 0 { 0..4 } else { 6..4 };
+                let mut op = BadRange {
+                    f: Mont64::new(P_BIG).unwrap(),
+                    range,
+                };
+                let opts = WiedemannOpts::new(Target::Rank).with_blocks(2, 2);
+                let r = sequence(&mut op, &mut comm, &opts, 0..2, None, |_, _| Ok(()));
+                match (rank, r) {
+                    (1, Err(ModpError::InvalidOpts(_))) | (0, Err(ModpError::Remote)) => true,
+                    (_, r) => panic!("PE {rank}: unexpected {:?}", r.map(|_| ())),
+                }
+            })
+        })
+        .collect();
+    for h in hs {
+        assert!(h.join().unwrap());
+    }
+}

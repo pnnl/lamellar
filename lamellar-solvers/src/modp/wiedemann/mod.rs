@@ -618,7 +618,8 @@ where
     let root = comm.rank() == 0;
     let n = op.global_len();
     let lr = op.local_range();
-    let nloc = (lr.end - lr.start) as usize;
+    // saturating: an inverted range is reported by the agreed check below, not by a panic on one PE
+    let nloc = lr.end.saturating_sub(lr.start) as usize;
     let (bu, bv) = (opts.block_left, opts.block_right);
     let w = columns.end.saturating_sub(columns.start);
     let len = opts.full_length(n);
