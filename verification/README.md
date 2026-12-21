@@ -7,7 +7,7 @@ here is shipped.
 |---|---|---|
 | `darc-model/` | [Stateright](https://crates.io/crates/stateright) 0.31.0: an explicit-state model of the cross-PE Darc protocols | phase 1 (sections 1-6) |
 | `darc-spin/` | [SPIN](https://spinroot.com) 6.5.2 / Promela: the same model, for liveness under fairness, plus a lock-only model | phase 2 (section 7) |
-| (later) | loom for the per-PE atomics (H-1 generation handshake, reference counts) on the real `darc.rs` | not started |
+| `darc-loom/` | [loom](https://crates.io/crates/loom) 0.7.3: the per-PE atomics and locking (reference counts, DARC-UPG2 guard, C1, the FIFO DistRwLock, the GRWD-T1 `block_on` loop), extracted from the runtime at `77320f1e` | phase 3 (section 8) |
 
 `darc-model` is a standalone crate with its own `Cargo.lock` and an empty `[workspace]` table, so it is not a member
 of the `lamellar-runtime` workspace. It builds on the pinned stable toolchain (`rust-toolchain.toml`, 1.100.0).
@@ -998,10 +998,122 @@ Large runs: `HASH` (pan `-w`), `STORE=hc4` (hash compaction), `MEMLIM`, `LIMIT` 
   a symmetry reduction over the non-zero PEs, bit-packed counters (`unsigned x : 2`) and partial-order reduction
   with local variables would be the first steps. Liveness at N=3 for the largest configurations (`conv-weak`,
   `conv-full`, `drop-sends2`) and the must-fail C1/C4/hardening ones was not run.
-- **loom** for the per-PE code: the atomics of upgrade/downgrade, the generation handshake and the count updates
-  that the models treat as atomic steps, on the real `darc.rs` once the darc-drop and glalock branches land.
+- **loom** for the per-PE code: done for the counts, the DARC-UPG2 guard, C1, the lock and `block_on` (section 8);
+  the generation handshake with a conversion running is still open (8.5).
 - **The fixed code.** Both models follow the fix descriptions; the C1 and C4 fixes and the DARC-UPG2 guard should
   be re-checked against the darc-drop branch's code once it lands (the guard's exact placement matters: the model
   checks own mode at both upgrade steps).
 - Strong fairness for several tasks at once (only the starving task's own was assumed), and the collective write
   lock (not modelled).
+
+## 8. loom: the per-PE code (phase 3, 20 Dec 2026)
+
+The Stateright and SPIN models treat each PE's counter updates as atomic steps. `darc-loom/` checks the other half:
+the interleavings of one PE's threads (user threads dropping, upgrading and receiving Darcs, the drop AM, lock and
+unlock AMs, the `block_on` loop) over the real sequence of atomic accesses. It is an extraction, not an
+instrumentation: the relevant runtime code at hardening-0.9 `77320f1e` (C1-C7, DARC-UPG2, GLA-SLOW1 fix A,
+GRWD-T1) copied into a standalone crate with loom's atomics, mutex, `AtomicWaker` and `UnsafeCell`.
+`darc-loom/MAPPING.md` links each item to its runtime file and line and lists what was left out.
+
+### 8.1 What is checked
+
+| Target | Scenarios | Properties |
+|---|---|---|
+| 1. Local counts and the DARC-UPG2 guard | `upg-vs-drop` (upgrade racing the last local drop; the upgraded Darc is read and sent to PE 1), `two-drops-upg` (two last-but-one drops and an upgrade at once), `arrive-upg-vs-drop` (the last drop, a Darc arriving from PE 1 and dropped, and an upgrade, all at once) | the drop AM is launched exactly once; no Darc is made or alive after the consensus has ended; no item read races or follows the free (loom `UnsafeCell` + sentinel); the header is released exactly once; no count underflow; PE 1 gets every credit back (else its drop hangs); every wait of the drop AM finishes |
+| 3. C1 threshold and increment order | `arrive-vs-drop` (a Darc from PE 1 arrives, is read and sent back while the last local Darc is dropped and the consensus runs) | as above, in particular: the consensus ends only with no live Darc on this PE |
+| 2. DistRwLock and the FIFO queue | `lock-w-w`, `lock-r-w`, `lock-r-r-w`, `lock-w-r-w`, `lock-r-w-r` (2-3 requests on the lock-owner PE), `lock-cancel` (a queued request's LockAm future dropped while another waits behind it), `lock-collective-vs-reader` (a 2-PE collective write with its watcher and both arrival barriers, racing a reader), `read-guard-clones` | mutual exclusion (ghost occupancy and loom race detection on the data); grants in arrival order (ghost tickets); no lost wakeup (loom reports a deadlock if every thread is parked); the lock free and the queue empty at the end; exactly one UnlockAm per read guard |
+| 4. GRWD-T1 `block_on` helps once | `block_on-yield` (single-thread executor, the future yields while waiting for an unlock AM that only `help` runs), `block_on-waker` (the future is woken by a worker thread at any point) | the loop finishes; the slot is never filled twice; no Runnable is left behind |
+
+PE 0 is modelled with threads; PE 1 is an environment that has already dropped its handles and takes part in each
+consensus barrier instantly from ghost counters. Each scenario has a must-fail twin with one fix removed (the
+DARC-UPG2 guard, the failed-upgrade credit, the C1 threshold, the C1 order, the GRWD-T1 help-once).
+
+### 8.2 Two loom limitations, and the workaround
+
+1. loom models a `SeqCst` load, store or RMW as `AcqRel` (loom README, "Unsupported features"). The DARC-UPG2
+   guard, the H-1 generation check and the C3 argument are store-then-load-of-the-other-location (Dekker) patterns
+   that hold only under SeqCst; under loom's model every Darc scenario reported a false use after free or a
+   consensus that ends with a live Darc. `src/sc.rs` puts an SC fence (which loom does model) before and after each
+   access, which for an all-SeqCst program gives exactly the sequentially consistent executions.
+2. **A loom defect:** an RMW (CAS or swap) on one thread racing a plain `store` on another can read the value from
+   before the store while being ordered after it. The storing thread then reads the RMW's value back, so the RMW
+   was not atomic. Found with minimal litmus tests (`tests/litmus.rs`, `store_vs_cas_plain_loom`,
+   `store_vs_cas_changing`, run with `--ignored`), with loom 0.7.3 and 0.7.2, with and without fences; RMW against
+   RMW is correct. The runtime has the pattern (`set_dropping`'s CAS against the drop AM's store of Dropped), and
+   loom reported a drop AM hang that cannot happen. `src/sc.rs` makes every store a swap with the result dropped
+   (a store under SeqCst). Worth reporting upstream; not done (no external posting from here).
+
+With the `loom-acqrel` feature the fences and the swap are left out, so the effect of both can be measured (8.3).
+
+The drop AM's consensus loop also needed a weak-fairness rule: an iteration in which no user thread moved is
+followed by a wait for some user thread to move. Without it loom explores schedules in which the AM repeats
+identical rounds while a message in flight is never delivered (the same fairness the SPIN results assume).
+
+### 8.3 Results
+
+| Check | Target | Expect | bound 1 | bound 2 | bound 3 | bound 4 | bound 5 |
+|---|---|---|---|---|---|---|---|
+| `upg-vs-drop` | 1 | pass | 10 it, 0.00 s | 49 it, 0.00 s | 390 it, 0.02 s | 1,581 it, 0.08 s | 5,229 it, 0.27 s |
+| `two-drops-upg` | 1 | pass | 23 it, 0.00 s | 268 it, 0.01 s | 3,104 it, 0.17 s | 28,354 it, 1.57 s | 228,367 it, 12.80 s |
+| `arrive-upg-vs-drop` | 1+3 | pass | 138 it, 0.01 s | 3,039 it, 0.23 s | 50,478 it, 3.86 s | 676,543 it, 52.60 s | 9,390,580 it, 741.54 s |
+| `upg-vs-drop/no-guard` | 1 | must fail | 15 it, 0.00 s, **CE** | 52 it, 0.00 s, **CE** | 168 it, 0.01 s, **CE** | 402 it, 0.02 s, **CE** |  |
+| `arrive-upg-vs-drop/no-credit` | 1 | pass | 138 it, 0.01 s | 3,039 it, 0.23 s | 49,985 it, 3.83 s | 652,428 it, 50.80 s |  |
+| `arrive-upg-vs-drop/no-guard-no-credit` | 1 | must fail | 221 it, 0.02 s | 266 it, 0.02 s, **CE** | 2,669 it, 0.19 s, **CE** | 18,337 it, 1.30 s, **CE** |  |
+| `arrive-vs-drop` | 3 | pass | 42 it, 0.00 s | 375 it, 0.03 s | 2,607 it, 0.18 s | 12,901 it, 0.89 s | 52,418 it, 3.63 s |
+| `arrive-vs-drop/old-threshold` | 3 | must fail | 50 it, 0.00 s | 77 it, 0.00 s, **CE** | 299 it, 0.02 s, **CE** | 933 it, 0.06 s, **CE** |  |
+| `arrive-vs-drop/old-order` | 3 | must fail | 46 it, 0.00 s | 79 it, 0.00 s, **CE** | 330 it, 0.02 s, **CE** | 1,104 it, 0.07 s, **CE** |  |
+| `lock-w-w` | 2 | pass | 6 it, 0.00 s | 24 it, 0.00 s | 83 it, 0.00 s | 228 it, 0.01 s |  |
+| `lock-r-w` | 2 | pass | 6 it, 0.00 s | 24 it, 0.00 s | 83 it, 0.00 s | 228 it, 0.01 s |  |
+| `lock-r-r-w` | 2 | pass | 27 it, 0.00 s | 478 it, 0.02 s | 5,829 it, 0.20 s | 52,095 it, 1.83 s | 356,047 it, 12.47 s |
+| `lock-w-r-w` | 2 | pass | 29 it, 0.00 s | 665 it, 0.02 s | 9,637 it, 0.34 s | 90,151 it, 3.22 s | 608,925 it, 21.49 s |
+| `lock-r-w-r` | 2 | pass | 26 it, 0.00 s | 463 it, 0.02 s | 5,860 it, 0.20 s | 52,620 it, 1.85 s | 358,918 it, 12.45 s |
+| `lock-cancel` | 2 | pass | 24 it, 0.00 s | 335 it, 0.01 s | 4,003 it, 0.13 s | 37,725 it, 1.28 s | 264,218 it, 8.93 s |
+| `lock-collective-vs-reader` | 2 | pass | 2,360 it, 0.08 s | 64,932 it, 2.32 s | 912,837 it, 32.54 s | 8,625,961 it, 312.17 s |  |
+| `read-guard-clones` | 2 | pass | 2 it, 0.00 s | 4 it, 0.00 s | 4 it, 0.00 s | 4 it, 0.00 s |  |
+| `block_on-yield` | 4 | pass | 3 it, 0.00 s | 5 it, 0.00 s | 6 it, 0.00 s | 6 it, 0.00 s | 6 it, 0.00 s |
+| `block_on-waker` | 4 | pass | 10 it, 0.00 s | 33 it, 0.00 s | 77 it, 0.00 s | 157 it, 0.00 s | 246 it, 0.00 s |
+| `block_on-yield/no-help-once` | 4 | must fail | 1 it, 0.00 s, **CE** | 1 it, 0.00 s, **CE** | 1 it, 0.00 s, **CE** | 1 it, 0.00 s, **CE** |  |
+| `block_on-waker/no-help-once` | 4 | pass | 10 it, 0.00 s | 33 it, 0.00 s | 77 it, 0.00 s | 157 it, 0.00 s |  |
+
+`it` = loom executions explored (iterations), wall time on one node (AMD EPYC 7543, loom is single-threaded),
+**CE** = counterexample (expected for every must-fail; at bound 1 three must-fails are not yet reached). Iteration
+counts are deterministic. Whole runs (all 21 checks): bound 1 0.13 s, bound 2 2.9 s, bound 3 42 s, bound 4 7 min 8 s
+(312 s of it `lock-collective-vs-reader`), peak RSS 3 MB, 9 MB, 88 MB and 810 MB. Bound 5 was run for the 10 checks
+expected to finish within 20 minutes, from the same source before `cargo fmt` (bounds 1-4 were rerun from the
+commit and gave the same iteration counts as before it). Bound-2 counterexample traces:
+`darc-loom/traces/mustfail-bound2.txt`.
+
+Without the workarounds (`--features loom-acqrel`, bound 2), 7 of the 15 checks that must pass report a
+counterexample: all five Darc checks (a false use after free, a consensus ending with a live Darc, or a hang) and
+both `block_on-waker` checks (a lost wake). The lock checks are unaffected (their state changes are made under the
+queue mutex). Every must-fail still fails. So for this code, loom without the SC workaround is not usable: it
+cannot tell the guarded code from the unguarded.
+
+### 8.4 Findings
+
+- **No bug in the runtime at 77320f1e** in the extracted code, at preemption bound 4 for every check and bound 5
+  for most. The DARC-UPG2 guard holds against every interleaving of upgrade, last drop, arrival and the drop AM;
+  the C1 order and threshold hold; the FIFO lock is mutually exclusive, FIFO, and loses no wakeup with 2-3 threads,
+  under cancellation and with a collective write; the `block_on` slot is never double-filled.
+- Every must-fail is found at preemption bound 2 or lower (bound 1 for the missing guard and GRWD-T1), with short
+  traces that match the Stateright counterexamples:
+  - no guard: the drop AM ends the consensus, then `upgrade` (still `valid`) makes a Darc;
+  - C1 old order: the arrival's `ref_cnt` increment is seen by iteration 1, iteration 2's threshold wait passes with
+    `local_cnt` 0 and its `send_finished` returns the credit, the snapshot window sees no change, and the loop ends
+    before the arrival's `local_cnt` increment (the Stateright trace, now on the real access order);
+  - C1 old threshold: the consensus ends while the arrived Darc is alive (and has just been sent to PE 1);
+  - GRWD-T1 removed: one execution suffices: the yielding future refills the slot every round and `help` never runs.
+- **The failed-upgrade credit is not needed on this PE once the guard is in** (`arrive-upg-vs-drop/no-credit`
+  passes up to bound 4). With the guard, a failed upgrade can bring `local_cnt` back to 0 only while the drop AM is
+  still before or inside the consensus loop, and the AM's next threshold wait is followed by `send_finished`; after
+  the consensus has ended no received reference is left to return. The credit stays useful as defence in depth.
+  Without the guard the credit matters (Stateright's N=2 hang), but loom stops at the earlier violation.
+- `block_on-waker/no-help-once` passes: the help-once matters only for a future that wakes itself.
+
+### 8.5 What is not extracted
+
+The H-1 generation handshake with a conversion running (the generation is read but never changes), team Darcs
+(`extra_cnt` 6), `release_unclaimed` (C3), `await_all` and the per-Darc barrier (PE 1 is instantaneous), the
+mode-word puts arriving late (C4), the requesting PE's side of the lock AMs, and async_task itself (the `block_on`
+check uses a re-implementation of its documented state machine). More than one PE with real threads would exceed
+loom's limit of 5 threads per model.

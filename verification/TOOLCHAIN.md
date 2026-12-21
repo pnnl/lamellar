@@ -1,7 +1,7 @@
 # Model-checking toolchain for the Darc protocols (VERIFY-DARC1)
 
-How to build and run the two models in this directory, how to read their output, and how to extend them. The
-results themselves are in `README.md` (sections 5 and 7). Everything here is internal development tooling: nothing
+How to build and run the two models and the loom checks in this directory, how to read their output, and how to
+extend them. The results themselves are in `README.md` (sections 5, 7 and 8). Everything here is internal development tooling: nothing
 is part of the `lamellar` crate, its dependency tree, or a release.
 
 Contents:
@@ -16,6 +16,7 @@ Contents:
 8. Running on a cluster through a batch job
 9. Expected run times and memory
 10. Pitfalls we hit
+11. The loom checks (`darc-loom/`)
 
 ## 1. Versions
 
@@ -49,9 +50,8 @@ The decision record, in short:
 - **Stateright** (Rust, explicit-state, BFS or DFS, multithreaded) for the cross-PE protocol: safety (`always`),
   reachability (`sometimes`) and a bounded `eventually`. The model is ordinary Rust, close to the code it describes,
   and builds on the pinned stable toolchain.
-- **loom** (later) for each PE's local atomics and locking code: it runs the real code under every interleaving
-  allowed by the C11 memory model. It waits until the darc-drop and glalock branches land, since they change the
-  same atomics.
+- **loom** for each PE's local atomics and locking code: it explores every interleaving of a few threads over an
+  extraction of the runtime code (section 11; loom's SeqCst handling needs the workaround described there).
 - **SPIN** (C, Promela) for liveness: LTL with weak fairness and acceptance-cycle search, which Stateright does not
   have. SPIN is also the tool MPI-Spin builds on, so it makes a comparison with MPI verification work direct.
 - Considered and not used now: shuttle (randomized and PCT scheduling of Rust code, good at finding bugs, not
@@ -434,3 +434,60 @@ Rules of thumb:
 - **Strong fairness is expensive in SPIN.** It must be written into the formula. Assuming it for one task is cheap;
   for every task at once the never-claim grows to thousands of states. Formulas with a `[]<>` antecedent can also
   make `pan -f` follow a very deep path before closing a cycle; those runs end as `FAIL(depth-limit)`.
+
+## 11. The loom checks (`darc-loom/`)
+
+### 11.1 Versions
+
+| Component | Version | Notes |
+|---|---|---|
+| Rust toolchain | 1.100.0 (stable) | `darc-loom/rust-toolchain.toml`, `rust-version = "1.100"` |
+| loom | 0.7.3 (released 8 Nov 2026) | pinned exactly, `loom = { version = "=0.7.3", features = ["futures"] }` (the `futures` feature gives `loom::future::{block_on, AtomicWaker}`) |
+| other dependencies | `darc-loom/Cargo.lock` | every locked version is at least two weeks older than the crate (several fresher transitive versions were pinned back with `cargo update -p <crate> --precise <version>`: generator 0.8.13, libc 0.2.191, smallvec 1.16.6, tracing 0.1.44, tracing-core 0.1.36, tracing-subscriber 0.3.23) |
+
+The extracted code follows hardening-0.9 `77320f1e`; `darc-loom/MAPPING.md` gives the file and line of each item.
+Like `darc-model`, the crate is standalone (empty `[workspace]`, own `Cargo.lock`). No `--cfg loom` is needed: the
+crate uses loom directly.
+
+### 11.2 Build and run
+
+```sh
+cd verification/darc-loom
+cargo build --release
+cargo test --release                      # every check at preemption bound 2 (about 3 s), plus the litmus tests
+cargo test --release --test litmus -- --ignored   # the two litmus tests that show the loom defect (they FAIL)
+./target/release/darc-loom list           # the checks, their target and expected outcome
+./target/release/darc-loom <check> <bound>
+./target/release/darc-loom all 3          # or pass / mustfail
+./run.sh 2 3 4                            # every check at each bound, RESULT lines only
+cargo build --release --features loom-acqrel   # loom's own SeqCst treatment, for comparison only
+```
+
+Each check prints `RESULT <name> bound=<b> iterations=<n> secs=<t> outcome=PASS|COUNTEREXAMPLE`, then for a
+counterexample the failure and the event trace of the failing execution (actor, event, value), then whether that
+was the expected outcome. `darc-loom` exits 1 on any unexpected outcome.
+
+- **Bound.** The second argument is loom's preemption bound (`LOOM_MAX_PREEMPTIONS` semantics; the program sets it
+  itself, the environment variable is not read). Blocking, joining and `yield_now` are not preemptions.
+- `LOOM_MAX_BRANCHES` (default here 100,000) caps the branches per execution.
+- `iterations` counts loom executions (one per call of the model closure); loom does not report states.
+- For a full loom log of one failing execution set `LOOM_LOG=1` (very verbose) and `LOOM_CHECKPOINT_FILE`.
+
+### 11.3 Times and bounds
+
+One node, AMD EPYC 7543 (loom uses one core). All checks: bound 2 3 s, bound 3 42 s, bound 4 7 min (5 min of it
+`lock-collective-vs-reader`, 8.6 M executions, 810 MB). Bound 5: the Darc checks up to about 15 min each. Table:
+README section 8.3. Each bound costs roughly 10x the previous one on the largest checks.
+
+### 11.4 Pitfalls
+
+- **loom's SeqCst is AcqRel, and an RMW can read past a racing plain store** (README 8.2). Use the wrappers in
+  `src/sc.rs` for every atomic the extracted code accesses with SeqCst; never use `loom::sync::atomic` directly in
+  extracted code, or false alarms come back.
+- **`yield_now` is a strong hint in loom**: the yielding thread is not run again until another thread has moved.
+  A yield at a point that is not a wait (for example at each team barrier) keeps the drop AM from running ahead
+  without preemptions and hides executions; yield only inside real wait loops.
+- **Stale builds on NFS.** A source edit from another machine was sometimes not seen by `cargo` on the compute node
+  (attribute caching), and an old binary ran. Touch the sources on the build node before `cargo build`
+  (`touch src/*.rs tests/*.rs`), or check the `Compiling darc-loom` line.
+- **Thread limit.** loom allows at most 5 threads per model, including the main thread; the largest scenario uses 4.

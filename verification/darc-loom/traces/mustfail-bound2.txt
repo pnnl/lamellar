@@ -1,0 +1,112 @@
+Counterexamples of the must-fail checks at preemption bound 2 (commit 87debc57, runtime extraction of 77320f1e).
+Format: step, actor, event, value. 'mode word differs' lines are the drop AM polling.
+
+RESULT upg-vs-drop/no-guard bound=2 iterations=52 secs=0.00 outcome=COUNTEREXAMPLE
+  failure: upgrade made a Darc after the drop consensus ended (DARC-UPG2)
+  trace of the failing execution:
+    0 main   drop Darc 0
+    1 main   set_dropping, previous mode 0
+    2 user   launch drop AM 0
+    3 am     start 0
+    4 am     wait_on_state 11
+    5 am     consensus iteration 1
+    6 am     threshold passed 0
+    7 am     snapshot total_local_cnt 1
+    8 am     snapshot total_ref_cnt[1] 0
+    9 am     pe0 outstanding 0
+   10 am     pe1 outstanding 0
+   11 am     consensus exit 0
+   12 am     wait_on_state 12
+   13 B      upgrade ok 0
+
+
+RESULT arrive-upg-vs-drop/no-guard-no-credit bound=2 iterations=266 secs=0.02 outcome=COUNTEREXAMPLE
+  failure: upgrade made a Darc after the drop consensus ended (DARC-UPG2)
+  trace of the failing execution:
+    0 main   drop Darc 0
+    1 main   set_dropping, previous mode 0
+    2 user   launch drop AM 0
+    3 R      from_network_darc 0
+    4 R      from_network_darc done 0
+    5 R      drop Darc 0
+    6 R      send_finished to pe 1
+    7 am     start 0
+    8 am     wait_on_state 11
+    9 am     consensus iteration 1
+   10 am     threshold passed 0
+   11 am     snapshot total_local_cnt 2
+   12 am     snapshot total_ref_cnt[1] 1
+   13 am     pe0 outstanding 1
+   14 am     pe1 outstanding 0
+   15 R      set_dropping, previous mode 11
+   16 am     consensus iteration 2
+   17 am     threshold passed 0
+   18 am     snapshot total_local_cnt 2
+   19 am     snapshot total_ref_cnt[1] 1
+   20 am     pe0 outstanding 0
+   21 am     pe1 outstanding 0
+   22 am     consensus exit 0
+   23 am     wait_on_state 12
+   24 B      upgrade ok 0
+
+
+RESULT arrive-vs-drop/old-threshold bound=2 iterations=77 secs=0.00 outcome=COUNTEREXAMPLE
+  failure: assertion `left == right` failed: drop consensus ended with 1 live Darc(s) on this PE (C1)
+  trace of the failing execution:
+    0 main   drop Darc 0
+    1 main   set_dropping, previous mode 0
+    2 user   launch drop AM 0
+    3 R      from_network_darc 0
+    4 am     start 0
+    5 am     wait_on_state 11
+    6 am     consensus iteration 1
+    7 am     threshold passed 0
+    8 am     snapshot total_local_cnt 2
+    9 am     snapshot total_ref_cnt[1] 1
+   10 am     pe0 outstanding 1
+   11 am     pe1 outstanding 0
+   12 R      from_network_darc done 0
+   13 R      deref item 0
+   14 R      send to pe1 0
+   15 am     consensus iteration 2
+   16 am     threshold passed 0
+   17 am     send_finished to pe 1
+   18 am     snapshot total_local_cnt 2
+   19 am     snapshot total_ref_cnt[1] 1
+   20 am     pe0 outstanding 0
+   21 am     pe1 outstanding 0
+   22 am     consensus exit 0
+
+
+RESULT arrive-vs-drop/old-order bound=2 iterations=79 secs=0.00 outcome=COUNTEREXAMPLE
+  failure: assertion `left == right` failed: drop consensus ended with 1 live Darc(s) on this PE (C1)
+  trace of the failing execution:
+    0 main   drop Darc 0
+    1 main   set_dropping, previous mode 0
+    2 user   launch drop AM 0
+    3 R      from_network_darc 0
+    4 am     start 0
+    5 am     wait_on_state 11
+    6 am     consensus iteration 1
+    7 am     threshold passed 0
+    8 am     snapshot total_local_cnt 1
+    9 am     snapshot total_ref_cnt[1] 1
+   10 am     pe0 outstanding 1
+   11 am     pe1 outstanding 0
+   12 R      ref_cnt[1] raised (old order) 1
+   13 am     consensus iteration 2
+   14 am     threshold passed 0
+   15 am     send_finished to pe 1
+   16 am     snapshot total_local_cnt 1
+   17 am     snapshot total_ref_cnt[1] 1
+   18 am     pe0 outstanding 0
+   19 am     pe1 outstanding 0
+   20 am     consensus exit 0
+
+
+RESULT block_on-yield/no-help-once bound=2 iterations=1 secs=0.00 outcome=COUNTEREXAMPLE
+  failure: hang: block_on never finishes (17 rounds; the future keeps yielding and help never runs)
+  trace of the failing execution:
+    0 net    unlock AM queued 0
+
+
