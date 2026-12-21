@@ -2209,7 +2209,7 @@ macro_rules! atomic_array_collectives {
             /// let array: AtomicArray<usize> = AtomicArray::new(&world, world.num_pes(), Distribution::Block).block();
             #[doc = concat!(" if let AtomicArray::", stringify!($array), "(array) = array {")]
             ///     world.barrier();
-            ///     let _result = unsafe { array.gather_all(0, array.num_elems_local()) }.block();
+            ///     let _result = unsafe { array.gather_all(0, 1) }.block();
             /// }
             ///```
             pub unsafe fn gather_all(&self, index: usize, len: usize) -> ArrayCollectiveAllGatherHandle<T> {
@@ -2273,7 +2273,7 @@ macro_rules! atomic_array_collectives {
             #[doc = concat!(" if let AtomicArray::", stringify!($array), "(array) = array {")]
             ///     world.barrier();
             ///     let buf = world.alloc_one_sided_mem_region::<usize>(world.num_pes());
-            ///     let _result = unsafe { array.gather_all_into_buffer(0, array.num_elems_local(), buf.into()) }.block();
+            ///     let _result = unsafe { array.gather_all_into_buffer(0, 1, buf.into()) }.block();
             /// }
             ///```
             pub unsafe fn gather_all_into_buffer<B: AsLamellarBuffer<T>>(
@@ -2343,7 +2343,7 @@ macro_rules! atomic_array_collectives {
             /// let array: AtomicArray<usize> = AtomicArray::new(&world, world.num_pes(), Distribution::Block).block();
             #[doc = concat!(" if let AtomicArray::", stringify!($array), "(array) = array {")]
             ///     world.barrier();
-            ///     let _result = unsafe { array.gather_at_pe(0, array.num_elems_local(), 0) }.block();
+            ///     let _result = unsafe { array.gather_at_pe(0, 1, 0) }.block();
             /// }
             ///```
             pub unsafe fn gather_at_pe(
@@ -2413,7 +2413,7 @@ macro_rules! atomic_array_collectives {
             #[doc = concat!(" if let AtomicArray::", stringify!($array), "(array) = array {")]
             ///     world.barrier();
             ///     let buf = world.alloc_one_sided_mem_region::<usize>(world.num_pes());
-            ///     let _result = unsafe { array.gather_at_pe_into_buffer(0, array.num_elems_local(), RootOrLamellarBuffer::Root(buf.into())) }.block();
+            ///     let _result = unsafe { array.gather_at_pe_into_buffer(0, 1, RootOrLamellarBuffer::Root(buf.into())) }.block();
             /// }
             ///```
             pub unsafe fn gather_at_pe_into_buffer<B: AsLamellarBuffer<T>>(

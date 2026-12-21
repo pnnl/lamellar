@@ -427,6 +427,12 @@ pub(crate) struct RegionCollective<T: Remote> {
     // region or an array covering the whole allocation, and non-zero on the PEs where a sub-array starts part-way in.
     // The `index` arguments below count from the window start; everything underneath works on the whole allocation.
     shift: usize,
+    // LI-08: the PEs hold different numbers of elements (an array whose length does not divide evenly), so a caller
+    // that passes its own `num_elems_local()` as the length gives each PE a different one. The native gathers trust
+    // that every PE passed the same length (each PE sized the result from its own and read that many elements from
+    // every peer: short PEs lost elements, long PEs got padding); the put/get algorithms compare the lengths (H-14) and
+    // panic on every PE instead, so the gathers take them for such an array.
+    uneven_counts: bool,
 }
 
 impl<T: Remote> RegionCollective<T> {
@@ -435,6 +441,7 @@ impl<T: Remote> RegionCollective<T> {
             base,
             region: CollSource::Region(region),
             shift: 0,
+            uneven_counts: false,
         }
     }
 
@@ -451,7 +458,14 @@ impl<T: Remote> RegionCollective<T> {
             base,
             region: CollSource::Array(source),
             shift,
+            uneven_counts: false,
         }
+    }
+
+    /// Marks the array's PEs as holding different numbers of elements (LI-08, see `uneven_counts`).
+    pub(crate) fn with_uneven_counts(mut self, uneven_counts: bool) -> Self {
+        self.uneven_counts = uneven_counts;
+        self
     }
 
     // a window index as an index into this PE's whole allocation
@@ -470,6 +484,20 @@ impl<T: Remote> RegionCollective<T> {
             sync_alloc,
             ticket: self.base.take_collective_ticket(),
         })
+    }
+
+    // `manual_ctx` for the gathers, whose PEs may pass different lengths: also `Some` for an array whose PEs hold
+    // different numbers of elements, so the lengths are checked (LI-08).
+    fn manual_ctx_gather(&self, kind: CollectiveOpKind) -> Option<ManualCtx> {
+        if self.uneven_counts
+            && let Some(sync_alloc) = self.base.get_collective_sync_alloc()
+        {
+            return Some(ManualCtx {
+                sync_alloc,
+                ticket: self.base.take_collective_ticket(),
+            });
+        }
+        self.manual_ctx(kind)
     }
 
     fn manual<R: Send + 'static>(
@@ -629,7 +657,7 @@ impl<T: Remote> RegionCollective<T> {
 
     pub(crate) fn gather_all(&self, index: usize, len: usize) -> CollectiveAllGatherOpHandle<T> {
         let index = self.at(index);
-        let Some(c) = self.manual_ctx(CollectiveOpKind::AllGather) else {
+        let Some(c) = self.manual_ctx_gather(CollectiveOpKind::AllGather) else {
             return self.base.gather_all(index, len);
         };
         let fut = boxed(run!(self, c, do_all_gather, (index, len)));
@@ -648,7 +676,7 @@ impl<T: Remote> RegionCollective<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> CollectiveAllGatherIntoBufferOpHandle<T, B> {
         let index = self.at(index);
-        let Some(c) = self.manual_ctx(CollectiveOpKind::AllGather) else {
+        let Some(c) = self.manual_ctx_gather(CollectiveOpKind::AllGather) else {
             return self.base.gather_all_into_buffer(index, len, buffer);
         };
         let fut = boxed(run!(self, c, do_all_gather_in_buffer, (index, len, buffer)));
@@ -667,7 +695,7 @@ impl<T: Remote> RegionCollective<T> {
         root_pe: usize,
     ) -> CollectiveGatherOpHandle<T> {
         let index = self.at(index);
-        let Some(c) = self.manual_ctx(CollectiveOpKind::Gather) else {
+        let Some(c) = self.manual_ctx_gather(CollectiveOpKind::Gather) else {
             return self.base.gather(index, len, root_pe);
         };
         let fut = boxed(run!(self, c, do_gather, (index, len, root_pe)));
@@ -686,7 +714,7 @@ impl<T: Remote> RegionCollective<T> {
         root_or_buffer: RootOrLamellarBuffer<T, B>,
     ) -> CollectiveGatherIntoBufferOpHandle<T, B> {
         let index = self.at(index);
-        let Some(c) = self.manual_ctx(CollectiveOpKind::Gather) else {
+        let Some(c) = self.manual_ctx_gather(CollectiveOpKind::Gather) else {
             return self.base.gather_into_buffer(index, len, root_or_buffer);
         };
         let fut = boxed(run!(

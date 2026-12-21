@@ -755,6 +755,10 @@ name = "gather_all_test"
 path = "tests/array/collective/gather_all_test.rs"
 
 [[example]]
+name = "gather_uneven_test"
+path = "tests/array/collective/gather_uneven_test.rs"
+
+[[example]]
 name = "alltoall_test"
 path = "tests/array/collective/alltoall_test.rs"
 
