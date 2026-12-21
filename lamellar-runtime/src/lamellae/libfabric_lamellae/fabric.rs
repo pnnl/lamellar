@@ -302,6 +302,24 @@ pub(crate) mod lf_diag {
     }
 }
 
+/// `FI_MR_RELAXED_ORDERING` (rdma/fi_domain.h, libfabric 1.11+); the verbs provider maps it to
+/// `IBV_ACCESS_RELAXED_ORDERING` when rdma-core has it, and other providers ignore it.
+const FI_MR_RELAXED_ORDERING: u64 = 1 << 42;
+
+/// Flags for this backend's memory registrations: `FI_MR_RELAXED_ORDERING` when `LAMELLAR_LF_MR_RELAXED_ORDERING` is
+/// set to 1 (see `env_var.rs`), else none (the previous behaviour). LF-BW1: on AMD EPYC hosts without PCIe relaxed
+/// ordering, concurrent RDMA reads from many processes of a node land at about a fifth of line rate (UCX turns relaxed
+/// ordering on for these CPUs by default).
+fn mr_reg_flags() -> u64 {
+    static FLAGS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *FLAGS.get_or_init(
+        || match std::env::var("LAMELLAR_LF_MR_RELAXED_ORDERING").as_deref() {
+            Ok("1") | Ok("true") | Ok("yes") => FI_MR_RELAXED_ORDERING,
+            _ => 0,
+        },
+    )
+}
+
 #[cold]
 fn post_retry_tick(watch: &mut Option<crate::lamellae::comm::PeerWatch>, what: &str) {
     lf_diag::EAGAIN.fetch_add(1, Ordering::Relaxed);
@@ -3057,7 +3075,7 @@ impl OptOfi {
                     | libfabric_sys::FI_REMOTE_WRITE) as u64,
                 0,
                 mr_key,
-                0,
+                mr_reg_flags(),
                 mr.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -3216,7 +3234,7 @@ impl OptOfi {
                     | libfabric_sys::FI_REMOTE_WRITE) as u64,
                 0,
                 mr_key,
-                0,
+                mr_reg_flags(),
                 mr.as_mut_ptr(),
                 std::ptr::null_mut(),
             );
@@ -3343,7 +3361,7 @@ impl OptOfi {
                     | libfabric_sys::FI_REMOTE_WRITE) as u64,
                 0,
                 mr_key,
-                0,
+                mr_reg_flags(),
                 mr.as_mut_ptr(),
                 std::ptr::null_mut(),
             );

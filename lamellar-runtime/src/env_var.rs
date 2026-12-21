@@ -87,6 +87,11 @@
 //!       libfabric backends 1 B and 16 MiB (larger buffers are staged in an exact-size block of the runtime heap).
 //!     - `LAMELLAR_RDMA_STAGING_POOL` - the most registered memory in bytes the staging pool may hold. Default: ucx and
 //!       ucx-basic 256 MiB; libfabric backends half of `LAMELLAR_HEAP_SIZE`
+//! - `LAMELLAR_LF_MR_RELAXED_ORDERING` - (libfabric backend) set to `1` to register the backend's memory with PCIe
+//!   relaxed ordering (`FI_MR_RELAXED_ORDERING`; verbs only). On AMD EPYC hosts it lifts concurrent inter-node gets
+//!   from many PEs per node from about 2 GB/s to line rate per node; UCX already does this there by default. Relaxed
+//!   ordering lets the NIC write incoming data to memory out of order, so only completion-based delivery stays
+//!   ordered: code that polls memory for a flag written by a separate put is not covered. Default: off.
 //! - `LAMELLAR_DEADLOCK_WARNING_TIMEOUT` - the timeout in seconds before a deadlock warning is printed. Defaults to 600, set to 0 to disable. Note this does not cause your application to terminate
 //! - `LAMELLAR_AM_GROUP_BATCH_SIZE` - The maximum number of sub messages that will be sent in a single AMGroup Active Message, default: 10000
 //! - `LAMELLAR_BLOCKING_CALL_WARNING` - flag used to print warnings when users call barriers on worker threads. Default: true
