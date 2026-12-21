@@ -66,7 +66,7 @@ mod pmbasis;
 mod poly;
 
 pub use ckpt::WiedemannCheckpoint;
-pub use operator::{OperatorError, RankOperator, butterfly_switch_count};
+pub use operator::{OperatorError, RankOperator, RankOperatorOpts, butterfly_switch_count};
 
 use super::field::{PrimeField, Sampler};
 use super::{ModpError, ModpFailure};

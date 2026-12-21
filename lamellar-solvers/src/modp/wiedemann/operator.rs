@@ -452,6 +452,61 @@ impl<F: PrimeField, V: ModpValue<F>> Products<F> for SerialProducts<V> {
     }
 }
 
+/// The options of [`RankOperator`], taken by value by [`RankOperator::serial`] and [`RankOperator::new`].
+///
+/// Defaults: `Diagonal`, `precond_seed = 0`, `width = 0`, `par = true`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[must_use]
+pub struct RankOperatorOpts {
+    /// The preconditioner (default [`Preconditioner::Diagonal`]).
+    pub precond: Preconditioner,
+    /// The seed of the preconditioner's random parameters (streams `D1`, `D2`, `BF`); part of the operator
+    /// identity. Independent of the projection seed of [`WiedemannOpts`](super::WiedemannOpts).
+    pub precond_seed: u64,
+    /// The native block width, a performance choice: [`apply_block`](ModpOperator::apply_block) accepts any `b`, in
+    /// chunks of `width` columns. `0` = any width natively (serial), or the product's width (distributed: any other
+    /// value than 0 or the [`DistSpmv`](crate::modp::dist::DistSpmv) block is `InvalidOpts`).
+    pub width: usize,
+    /// Rayon in the serial products (results identical; ignored by the distributed backend, whose
+    /// [`SpmvOpts`](crate::modp::dist::SpmvOpts) has its own `par`).
+    pub par: bool,
+}
+
+impl Default for RankOperatorOpts {
+    fn default() -> Self {
+        Self {
+            precond: Preconditioner::Diagonal,
+            precond_seed: 0,
+            width: 0,
+            par: true,
+        }
+    }
+}
+
+impl RankOperatorOpts {
+    /// Set the preconditioner.
+    pub fn with_precond(mut self, precond: Preconditioner) -> Self {
+        self.precond = precond;
+        self
+    }
+    /// Set the preconditioner seed.
+    pub fn with_precond_seed(mut self, seed: u64) -> Self {
+        self.precond_seed = seed;
+        self
+    }
+    /// Set the native block width (`0` = any).
+    pub fn with_width(mut self, width: usize) -> Self {
+        self.width = width;
+        self
+    }
+    /// Set rayon in the serial products.
+    pub fn with_par(mut self, par: bool) -> Self {
+        self.par = par;
+        self
+    }
+}
+
 /// The preconditioned square operator whose generator gives `rank(A)` (design §5.2), serial ([`RankOperator::serial`])
 /// or over a distributed product ([`RankOperator::new`], feature `lamellar`). For an `m x n` matrix with `m <= n` the
 /// operator has size `m` (else the roles of `A` and `A^T` swap; no padding):
@@ -510,25 +565,21 @@ impl<F: PrimeField> RankOperator<F> {
         }
     }
 
-    /// A serial operator (one process) for the matrix `a`. `width`: the native block width (a performance choice:
-    /// [`apply_block`](ModpOperator::apply_block) accepts any `b`, in chunks of `width` columns; `0` = any width
-    /// natively). `par`: rayon in the products (results identical).
+    /// A serial operator (one process) for the matrix `a`, with the options `opts` (see [`RankOperatorOpts`]).
     pub fn serial<V: ModpValue<F> + 'static>(
         a: CsrMatrix<V>,
         f: F,
-        precond: Preconditioner,
-        seed: u64,
-        width: usize,
-        par: bool,
+        opts: RankOperatorOpts,
     ) -> Result<Self, OperatorError> {
         a.validate()?;
         let on_rows = a.nrows <= a.ncols;
+        let par = opts.par;
         Ok(Self::from_products(
             f,
             Box::new(SerialProducts { a, on_rows, par }),
-            precond,
-            seed,
-            width,
+            opts.precond,
+            opts.precond_seed,
+            opts.width,
         ))
     }
 
@@ -593,7 +644,7 @@ impl<F: PrimeField> ModpOperator<F> for RankOperator<F> {
         Ok(Some(super::OperatorIdent::new(
             id,
             format!(
-                "RankOperator precond={:?} side={} seed={}",
+                "RankOperator precond={:?} side={} precond_seed={}",
                 self.precond,
                 if on_rows { "rows" } else { "cols" },
                 self.seed

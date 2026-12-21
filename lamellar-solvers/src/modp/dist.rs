@@ -19,7 +19,7 @@ use crate::modp::spmm::{ModpValue, SpmmModp};
 use crate::modp::wiedemann::operator::{
     OperatorError, Products, Stage, remote_partner_runs, stage_crosses, stage_local,
 };
-use crate::modp::wiedemann::{Preconditioner, RankOperator};
+use crate::modp::wiedemann::{Preconditioner, RankOperator, RankOperatorOpts};
 use crate::sparse::SparseValue;
 use crate::sparse::dist::{DistCsr, agree};
 use lamellar::LamellarTeam;
@@ -492,12 +492,12 @@ where
 impl<F: PrimeField> RankOperator<F> {
     /// **Collective.** The rank operator over the distributed product `spmv`, which must have a transpose
     /// (`Transpose::ScatterAdd`); blocks of the product's width. With `Butterfly`, allocates the exchange array on the
-    /// operator's layout. All PEs or none (the checks are deterministic: the options were agreed at
-    /// [`DistSpmv::new`]).
+    /// operator's layout. `opts.width` must be 0 or the product's block width, and `opts.par` is ignored (see
+    /// [`RankOperatorOpts`]). All PEs or none (the checks are deterministic when the options agree: the product's
+    /// were agreed at [`DistSpmv::new`]; `opts` must be the same on every PE).
     pub fn new<V: ModpValue<F> + SparseValue + HaloElem>(
         spmv: DistSpmv<F, V>,
-        precond: Preconditioner,
-        seed: u64,
+        opts: RankOperatorOpts,
     ) -> Result<Self, ModpError<Infallible>>
     where
         F::Elem: HaloElem,
@@ -507,8 +507,14 @@ impl<F: PrimeField> RankOperator<F> {
                 "RankOperator needs a DistSpmv with a transpose",
             ));
         }
-        let f = spmv.f;
         let w = spmv.opts.block;
+        if opts.width != 0 && opts.width != w {
+            return Err(ModpError::InvalidOpts(
+                "RankOperatorOpts::width must be 0 or the DistSpmv block width",
+            ));
+        }
+        let (precond, seed) = (opts.precond, opts.precond_seed);
+        let f = spmv.f;
         let (m, n) = spmv.a.shape();
         let on_rows = m <= n;
         let bf = if precond == Preconditioner::Butterfly {

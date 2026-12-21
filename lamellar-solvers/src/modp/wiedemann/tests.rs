@@ -21,7 +21,16 @@ fn dense_of(a: &CsrMatrix<i64>) -> Vec<Vec<i64>> {
 }
 
 fn wrank<F: PrimeField>(f: F, a: &CsrMatrix<i64>, pre: Preconditioner, seed: u64, b: usize) -> u64 {
-    let mut op = RankOperator::serial(sm(a), f, pre, seed, b, false).unwrap();
+    let mut op = RankOperator::serial(
+        sm(a),
+        f,
+        RankOperatorOpts::default()
+            .with_precond(pre)
+            .with_precond_seed(seed)
+            .with_width(b)
+            .with_par(false),
+    )
+    .unwrap();
     let opts = WiedemannOpts::new(Target::Rank)
         .with_blocks(b, b)
         .with_seed(seed ^ 0x55);
@@ -240,7 +249,16 @@ fn apply_block_default_override_and_apply_via_block_agree() {
         // RankOperator: any b, for every width it was built for
         for width in [1usize, 2, 4] {
             for pre in [Preconditioner::Diagonal, Preconditioner::Butterfly] {
-                let mut op = RankOperator::serial(sm(&a), f, pre, 3, width, false).unwrap();
+                let mut op = RankOperator::serial(
+                    sm(&a),
+                    f,
+                    RankOperatorOpts::default()
+                        .with_precond(pre)
+                        .with_precond_seed(3)
+                        .with_width(width)
+                        .with_par(false),
+                )
+                .unwrap();
                 let m = op.global_len() as usize;
                 let xr: Vec<u64> = (0..m * w).map(|i| f.from_u64(i as u64 * 31 + 1)).collect();
                 assert!(
@@ -330,7 +348,16 @@ fn minimal_polynomials() {
 fn early_termination_is_recorded_and_agrees() {
     let f = Mont64::new(P_BIG).unwrap();
     let a = planted(40, 60, 9, 42, &[], 300);
-    let mut op = RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 1, 4, false).unwrap();
+    let mut op = RankOperator::serial(
+        sm(&a),
+        f,
+        RankOperatorOpts::default()
+            .with_precond(Preconditioner::Diagonal)
+            .with_precond_seed(1)
+            .with_width(4)
+            .with_par(false),
+    )
+    .unwrap();
     let opts = WiedemannOpts::new(Target::Rank)
         .with_blocks(4, 4)
         .with_stable_steps(4);
@@ -348,7 +375,16 @@ fn resume_from_a_cursor_gives_the_same_sequence() {
     let opts = WiedemannOpts::new(Target::Rank)
         .with_blocks(3, 3)
         .with_seed(5);
-    let mut op = RankOperator::serial(sm(&a), f, Preconditioner::Butterfly, 2, 3, false).unwrap();
+    let mut op = RankOperator::serial(
+        sm(&a),
+        f,
+        RankOperatorOpts::default()
+            .with_precond(Preconditioner::Butterfly)
+            .with_precond_seed(2)
+            .with_width(3)
+            .with_par(false),
+    )
+    .unwrap();
     let mut cursor = None;
     let full = sequence(&mut op, &mut SerialComm, &opts, 0..3, None, |_, _, st| {
         if st.step == 6 {
@@ -364,7 +400,16 @@ fn resume_from_a_cursor_gives_the_same_sequence() {
     let full_counts = full.stats.counts.clone();
     let full = full.result.unwrap();
     let c = cursor.unwrap();
-    let mut op2 = RankOperator::serial(sm(&a), f, Preconditioner::Butterfly, 2, 3, false).unwrap();
+    let mut op2 = RankOperator::serial(
+        sm(&a),
+        f,
+        RankOperatorOpts::default()
+            .with_precond(Preconditioner::Butterfly)
+            .with_precond_seed(2)
+            .with_width(3)
+            .with_par(false),
+    )
+    .unwrap();
     let resumed = sequence(
         &mut op2,
         &mut SerialComm,
@@ -382,7 +427,16 @@ fn resume_from_a_cursor_gives_the_same_sequence() {
     // a corrupted iterate is refused before the run continues
     let mut bad = c;
     bad.cursor.x[0] = (bad.cursor.x[0] + 1) % P_BIG;
-    let mut op3 = RankOperator::serial(sm(&a), f, Preconditioner::Butterfly, 2, 3, false).unwrap();
+    let mut op3 = RankOperator::serial(
+        sm(&a),
+        f,
+        RankOperatorOpts::default()
+            .with_precond(Preconditioner::Butterfly)
+            .with_precond_seed(2)
+            .with_width(3)
+            .with_par(false),
+    )
+    .unwrap();
     assert!(matches!(
         sequence(
             &mut op3,
@@ -401,7 +455,16 @@ fn callback_and_operator_errors() {
     let f = Mont64::new(P_BIG).unwrap();
     let a = planted(6, 6, 3, 1, &[], 10);
     let opts = WiedemannOpts::new(Target::Rank).with_blocks(2, 2);
-    let mut op = RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 0, 2, false).unwrap();
+    let mut op = RankOperator::serial(
+        sm(&a),
+        f,
+        RankOperatorOpts::default()
+            .with_precond(Preconditioner::Diagonal)
+            .with_precond_seed(0)
+            .with_width(2)
+            .with_par(false),
+    )
+    .unwrap();
     let r = sequence(&mut op, &mut SerialComm, &opts, 0..2, None, |_, _, st| {
         if st.step == 2 {
             Err("stop".into())
@@ -411,7 +474,16 @@ fn callback_and_operator_errors() {
     });
     assert!(matches!(r, Err(ModpError::Callback(_))));
     // the operator built for width 2, driven with width 1: any width is accepted (zero-padded columns)
-    let mut op = RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 0, 2, false).unwrap();
+    let mut op = RankOperator::serial(
+        sm(&a),
+        f,
+        RankOperatorOpts::default()
+            .with_precond(Preconditioner::Diagonal)
+            .with_precond_seed(0)
+            .with_width(2)
+            .with_par(false),
+    )
+    .unwrap();
     let r = sequence(
         &mut op,
         &mut SerialComm,
@@ -420,7 +492,16 @@ fn callback_and_operator_errors() {
         None,
         |_, _, _| Ok(()),
     );
-    let mut op1 = RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 0, 1, false).unwrap();
+    let mut op1 = RankOperator::serial(
+        sm(&a),
+        f,
+        RankOperatorOpts::default()
+            .with_precond(Preconditioner::Diagonal)
+            .with_precond_seed(0)
+            .with_width(1)
+            .with_par(false),
+    )
+    .unwrap();
     let r1 = sequence(&mut op1, &mut SerialComm, &opts, 0..1, None, |_, _, _| {
         Ok(())
     });
@@ -429,10 +510,11 @@ fn callback_and_operator_errors() {
     let mut op = RankOperator::serial(
         sm(&planted(3, 3, 1, 1, &[], 2)),
         f,
-        Preconditioner::Diagonal,
-        0,
-        2,
-        false,
+        RankOperatorOpts::default()
+            .with_precond(Preconditioner::Diagonal)
+            .with_precond_seed(0)
+            .with_width(2)
+            .with_par(false),
     )
     .unwrap();
     assert!(matches!(
@@ -648,7 +730,16 @@ fn op_sequence<F: PrimeField>(
     b: usize,
     stable: usize,
 ) -> BlockSequence {
-    let mut op = RankOperator::serial(sm(a), f, pre, 7, b, false).unwrap();
+    let mut op = RankOperator::serial(
+        sm(a),
+        f,
+        RankOperatorOpts::default()
+            .with_precond(pre)
+            .with_precond_seed(7)
+            .with_width(b)
+            .with_par(false),
+    )
+    .unwrap();
     let opts = WiedemannOpts::new(Target::Rank)
         .with_blocks(b, b)
         .with_seed(11)
@@ -721,8 +812,16 @@ fn dc_after_early_termination_and_end_to_end() {
     dc_agrees(&f, &seq, false);
     // block_wiedemann end to end: rank and minimal polynomial identical with both methods
     for stable in [0usize, 4] {
-        let mut op =
-            RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 1, 4, false).unwrap();
+        let mut op = RankOperator::serial(
+            sm(&a),
+            f,
+            RankOperatorOpts::default()
+                .with_precond(Preconditioner::Diagonal)
+                .with_precond_seed(1)
+                .with_width(4)
+                .with_par(false),
+        )
+        .unwrap();
         // the default is divide and conquer; compare with the iterative method explicitly
         assert_eq!(
             WiedemannOpts::new(Target::Rank).bm,
@@ -736,8 +835,16 @@ fn dc_after_early_termination_and_end_to_end() {
             .unwrap()
             .result;
         opts.bm = BmMethod::DivideAndConquer { ntt_from: 0 };
-        let mut op =
-            RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 1, 4, false).unwrap();
+        let mut op = RankOperator::serial(
+            sm(&a),
+            f,
+            RankOperatorOpts::default()
+                .with_precond(Preconditioner::Diagonal)
+                .with_precond_seed(1)
+                .with_width(4)
+                .with_par(false),
+        )
+        .unwrap();
         let r2 = block_wiedemann(&mut op, &mut SerialComm, &opts)
             .unwrap()
             .result;

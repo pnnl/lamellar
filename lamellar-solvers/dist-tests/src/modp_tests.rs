@@ -13,8 +13,9 @@ use lamellar_solvers::modp::field::{Barrett31, Mont64, PrimeField};
 use lamellar_solvers::modp::spmm::SpmmModp;
 use lamellar_solvers::modp::wiedemann::{
     BmMethod, DistOperator, MinPolyOrRank, ModpOperator, OperatorError, OperatorIdent,
-    Preconditioner, RankOperator, Target, WiedemannCheckpoint, WiedemannOpts, block_wiedemann,
-    block_wiedemann_checkpointed, check_apply_block, matrix_berlekamp_massey, sequence,
+    Preconditioner, RankOperator, RankOperatorOpts, Target, WiedemannCheckpoint, WiedemannOpts,
+    block_wiedemann, block_wiedemann_checkpointed, check_apply_block, matrix_berlekamp_massey,
+    sequence,
 };
 use lamellar_solvers::modp::{ModpError, ModpFailure};
 use lamellar_solvers::sparse::CsrMatrix;
@@ -206,7 +207,13 @@ where
     let (m, n) = (a.nrows as u64, a.ncols as u64);
     let d = DistCsr::from_global(comm, uneven(m, np), uneven(n, np), a).map_err(e2s)?;
     let sp = DistSpmv::new(comm, d, f, SpmvOpts::new(b)).map_err(e2s)?;
-    let mut op = RankOperator::new(sp, pre, 77).map_err(e2s)?;
+    let mut op = RankOperator::new(
+        sp,
+        RankOperatorOpts::default()
+            .with_precond(pre)
+            .with_precond_seed(77),
+    )
+    .map_err(e2s)?;
     let opts = WiedemannOpts::new(Target::Rank)
         .with_blocks(b, b)
         .with_seed(5);
@@ -242,7 +249,16 @@ where
     let mut dig = 0u64;
     if comm.rank() == 0 {
         let s = s.ok_or("no sequence on the root")?;
-        let mut sop = RankOperator::serial(a.clone(), f, pre, 77, b, false).map_err(e2s)?;
+        let mut sop = RankOperator::serial(
+            a.clone(),
+            f,
+            RankOperatorOpts::default()
+                .with_precond(pre)
+                .with_precond_seed(77)
+                .with_width(b)
+                .with_par(false),
+        )
+        .map_err(e2s)?;
         let mut sc = lamellar_solvers::comm::SerialComm;
         let ss = sequence(&mut sop, &mut sc, &opts, 0..b, None, |_, _, _| Ok(()))
             .map_err(e2s)?
@@ -383,7 +399,13 @@ pub fn fail(comm: &mut TeamComm) -> R {
     for pe in [0, np - 1] {
         let d = DistCsr::from_global(comm, uneven(40, np), uneven(50, np), &a).map_err(e2s)?;
         let sp = DistSpmv::new(comm, d, f, SpmvOpts::new(2)).map_err(e2s)?;
-        let op = RankOperator::new(sp, Preconditioner::Butterfly, 1).map_err(e2s)?;
+        let op = RankOperator::new(
+            sp,
+            RankOperatorOpts::default()
+                .with_precond(Preconditioner::Butterfly)
+                .with_precond_seed(1),
+        )
+        .map_err(e2s)?;
         let mut fo = FailOp {
             inner: op,
             pe,
@@ -402,7 +424,13 @@ pub fn fail(comm: &mut TeamComm) -> R {
     // a local argument error on one PE (a different seed changes nothing local; a bad column range does)
     let d = DistCsr::from_global(comm, uneven(40, np), uneven(50, np), &a).map_err(e2s)?;
     let sp = DistSpmv::new(comm, d, f, SpmvOpts::new(2)).map_err(e2s)?;
-    let mut op = RankOperator::new(sp, Preconditioner::Diagonal, 1).map_err(e2s)?;
+    let mut op = RankOperator::new(
+        sp,
+        RankOperatorOpts::default()
+            .with_precond(Preconditioner::Diagonal)
+            .with_precond_seed(1),
+    )
+    .map_err(e2s)?;
     let opts = WiedemannOpts::new(Target::Rank).with_blocks(2, 2);
     let cols = if me == np - 1 { 0..3 } else { 0..2 };
     let r = sequence(&mut op, comm, &opts, cols, None, |_, _, _| Ok(()));
@@ -440,7 +468,13 @@ pub fn ckpt(comm: &mut TeamComm, dir: &Path) -> Result<u64, String> {
     let mk = |comm: &mut TeamComm| -> Result<RankOperator<Mont64>, String> {
         let d = DistCsr::from_global(comm, uneven(70, np), uneven(52, np), &a).map_err(e2s)?;
         let sp = DistSpmv::new(comm, d, f, SpmvOpts::new(3)).map_err(e2s)?;
-        RankOperator::new(sp, Preconditioner::Butterfly, 4).map_err(e2s)
+        RankOperator::new(
+            sp,
+            RankOperatorOpts::default()
+                .with_precond(Preconditioner::Butterfly)
+                .with_precond_seed(4),
+        )
+        .map_err(e2s)
     };
     let opts = WiedemannOpts::new(Target::Rank)
         .with_blocks(3, 3)
@@ -488,7 +522,13 @@ pub fn ckpt(comm: &mut TeamComm, dir: &Path) -> Result<u64, String> {
     // another operator (same matrix, another preconditioner) is refused by the identity
     let d2 = DistCsr::from_global(comm, uneven(70, np), uneven(52, np), &a).map_err(e2s)?;
     let sp = DistSpmv::new(comm, d2, f, SpmvOpts::new(3)).map_err(e2s)?;
-    let op = RankOperator::new(sp, Preconditioner::Diagonal, 4).map_err(e2s)?;
+    let op = RankOperator::new(
+        sp,
+        RankOperatorOpts::default()
+            .with_precond(Preconditioner::Diagonal)
+            .with_precond_seed(4),
+    )
+    .map_err(e2s)?;
     let r = WiedemannCheckpoint::new(comm, cfg(), CheckpointPolicy::every_steps(3), &op, &opts);
     let mut op = op;
     if let Ok(mut ck) = r {
@@ -551,7 +591,13 @@ pub fn kill(comm: &mut TeamComm, dir: &Path, mode: &str) -> Result<(u64, bool), 
     let d =
         DistCsr::from_global(comm, uneven(m as u64, np), uneven(n as u64, np), &a).map_err(e2s)?;
     let sp = DistSpmv::new(comm, d, f, SpmvOpts::new(2)).map_err(e2s)?;
-    let op = RankOperator::new(sp, Preconditioner::Diagonal, 4).map_err(e2s)?;
+    let op = RankOperator::new(
+        sp,
+        RankOperatorOpts::default()
+            .with_precond(Preconditioner::Diagonal)
+            .with_precond_seed(4),
+    )
+    .map_err(e2s)?;
     let opts = WiedemannOpts::new(Target::Rank)
         .with_blocks(2, 2)
         .with_seed(8)

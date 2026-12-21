@@ -424,7 +424,9 @@ mod tests {
     use crate::comm::SerialComm;
     use crate::modp::ModpFailure;
     use crate::modp::field::Mont64;
-    use crate::modp::wiedemann::{BmMethod, Preconditioner, RankOperator, Target, block_wiedemann};
+    use crate::modp::wiedemann::{
+        BmMethod, Preconditioner, RankOperator, RankOperatorOpts, Target, block_wiedemann,
+    };
     use crate::sparse::CsrMatrix;
 
     fn dir(name: &str) -> PathBuf {
@@ -511,8 +513,18 @@ mod tests {
     fn resume_from_the_log_and_refusals() {
         let f = Mont64::new(4_611_686_018_427_387_847).unwrap();
         let a = matrix();
-        let mk =
-            || RankOperator::serial(a.clone(), f, Preconditioner::Diagonal, 5, 3, false).unwrap();
+        let mk = || {
+            RankOperator::serial(
+                a.clone(),
+                f,
+                RankOperatorOpts::default()
+                    .with_precond(Preconditioner::Diagonal)
+                    .with_precond_seed(5)
+                    .with_width(3)
+                    .with_par(false),
+            )
+            .unwrap()
+        };
         let opts = WiedemannOpts::new(Target::Rank)
             .with_blocks(3, 3)
             .with_seed(2)
@@ -574,7 +586,16 @@ mod tests {
         // another matrix (same shape) is refused by the identity
         let mut a2 = a.clone();
         a2.vals[0] += 1;
-        let mut op2 = RankOperator::serial(a2, f, Preconditioner::Diagonal, 5, 3, false).unwrap();
+        let mut op2 = RankOperator::serial(
+            a2,
+            f,
+            RankOperatorOpts::default()
+                .with_precond(Preconditioner::Diagonal)
+                .with_precond_seed(5)
+                .with_width(3)
+                .with_par(false),
+        )
+        .unwrap();
         if let Ok(mut ck) = WiedemannCheckpoint::new(&mut SerialComm, cfg2, pol, &op2, &opts) {
             assert!(
                 block_wiedemann_checkpointed(&mut op2, &mut SerialComm, &opts, &mut ck).is_err()
