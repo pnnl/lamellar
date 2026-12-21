@@ -3091,13 +3091,7 @@ impl OptOfi {
     /// `None` means "use the caller's own buffer" (staging disabled, empty
     /// op, or pool exhausted after letting in-flight ops drain).
     pub(crate) fn staging_alloc(self: &Arc<OptOfi>, bytes: usize, align: usize) -> Option<Staging> {
-        let pool = self.staging.get_or_init(|| {
-            let ofi = Arc::downgrade(self);
-            RtStagingPool::new("libfabric", move |len, align| {
-                let alloc = ofi.upgrade()?.rt_alloc(len, align).ok()?;
-                Some((alloc.start(), alloc))
-            })
-        });
+        let pool = self.staging_pool();
         pool.alloc(bytes, align, || {
             // let unmanaged operations in flight finish (their staging blocks are released by `wait_all`), then retry
             if self.staging_parked.lock().is_empty() {
@@ -3106,6 +3100,29 @@ impl OptOfi {
                 self.wait_all();
             }
         })
+    }
+
+    fn staging_pool(self: &Arc<OptOfi>) -> &RtStagingPool<LibfabricAlloc> {
+        self.staging.get_or_init(|| {
+            let ofi = Arc::downgrade(self);
+            RtStagingPool::new("libfabric", move |len, align| {
+                let alloc = ofi.upgrade()?.rt_alloc(len, align).ok()?;
+                Some((alloc.start(), alloc))
+            })
+        })
+    }
+
+    /// LI-14: elements per staged piece for an unregistered local buffer of `len` `T`s, when the buffer is too big for
+    /// one pooled staging block: `Some(n)` with `n * size_of::<T>() <= LAMELLAR_RDMA_STAGING_MAX` and `n < len`.
+    /// `None`: stage it whole as before (it fits one block, staging is off, or one `T` is bigger than a block).
+    pub(crate) fn staging_piece_elems<T>(self: &Arc<OptOfi>, len: usize) -> Option<usize> {
+        let elem = std::mem::size_of::<T>();
+        if elem == 0 || std::mem::align_of::<T>() > crate::lamellae::comm::staging::BLOCK_ALIGN {
+            return None;
+        }
+        let max = self.staging_pool().max_pooled_bytes()?;
+        let piece = max / elem;
+        (piece > 0 && piece < len).then_some(piece)
     }
 
     /// Keep `staging` (and run `copy_out` on it afterwards, if given) until every operation issued so far has
@@ -4932,6 +4949,20 @@ impl LibfabricAlloc {
         } else {
             self.ofi.local_desc_for(addr)
         }
+    }
+
+    /// LI-14: a get from `pe` at `offset_bytes` is a plain CPU copy in [`Self::inner_get_ticketed`] (this PE, or a
+    /// same-node peer with on-node shared memory), so it needs no staging.
+    pub(crate) fn get_is_local_copy(&self, pe: usize, offset_bytes: usize) -> bool {
+        if pe == self.ofi.my_pe {
+            return true;
+        }
+        #[cfg(feature = "enable-on-node-shmem")]
+        if self.same_node_addr(pe, offset_bytes).is_some() {
+            return true;
+        }
+        let _ = offset_bytes;
+        false
     }
 
     #[cfg(feature = "enable-on-node-shmem")]
