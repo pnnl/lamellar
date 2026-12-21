@@ -739,6 +739,19 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
         }
     }
 
+    /// A handle whose results are already known (LI-07: a `batch_load` of local elements only). It goes through the
+    /// same states as a launched batch with no requests left, so `block`, `spawn`, `.await` and dropping it unpolled
+    /// (the dropped-handle warning) behave as for any other batch handle.
+    pub(crate) fn new_ready(array: LamellarByteArray, vals: Vec<R>) -> Self {
+        let filled = vals.len();
+        Self {
+            array,
+            state: FetchBatchOpState::OneSidedMemoryRegionReqs(VecDeque::new()),
+            results: vals.into_iter().map(MaybeUninit::new).collect(),
+            filled,
+        }
+    }
+
     // pub(crate) fn new_bytes(
     //     array: LamellarByteArray,
     //     reqs: VecDeque<(AmHandle<Vec<u8>>, Vec<usize>)>,

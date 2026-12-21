@@ -128,7 +128,7 @@ pub trait ReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn batch_load<'a>(&self, index: impl OpInput<'a, usize>) -> ArrayFetchBatchOpHandle<T> {
         self.inner_array()
-            .initiate_batch_load(index, self.as_lamellar_byte_array())
+            .initiate_batch_load_local_fast(index, self.as_lamellar_byte_array())
     }
 }
 
@@ -262,7 +262,7 @@ pub trait UnsafeReadOnlyOps<T: ElementOps>: private::LamellarArrayPrivate<T> {
     //#[tracing::instrument(skip_all, level = "debug")]
     unsafe fn batch_load<'a>(&self, index: impl OpInput<'a, usize>) -> ArrayFetchBatchOpHandle<T> {
         self.inner_array()
-            .initiate_batch_load(index, self.as_lamellar_byte_array())
+            .initiate_batch_load_local_fast(index, self.as_lamellar_byte_array())
     }
 }
 

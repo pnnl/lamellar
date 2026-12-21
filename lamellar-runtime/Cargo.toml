@@ -663,6 +663,10 @@ name = "empty_local_load_test"
 path = "tests/array/atomic_ops/empty_local_load_test.rs"
 
 [[example]]
+name = "batch_load_local_test"
+path = "tests/array/batch_load_local_test.rs"
+
+[[example]]
 name = "swap_test"
 path = "tests/array/atomic_ops/swap_test.rs"
 
