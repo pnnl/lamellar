@@ -306,18 +306,126 @@ pub(crate) mod lf_diag {
 /// `IBV_ACCESS_RELAXED_ORDERING` when rdma-core has it, and other providers ignore it.
 const FI_MR_RELAXED_ORDERING: u64 = 1 << 42;
 
-/// Flags for this backend's memory registrations: `FI_MR_RELAXED_ORDERING` when `LAMELLAR_LF_MR_RELAXED_ORDERING` is
-/// set to 1 (see `env_var.rs`), else none (the previous behaviour). LF-BW1: on AMD EPYC hosts without PCIe relaxed
-/// ordering, concurrent RDMA reads from many processes of a node land at about a fifth of line rate (UCX turns relaxed
-/// ordering on for these CPUs by default).
+/// Flags for this backend's memory registrations: `FI_MR_RELAXED_ORDERING` or none, chosen once per process by
+/// `LAMELLAR_LF_MR_RELAXED_ORDERING` (see `env_var.rs`): `1` on, `0` off, `auto` (the default) on exactly where UCX's
+/// `UCX_IB_PCI_RELAXED_ORDERING=auto` turns it on, see [`cpu_prefers_relaxed_order`]. LF-BW1: on AMD EPYC hosts without
+/// PCIe relaxed ordering, concurrent RDMA reads from many processes of a node land at about a fifth of line rate.
 fn mr_reg_flags() -> u64 {
     static FLAGS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *FLAGS.get_or_init(
-        || match std::env::var("LAMELLAR_LF_MR_RELAXED_ORDERING").as_deref() {
-            Ok("1") | Ok("true") | Ok("yes") => FI_MR_RELAXED_ORDERING,
-            _ => 0,
-        },
-    )
+    *FLAGS.get_or_init(|| {
+        let var = std::env::var("LAMELLAR_LF_MR_RELAXED_ORDERING");
+        let auto = || {
+            let on = cpu_prefers_relaxed_order();
+            (on, if on { "auto, AMD Naples-Turin CPU" } else { "auto, not an AMD Naples-Turin CPU" })
+        };
+        let (on, why) = match var.as_deref().map(str::trim) {
+            Ok("1") | Ok("true") | Ok("yes") | Ok("on") => (true, "LAMELLAR_LF_MR_RELAXED_ORDERING=1"),
+            Ok("0") | Ok("false") | Ok("no") | Ok("off") => (false, "LAMELLAR_LF_MR_RELAXED_ORDERING=0"),
+            Ok("auto") | Ok("") | Err(_) => auto(),
+            Ok(other) => {
+                eprintln!(
+                    "[LAMELLAR WARNING] LAMELLAR_LF_MR_RELAXED_ORDERING={other:?} is not 0, 1 or auto; using auto"
+                );
+                auto()
+            }
+        };
+        debug!(
+            "libfabric memory registrations: PCIe relaxed ordering {} ({why})",
+            if on { "on" } else { "off" }
+        );
+        if on { FI_MR_RELAXED_ORDERING } else { 0 }
+    })
+}
+
+/// Whether this CPU is one on which UCX enables PCIe relaxed ordering by default. It mirrors UCX 1.20 (the vendored
+/// copy in `lamellar-ucx-sys/ucx`) exactly: `ucs_cpu_prefer_relaxed_order` (src/ucs/arch/cpu.h) is true for vendor
+/// `AuthenticAMD` and model Naples, Rome, Milan, Genoa or Turin, as `ucs_arch_get_cpu_model` (src/ucs/arch/x86_64/cpu.c)
+/// decodes them from CPUID leaf 1. Not x86_64: false.
+#[cfg(target_arch = "x86_64")]
+fn cpu_prefers_relaxed_order() -> bool {
+    #[allow(unused_unsafe)]
+    // SAFETY: CPUID is available on every x86_64 CPU; leaves 0 and 1 are always defined.
+    let (l0, l1) = unsafe { (std::arch::x86_64::__cpuid(0), std::arch::x86_64::__cpuid(1)) };
+    // Vendor string: EBX, EDX, ECX of leaf 0.
+    let amd = l0.ebx.to_le_bytes() == *b"Auth"
+        && l0.edx.to_le_bytes() == *b"enti"
+        && l0.ecx.to_le_bytes() == *b"cAMD";
+    amd && amd_model_prefers_relaxed_order(l1.eax)
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn cpu_prefers_relaxed_order() -> bool {
+    false
+}
+
+/// UCX's rule on CPUID leaf 1 EAX of an AMD CPU (`ucs_arch_get_cpu_model`): the family is the base family, plus the
+/// extended family when the base family is 0xf; the model takes the extended model as its high nibble only for
+/// families 0x6, 0x7, 0xf, 0x17 and 0x19. Then family 0x17 model 0x29 is Naples and 0x31 Rome; family 0x19 model 0x00 or
+/// 0x01 Milan and 0x11 or 0x90 Genoa; family 0x1a model <= 0x2f, 0x40-0x4f or 0x60-0x7f Turin. (For family 0x1a the model
+/// stays the 4-bit base model, so every family-0x1a CPU counts as Turin; that is UCX's behaviour and is kept.)
+#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+fn amd_model_prefers_relaxed_order(eax: u32) -> bool {
+    let base_model = (eax >> 4) & 0xf;
+    let base_family = (eax >> 8) & 0xf;
+    let ext_model = (eax >> 16) & 0xf;
+    let ext_family = (eax >> 20) & 0xff;
+    let family = if base_family == 0xf {
+        base_family + ext_family
+    } else {
+        base_family
+    };
+    let model = if matches!(family, 0x6 | 0x7 | 0xf | 0x17 | 0x19) {
+        (ext_model << 4) | base_model
+    } else {
+        base_model
+    };
+    match family {
+        0x17 => matches!(model, 0x29 | 0x31),
+        0x19 => matches!(model, 0x00 | 0x01 | 0x11 | 0x90),
+        0x1a => model <= 0x2f || (0x40..=0x4f).contains(&model) || (0x60..=0x7f).contains(&model),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod relaxed_order_tests {
+    use super::amd_model_prefers_relaxed_order as rule;
+
+    /// CPUID leaf 1 EAX from family, model and stepping, encoded as the CPU reports them.
+    fn eax(family: u32, model: u32, stepping: u32) -> u32 {
+        let (base_family, ext_family) = if family >= 0xf {
+            (0xf, family - 0xf)
+        } else {
+            (family, 0)
+        };
+        (ext_family << 20)
+            | ((model >> 4) << 16)
+            | (base_family << 8)
+            | ((model & 0xf) << 4)
+            | stepping
+    }
+
+    #[test]
+    fn ucx_amd_models() {
+        assert!(rule(eax(0x19, 0x01, 1))); // EPYC 7003 (Milan), e.g. 7543
+        assert!(rule(eax(0x19, 0x00, 0))); // Milan
+        assert!(rule(eax(0x19, 0x11, 1))); // EPYC 9004 (Genoa)
+        assert!(rule(eax(0x19, 0x90, 0))); // UCX's second Genoa id
+        assert!(rule(eax(0x17, 0x31, 0))); // EPYC 7002 (Rome)
+        assert!(rule(eax(0x17, 0x29, 0))); // UCX's Naples id
+        assert!(rule(eax(0x1a, 0x02, 0))); // EPYC 9005 (Turin)
+        assert!(rule(eax(0x1a, 0x11, 0))); // any family 0x1a, as UCX (4-bit model)
+    }
+
+    #[test]
+    fn other_amd_models_off() {
+        assert!(!rule(eax(0x17, 0x01, 2))); // EPYC 7001: not in UCX's table
+        assert!(!rule(eax(0x19, 0x21, 0))); // Zen 3 desktop
+        assert!(!rule(eax(0x19, 0xa0, 0))); // Bergamo/Siena id: not in UCX's table
+        assert!(!rule(eax(0x17, 0x71, 0))); // Zen 2 desktop
+        assert!(!rule(eax(0x15, 0x01, 0))); // older families
+        assert!(!rule(eax(0x6, 0x55, 4))); // an Intel-style family 6 encoding
+    }
 }
 
 #[cold]

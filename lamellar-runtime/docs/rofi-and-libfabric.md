@@ -444,6 +444,7 @@ directory of another user can make a launch fail.
 | `LAMELLAR_THREADS` | cores available to the PE | worker threads per PE |
 | `LAMELLAR_HEAP_SIZE` | `4G` | registered memory pool per PE |
 | `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT` | `fence` | see below |
+| `LAMELLAR_LF_MR_RELAXED_ORDERING` | `auto` | see below |
 | `ROFI_WAIT_TIMEOUT_MS` | unset | see below |
 
 Full list: `lamellar-runtime/src/env_var.rs`. Build-time only: `OFI_DIR`, `OFI_LINK`, `ROFI_DIR`, `ROFI_OFI_PROVIDER`.
@@ -502,6 +503,29 @@ all-to-all) waits for:
 
 Any other value panics at the first blocking collective, so a typo is not taken for the default. Awaited and spawned
 collectives are not affected; other backends ignore it. The default may change to `own` in 0.10.
+
+### `LAMELLAR_LF_MR_RELAXED_ORDERING`: PCIe relaxed ordering
+
+Whether the `libfabric` backend registers its memory with PCIe relaxed ordering (`FI_MR_RELAXED_ORDERING`, which the
+verbs provider turns into `IBV_ACCESS_RELAXED_ORDERING`; other providers ignore it):
+
+- `auto` (default): on for the AMD CPUs that UCX identifies as EPYC Naples, Rome, Milan, Genoa or Turin, off
+  otherwise. This is the rule UCX uses for its own default, `UCX_IB_PCI_RELAXED_ORDERING=auto`, so both backends
+  now behave the same on these hosts.
+- `1`: on. `0`: off, as in earlier releases.
+- Any other value prints a `[LAMELLAR WARNING]` and is taken as `auto`.
+
+The effective setting is logged once at debug level. `rofi_c` does not read this variable.
+
+Why: on AMD EPYC hosts without relaxed ordering, concurrent RDMA reads from 8 or more PEs per node reach only about
+1-2.5 GB/s per node, against line rate (about 12 GB/s on HDR) with it. `ib_read_bw` shows the same collapse, so the
+limit is the host's PCIe write ordering, not Lamellar or libfabric.
+
+What it changes: with relaxed ordering the NIC may write incoming data to memory in any order. The order in which two
+separate puts become visible at the target is then not guaranteed, even when the first had completed before the
+second was issued. The ucx backend has the same property. The data that a get, an atomic or a collective returns is
+complete once the operation completes. A program that polls memory for a flag written by a separate put after its data
+has no ordering guarantee: signal with an active message instead, or run with `LAMELLAR_LF_MR_RELAXED_ORDERING=0`.
 
 ## The libfabric backend on CXI
 
