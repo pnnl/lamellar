@@ -1254,6 +1254,10 @@ name = "rdma_put"
 path = "examples/rdma_examples/rdma_put.rs"
 
 [[example]]
+name = "ro_order_stress"
+path = "examples/rdma_examples/ro_order_stress.rs"
+
+[[example]]
 name = "rdma_get"
 path = "examples/rdma_examples/rdma_get.rs"
 
