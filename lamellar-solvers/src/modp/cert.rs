@@ -1040,7 +1040,11 @@ mod tests {
     fn corrupted_certificates_fail() {
         let a = planted(20, 24, 9, 5, &[], 30);
         let f = Mont64::new(1_000_003).unwrap();
-        let (_, lb, k) = crate::modp::elim::kernel_certificate(
+        let crate::modp::elim::KernelResult {
+            rank_cert: lb,
+            kernel_cert: k,
+            ..
+        } = crate::modp::elim::kernel_certificate(
             &a.to_small::<i32>().unwrap(),
             &f,
             crate::modp::elim::KernelRoute::DenseRref,

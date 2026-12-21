@@ -29,8 +29,8 @@
 //! PE. A run that starts fresh truncates the log to its header.
 
 use super::{
-    MinPolyOrRank, ModpOperator, SequenceCursor, WiedemannOpts, WiedemannStats, finish,
-    sequence_stats,
+    MinPolyOrRank, ModpOperator, Outcome, SequenceCursor, Start, WiedemannCounts, WiedemannOpts,
+    WiedemannStats, finish, sequence_stats,
 };
 use crate::checkpoint::{
     BlockResume, CheckpointConfig, CheckpointPolicy, Checkpointer, CkptError, Crc32c,
@@ -293,18 +293,22 @@ fn state_value<T: std::str::FromStr>(state: &[(String, String)], key: &str) -> O
         .and_then(|(_, v)| v.parse::<T>().ok())
 }
 
-/// The log opened by the root and the resume point (`(step, terms)`, terms on the root only).
-type Opened = (Result<Option<SeqLog>, CkptError>, Option<(u64, Vec<u64>)>);
+/// The log opened by the root and the resume point (`(step, applies, terms)`, terms on the root only).
+type Opened = (
+    Result<Option<SeqLog>, CkptError>,
+    Option<(u64, u64, Vec<u64>)>,
+);
 
-/// **Collective.** [`super::block_wiedemann`] with checkpoints: resumes from the latest checkpoint in `ck` if there
-/// is one (after checking `U^T X_step = S_step`), writes checkpoints when the policy says so, and returns the result
-/// on every PE with `true` if the run resumed. All PEs or none.
-pub fn block_wiedemann_resumable<F, Op, C>(
+/// **Collective.** [`super::block_wiedemann`] with library-managed checkpoints: resumes from the latest checkpoint
+/// in `ck` if there is one (after checking `U^T X_step = S_step`), writes checkpoints when the policy says so, and
+/// returns the result on every PE, with `resumed` set if the run resumed. The counts continue exactly: a resumed
+/// run reports those of an uninterrupted run. All PEs or none.
+pub fn block_wiedemann_checkpointed<F, Op, C>(
     op: &mut Op,
     comm: &mut C,
     opts: &WiedemannOpts,
     ck: &mut WiedemannCheckpoint,
-) -> Result<(MinPolyOrRank, WiedemannStats, bool), ModpError<Op::Error>>
+) -> Result<Outcome<MinPolyOrRank, WiedemannStats>, ModpError<Op::Error>>
 where
     F: PrimeField,
     Op: ModpOperator<F>,
@@ -325,15 +329,18 @@ where
             let step = state_value::<u64>(state, "modp_step");
             let recs = state_value::<u64>(state, "modp_seq_len");
             let chain = state_value::<u32>(state, "modp_seq_crc");
+            // the applications so far (a full run from step 0 applies once per step after the first)
+            let applies = state_value::<u64>(state, "modp_applies");
             match (step, recs, chain) {
                 (Some(s), Some(r), Some(c)) if r == s + 1 => {
+                    let a = applies.unwrap_or(s);
                     if root {
                         match SeqLog::resume(&ck.log_path, p, bu, w, r, c, ck.sync) {
-                            Ok((l, t)) => (Ok(Some(l)), Some((s, t))),
+                            Ok((l, t)) => (Ok(Some(l)), Some((s, a, t))),
                             Err(e) => (Err(e), None),
                         }
                     } else {
-                        (Ok(None), Some((s, Vec::new())))
+                        (Ok(None), Some((s, a, Vec::new())))
                     }
                 }
                 _ => (Err(CkptError::Format("modp checkpoint state")), None),
@@ -355,11 +362,15 @@ where
     if any {
         return Err(ModpError::Remote);
     }
-    let start = start.map(|(s, terms)| SequenceCursor {
-        step: s + 1,
-        x_step: s,
-        x: buf,
-        terms,
+    let start = start.map(|(s, applies, terms)| {
+        Start::new(
+            SequenceCursor::new(s + 1, buf, terms),
+            WiedemannCounts {
+                steps: s + 1,
+                applies,
+                early: false,
+            },
+        )
     });
     let resumed = start.is_some();
     let mut stats = WiedemannStats::default();
@@ -371,7 +382,7 @@ where
         opts,
         0..w,
         start,
-        |comm, st| {
+        |_, comm, st| {
             if !ckr.due(comm, &policy)? {
                 return Ok(());
             }
@@ -393,6 +404,7 @@ where
                 ("modp_step".to_string(), st.step.to_string()),
                 ("modp_seq_len".to_string(), (st.step + 1).to_string()),
                 ("modp_seq_crc".to_string(), c[0].to_string()),
+                ("modp_applies".to_string(), st.counts().applies.to_string()),
             ];
             ckr.write_blocks(comm, &x, &state, None)?;
             Ok(())
@@ -400,7 +412,7 @@ where
         &mut stats,
     )?;
     let r = finish(&f, comm, opts, seq, &mut stats)?;
-    Ok((r, stats, resumed))
+    Ok(Outcome::new(r, stats, resumed))
 }
 
 #[cfg(test)]
@@ -502,7 +514,8 @@ mod tests {
             .with_blocks(3, 3)
             .with_seed(2);
         opts.bm = BmMethod::DivideAndConquer { ntt_from: 0 };
-        let (full, _) = block_wiedemann(&mut mk(), &mut SerialComm, &opts).unwrap();
+        let full = block_wiedemann(&mut mk(), &mut SerialComm, &opts).unwrap();
+        let (full, full_counts) = (full.result, full.stats.counts);
         assert!(matches!(full, MinPolyOrRank::Rank { .. }));
         let d = dir("resume");
         let cfg = || CheckpointConfig::new(d.clone(), 0x5eb).with_sync(false);
@@ -512,7 +525,7 @@ mod tests {
             let mut ck = WiedemannCheckpoint::new(&mut SerialComm, cfg(), pol, &op, &opts).unwrap();
             let mut o = opts.clone();
             o.max_steps = max;
-            block_wiedemann_resumable(&mut op, &mut SerialComm, &o, &mut ck)
+            block_wiedemann_checkpointed(&mut op, &mut SerialComm, &o, &mut ck)
         };
         // interrupted, then resumed (twice: a resume of a resume), equal to the uninterrupted run
         assert!(matches!(
@@ -529,9 +542,11 @@ mod tests {
             let mut fl = OpenOptions::new().append(true).open(&log).unwrap();
             fl.write_all(&[7u8; 50]).unwrap();
         }
-        let (r, _, resumed) = run(None).unwrap();
-        assert!(resumed);
-        assert_eq!(r, full);
+        let out = run(None).unwrap();
+        assert!(out.resumed);
+        assert_eq!(out.result, full);
+        // the counts continue exactly across two resumes
+        assert_eq!(out.stats.counts, full_counts);
         let _ = std::fs::remove_dir_all(&d);
         let d2 = dir("corrupt");
         let cfg2 = CheckpointConfig::new(d2.clone(), 0x5eb).with_sync(false);
@@ -540,7 +555,7 @@ mod tests {
             WiedemannCheckpoint::new(&mut SerialComm, cfg2.clone(), pol, &op, &opts).unwrap();
         let mut o = opts.clone();
         o.max_steps = Some(10);
-        assert!(block_wiedemann_resumable(&mut op, &mut SerialComm, &o, &mut ck).is_err());
+        assert!(block_wiedemann_checkpointed(&mut op, &mut SerialComm, &o, &mut ck).is_err());
         let lp = ck.log_path().to_path_buf();
         let mut b = std::fs::read(&lp).unwrap();
         let k = b.len() - 30;
@@ -550,7 +565,7 @@ mod tests {
         let mut ck =
             WiedemannCheckpoint::new(&mut SerialComm, cfg2.clone(), pol, &op, &opts).unwrap();
         assert!(matches!(
-            block_wiedemann_resumable(&mut op, &mut SerialComm, &opts, &mut ck),
+            block_wiedemann_checkpointed(&mut op, &mut SerialComm, &opts, &mut ck),
             Err(ModpError::Checkpoint(CkptError::Format("seq.bin")))
         ));
         // another matrix (same shape) is refused by the identity
@@ -558,7 +573,9 @@ mod tests {
         a2.vals[0] += 1;
         let mut op2 = RankOperator::serial(a2, f, Preconditioner::Diagonal, 5, 3, false).unwrap();
         if let Ok(mut ck) = WiedemannCheckpoint::new(&mut SerialComm, cfg2, pol, &op2, &opts) {
-            assert!(block_wiedemann_resumable(&mut op2, &mut SerialComm, &opts, &mut ck).is_err());
+            assert!(
+                block_wiedemann_checkpointed(&mut op2, &mut SerialComm, &opts, &mut ck).is_err()
+            );
         }
         let _ = std::fs::remove_dir_all(&d2);
     }

@@ -46,7 +46,7 @@ fn full_run(dir: Option<&PathBuf>, slots: Slots) -> Vec<(u64, Vec<(u64, u64)>)> 
     });
     let mut outs = Vec::new();
     let outs_cell = std::cell::RefCell::new(&mut outs);
-    Evolver::new(opts())
+    let _ = Evolver::new(opts())
         .unwrap()
         .evolve_resumable(
             &mut Chain { n, j: 1.0, mu: 0.0 },
@@ -89,14 +89,14 @@ fn resume(dir: &PathBuf, slots: Slots) -> (Resume, Outs) {
     let mut psi = unit(n, 10);
     let res = ck.load(&mut SerialComm, &mut psi).unwrap();
     let start = match &res {
-        Resume::Resumed { cursor, stats, .. } => Some((*cursor, stats.clone())),
+        Resume::Resumed { start, .. } => Some(start.clone()),
         _ => {
             psi = unit(n, 10);
             None
         }
     };
     let mut outs = Vec::new();
-    Evolver::new(opts())
+    let _ = Evolver::new(opts())
         .unwrap()
         .evolve_resumable(
             &mut Chain { n, j: 1.0, mu: 0.0 },
@@ -243,7 +243,7 @@ fn crash_points_one_slot() {
         let (res, ok) = crash_case(Slots::One, at);
         assert!(
             matches!(res, Resume::NoValid { .. })
-                || (at == CrashPoint::OneAfterOldRemoved && res == Resume::Fresh),
+                || (at == CrashPoint::OneAfterOldRemoved && matches!(res, Resume::Fresh)),
             "{at:?}: {res:?}"
         );
         assert!(ok, "{at:?}: restart from t = 0 reproduces the run");

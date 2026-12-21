@@ -70,7 +70,9 @@ pub use operator::{OperatorError, RankOperator, butterfly_switch_count};
 
 use super::field::{PrimeField, Sampler};
 use super::{ModpError, ModpFailure};
+use crate::CallbackError;
 use crate::comm::{Comm, ReduceOp, any_failed};
+pub use crate::outcome::{Outcome, Start};
 use std::ops::Range;
 use std::time::Instant;
 
@@ -101,7 +103,7 @@ pub trait ModpOperator<F: PrimeField> {
     /// **Collective** when it returns `Some` (every PE of the operator calls it). The operator's identity for
     /// checkpoints (§19 item 7 of the design): [`RankOperator`] returns the [`MatrixId`](crate::modp::cert::MatrixId)
     /// of its matrix and its parameters. The default returns `Ok(None)` without communicating; such an operator
-    /// cannot be checkpointed by [`block_wiedemann_resumable`] (implement this method, for example with
+    /// cannot be checkpointed by [`block_wiedemann_checkpointed`] (implement this method, for example with
     /// [`cert::matrix_id_dist`](crate::modp::cert) of the operator's matrix).
     fn ident(&self, comm: &mut dyn Comm) -> Result<Option<OperatorIdent>, crate::comm::CommError> {
         let _ = comm;
@@ -474,42 +476,81 @@ pub enum MinPolyOrRank {
     },
 }
 
-/// Timings and counts of one run (this PE).
+/// Statistics of one run: the deterministic [`WiedemannCounts`] and this PE's [`WiedemannTimings`].
 #[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct WiedemannStats {
+    /// deterministic: identical on every PE, checkpointed and restored exactly
+    pub counts: WiedemannCounts,
+    /// seconds on this PE (informational)
+    pub timings: WiedemannTimings,
+}
+
+/// The deterministic counters of a run: identical on every PE, bitwise reproducible, restored exactly on resume
+/// (a resumed run ends with the counts of an uninterrupted one).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct WiedemannCounts {
     /// terms computed
     pub steps: u64,
-    /// operator applications
+    /// operator applications (`apply_block` calls)
     pub applies: u64,
-    /// seconds in `apply_block`
-    pub t_apply: f64,
-    /// seconds in the butterflies (part of `t_apply`)
-    pub t_butterfly: f64,
-    /// seconds in the projections
-    pub t_project: f64,
-    /// seconds in the all-reduces
-    pub t_allreduce: f64,
-    /// seconds in Berlekamp-Massey (root)
-    pub t_bm: f64,
-    /// seconds in checkpoint callbacks
-    pub t_ckpt: f64,
     /// the run stopped early (heuristic)
     pub early: bool,
 }
 
-/// Where a sequence stands, for resume: the next term to compute is `step` (from the iterate `x = X_step`).
+impl WiedemannCounts {
+    /// Whether every field is equal (`==` here, as every field is an integer; kept for symmetry with
+    /// [`KrylovCounts::bitwise_eq`](crate::krylov::KrylovCounts::bitwise_eq)).
+    pub fn bitwise_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+/// Seconds on this PE; informational, never compared, and restarted at zero on resume.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct WiedemannTimings {
+    /// operator applications (`apply_block`; a [`RankOperator`] reports its butterflies separately,
+    /// [`RankOperator::butterfly_seconds`])
+    pub apply: f64,
+    /// the projections
+    pub project: f64,
+    /// the all-reduces
+    pub allreduce: f64,
+    /// Berlekamp-Massey and the reading (root)
+    pub bm: f64,
+    /// checkpoint callbacks
+    pub ckpt: f64,
+}
+
+/// Where a sequence stands, for resume: the next term to compute is `step`, from the iterate `x = X_{step - 1}`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SequenceCursor {
-    /// terms already computed (`S_0 .. S_{step-1}`); `x` is `X_{step-1}` ... see `x_step`
+    /// terms already computed (`S_0 .. S_{step-1}`)
     pub step: u64,
-    /// the index of the iterate `x` (`X_{x_step}`); after a checkpoint `x_step = step - 1`
+    /// the index of the iterate `x` (`X_{x_step}`); `x_step = step - 1`
     pub x_step: u64,
     /// this PE's rows of the iterate, canonical residues, row-major `local_len x columns`
     pub x: Vec<u64>,
     /// the terms so far (root; empty elsewhere)
     pub terms: Vec<u64>,
+}
+
+impl SequenceCursor {
+    /// From the number of terms computed (`step >= 1`), this PE's rows of the iterate `X_{step - 1}` (canonical,
+    /// row-major `local_len x columns`) and the root's terms (`S_0 .. S_{step-1}`; empty on the other PEs), as
+    /// [`SequenceStep`] hands them to the checkpoint callback. [`sequence`] checks the cursor collectively.
+    #[must_use]
+    pub fn new(step: u64, x: Vec<u64>, terms: Vec<u64>) -> Self {
+        Self {
+            step,
+            x_step: step.saturating_sub(1),
+            x,
+            terms,
+        }
+    }
 }
 
 /// One step of [`sequence`], passed to the checkpoint callback after `S_step` has been computed, all-reduced and
@@ -519,6 +560,7 @@ pub struct SequenceStep<'a> {
     pub step: u64,
     /// the terms so far (root only; `None` elsewhere)
     pub terms: Option<&'a [u64]>,
+    counts: &'a WiedemannCounts,
     iterate: &'a dyn Fn() -> Vec<u64>,
 }
 
@@ -526,6 +568,19 @@ impl SequenceStep<'_> {
     /// This PE's rows of `X_step` as canonical residues (computed on demand).
     pub fn iterate(&self) -> Vec<u64> {
         (self.iterate)()
+    }
+    /// The deterministic counters so far (`steps = step + 1`).
+    pub fn counts(&self) -> &WiedemannCounts {
+        self.counts
+    }
+    /// The cursor that resumes after this step: `SequenceCursor::new(step + 1, iterate(), terms)` (the terms are
+    /// copied on the root).
+    pub fn cursor(&self) -> SequenceCursor {
+        SequenceCursor::new(
+            self.step + 1,
+            self.iterate(),
+            self.terms.map(<[u64]>::to_vec).unwrap_or_default(),
+        )
     }
 }
 
@@ -612,23 +667,28 @@ fn agree_local<E, C: Comm + ?Sized>(
 /// early termination). Returns `Some(sequence)` on the root PE (rank 0), `None` elsewhere (M6). With
 /// `stable_steps > 0` the root runs the iterative BM online and puts its termination flag into the next step's
 /// all-reduce, so every PE stops after the same step (one extra operator application). `start` resumes from a
-/// cursor (see [`SequenceCursor`]). `ckpt` is called on every PE after each term is stored; its error is boxed (M9b)
-/// and agreed. All PEs or none.
+/// cursor and the counts at that point (see [`SequenceCursor`]; the final counts then equal an uninterrupted run's).
+/// `ckpt(op, comm, step)` is called on every PE after each term is stored; its error is agreed. All PEs or none.
+///
+/// The low, caller-driven resume level (as krylov's `evolve_resumable`); [`block_wiedemann_checkpointed`] is the
+/// library-managed one.
 pub fn sequence<F, Op, C>(
     op: &mut Op,
     comm: &mut C,
     opts: &WiedemannOpts,
     columns: Range<usize>,
-    start: Option<SequenceCursor>,
-    ckpt: impl FnMut(&mut C, SequenceStep<'_>) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
-) -> Result<Option<BlockSequence>, ModpError<Op::Error>>
+    start: Option<Start<SequenceCursor, WiedemannCounts>>,
+    ckpt: impl FnMut(&mut Op, &mut C, SequenceStep<'_>) -> Result<(), CallbackError>,
+) -> Result<Outcome<Option<BlockSequence>, WiedemannStats>, ModpError<Op::Error>>
 where
     F: PrimeField,
     Op: ModpOperator<F>,
     C: Comm,
 {
+    let resumed = start.is_some();
     let mut stats = WiedemannStats::default();
-    sequence_stats(op, comm, opts, columns, start, ckpt, &mut stats)
+    let seq = sequence_stats(op, comm, opts, columns, start, ckpt, &mut stats)?;
+    Ok(Outcome::new(seq, stats, resumed))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -637,11 +697,8 @@ pub(crate) fn sequence_stats<F, Op, C>(
     comm: &mut C,
     opts: &WiedemannOpts,
     columns: Range<usize>,
-    start: Option<SequenceCursor>,
-    mut ckpt: impl FnMut(
-        &mut C,
-        SequenceStep<'_>,
-    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
+    start: Option<Start<SequenceCursor, WiedemannCounts>>,
+    mut ckpt: impl FnMut(&mut Op, &mut C, SequenceStep<'_>) -> Result<(), CallbackError>,
     stats: &mut WiedemannStats,
 ) -> Result<Option<BlockSequence>, ModpError<Op::Error>>
 where
@@ -674,7 +731,7 @@ where
                 "operator local_range outside 0..global_len",
             ));
         }
-        if let Some(c) = &start {
+        if let Some(Start { cursor: c, .. }) = &start {
             if c.x.len() != nloc * w {
                 return Err(ModpError::Shape {
                     what: "cursor iterate",
@@ -713,7 +770,8 @@ where
                 .collect();
             (x, 0u64, Vec::new())
         }
-        Some(c) => {
+        Some(Start { cursor: c, counts }) => {
+            stats.counts = counts;
             let x: Vec<F::Elem> = c.x.iter().map(|&v| f.from_u64(v)).collect();
             (x, c.step, c.terms)
         }
@@ -759,8 +817,8 @@ where
                 Ok(()) => std::mem::swap(&mut x, &mut y),
                 Err(e) => op_err = Some(e),
             }
-            stats.applies += 1;
-            stats.t_apply += t0.elapsed().as_secs_f64();
+            stats.counts.applies += 1;
+            stats.timings.apply += t0.elapsed().as_secs_f64();
         }
         need_apply = true;
         let t0 = Instant::now();
@@ -769,11 +827,11 @@ where
         } else {
             vec![0u64; bu * w]
         };
-        stats.t_project += t0.elapsed().as_secs_f64();
+        stats.timings.project += t0.elapsed().as_secs_f64();
         let t0 = Instant::now();
         let mut extra = [u64::from(root && stop_next), u64::from(op_err.is_some())];
         allreduce_modp(comm, p, &mut s, &mut extra)?;
-        stats.t_allreduce += t0.elapsed().as_secs_f64();
+        stats.timings.allreduce += t0.elapsed().as_secs_f64();
         if let Some(e) = op_err {
             return Err(ModpError::Operator(e));
         }
@@ -788,19 +846,22 @@ where
             o.push(s.iter().map(|&v| f.from_u64(v)).collect());
             stop_next = o.stable_steps() >= opts.stable_steps;
         }
-        stats.steps = step + 1;
+        stats.counts.steps = step + 1;
         // the checkpoint callback, after S_step is stored (M10)
         let t0 = Instant::now();
         let conv = || x.iter().map(|&v| f.to_canonical(v)).collect::<Vec<u64>>();
+        let counts = stats.counts.clone();
         let r = ckpt(
+            op,
             comm,
             SequenceStep {
                 step,
                 terms: root.then_some(terms.as_slice()),
+                counts: &counts,
                 iterate: &conv,
             },
         );
-        stats.t_ckpt += t0.elapsed().as_secs_f64();
+        stats.timings.ckpt += t0.elapsed().as_secs_f64();
         let any = any_failed(comm, r.is_err())?;
         r.map_err(ModpError::Callback)?;
         if any {
@@ -808,11 +869,11 @@ where
         }
         step += 1;
         if stop_now {
-            stats.early = true;
+            stats.counts.early = true;
             break;
         }
     }
-    if step < len && !stats.early {
+    if step < len && !stats.counts.early {
         return Err(ModpFailure::NotConverged { steps: step }.into());
     }
     Ok(root.then_some(BlockSequence {
@@ -947,7 +1008,7 @@ pub(crate) fn finish<F: PrimeField, C: Comm, E>(
         }
         Ok((read_result(f, &g, opts.target), steps))
     });
-    stats.t_bm += t0.elapsed().as_secs_f64();
+    stats.timings.bm += t0.elapsed().as_secs_f64();
     // broadcast: [error, kind, steps, value / len, coeffs...]
     let (err, kind, steps, payload): (bool, u64, u64, Vec<u64>) = match &local {
         None => (false, 0, 0, vec![]),
@@ -981,12 +1042,13 @@ pub(crate) fn finish<F: PrimeField, C: Comm, E>(
     }
 }
 
-/// **Collective.** Runs the sequence and the Berlekamp-Massey step (on the root), returns the result on every PE.
+/// **Collective.** Runs the sequence and the Berlekamp-Massey step (on the root), returns the result on every PE
+/// (`resumed` is false; see [`block_wiedemann_checkpointed`] for the checkpointed form).
 pub fn block_wiedemann<F, Op, C>(
     op: &mut Op,
     comm: &mut C,
     opts: &WiedemannOpts,
-) -> Result<(MinPolyOrRank, WiedemannStats), ModpError<Op::Error>>
+) -> Result<Outcome<MinPolyOrRank, WiedemannStats>, ModpError<Op::Error>>
 where
     F: PrimeField,
     Op: ModpOperator<F>,
@@ -1000,14 +1062,14 @@ where
         opts,
         0..opts.block_right,
         None,
-        |_, _| Ok(()),
+        |_, _, _| Ok(()),
         &mut stats,
     )?;
     let r = finish(&f, comm, opts, seq, &mut stats)?;
-    Ok((r, stats))
+    Ok(Outcome::new(r, stats, false))
 }
 
-pub use ckpt::block_wiedemann_resumable;
+pub use ckpt::block_wiedemann_checkpointed;
 
 #[cfg(test)]
 mod tests;

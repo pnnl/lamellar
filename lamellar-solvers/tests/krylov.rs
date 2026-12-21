@@ -14,7 +14,7 @@ fn run<Op: HermitianOperator>(
     psi0: &[c64],
     times: &[f64],
     opts: KrylovOpts,
-) -> (Vec<Vec<c64>>, KrylovStats) {
+) -> (Vec<Vec<c64>>, KrylovCounts) {
     let mut psi = psi0.to_vec();
     let mut outs = Vec::new();
     let st = evolve(op, &mut SerialComm, &mut psi, times, opts, |_, _, _, x| {
@@ -23,8 +23,10 @@ fn run<Op: HermitianOperator>(
     })
     .map_err(|e| format!("{e}"))
     .unwrap();
+    assert!(!st.resumed);
+    assert_eq!(st.result.ti, times.len());
     assert_eq!(bits(&psi), bits(outs.last().unwrap()));
-    (outs, st)
+    (outs, st.stats.counts)
 }
 
 #[test]
@@ -166,7 +168,10 @@ fn s1_no_progress_errors_instead_of_hanging() {
         };
         let mut psi = unit(30, 0);
         let mut ev = Evolver::new(KrylovOpts::new(8, 1e-300)).unwrap();
-        let start = Some((Cursor { t: 1e6, ti: 0 }, KrylovStats::default()));
+        let start = Some(Start::new(
+            Cursor { t: 1e6, ti: 0 },
+            KrylovCounts::default(),
+        ));
         ev.evolve_resumable(
             &mut op,
             &mut SerialComm,
@@ -446,7 +451,7 @@ fn argument_errors() {
         ok,
     )
     .unwrap();
-    assert_eq!(st.builds, 0);
+    assert_eq!(st.stats.counts.builds, 0);
 }
 
 #[cfg(feature = "rayon")]
@@ -472,7 +477,7 @@ fn bitwise_across_pools_and_par() {
                 None => reference = Some((b, st)),
                 Some((rb, rst)) => {
                     assert_eq!(&b, rb, "threads {threads}, par {par}");
-                    assert!(st.same_deterministic(rst));
+                    assert!(st.bitwise_eq(rst));
                 }
             }
         }
@@ -505,7 +510,7 @@ fn resume_at_every_step_is_bitwise() {
                 saved.push((
                     s.cursor,
                     s.psi.to_vec(),
-                    s.stats.clone(),
+                    s.counts().clone(),
                     outs.borrow().len(),
                 ));
                 Ok(())
@@ -524,7 +529,7 @@ fn resume_at_every_step_is_bitwise() {
                 &mut SerialComm,
                 &mut psi,
                 &times,
-                Some((*cur, s.clone())),
+                Some(Start::new(*cur, s.clone())),
                 |_, _, t, x| {
                     more.push((t.to_bits(), bits(x)));
                     Ok(())
@@ -533,7 +538,8 @@ fn resume_at_every_step_is_bitwise() {
             )
             .unwrap();
         assert_eq!(&outs[*nout..], &more[..], "resumed at t = {}", cur.t);
-        assert!(st2.same_deterministic(&st));
+        assert!(st2.resumed);
+        assert!(st2.stats.counts.bitwise_eq(&st.stats.counts));
     }
 }
 

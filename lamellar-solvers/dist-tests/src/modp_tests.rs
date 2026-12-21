@@ -14,7 +14,7 @@ use lamellar_solvers::modp::spmm::SpmmModp;
 use lamellar_solvers::modp::wiedemann::{
     BmMethod, MinPolyOrRank, ModpOperator, OperatorError, OperatorIdent, Preconditioner,
     RankOperator, Target, WiedemannCheckpoint, WiedemannOpts, block_wiedemann,
-    block_wiedemann_resumable, matrix_berlekamp_massey, sequence,
+    block_wiedemann_checkpointed, matrix_berlekamp_massey, sequence,
 };
 use lamellar_solvers::modp::{ModpError, ModpFailure};
 use lamellar_solvers::sparse::CsrMatrix;
@@ -210,12 +210,14 @@ where
     let opts = WiedemannOpts::new(Target::Rank)
         .with_blocks(b, b)
         .with_seed(5);
-    let s = sequence(&mut op, comm, &opts, 0..b, None, |_, _| Ok(())).map_err(e2s)?;
-    let (r, _) = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?;
+    let s = sequence(&mut op, comm, &opts, 0..b, None, |_, _, _| Ok(()))
+        .map_err(e2s)?
+        .result;
+    let r = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?.result;
     // divide-and-conquer BM: the same result on every PE
     let mut dc = opts.clone();
     dc.bm = BmMethod::DivideAndConquer { ntt_from: 0 };
-    let (r2, _) = block_wiedemann(&mut op, comm, &dc).map_err(e2s)?;
+    let r2 = block_wiedemann(&mut op, comm, &dc).map_err(e2s)?.result;
     ensure!(r2 == r, "D&C {r2:?} != Iterative {r:?} ({pre:?}, b = {b})");
     // the operator identity is partition-independent: equal to the serial operator's
     let id = op.ident(comm).map_err(e2s)?.ok_or("no identity")?;
@@ -224,8 +226,9 @@ where
         let s = s.ok_or("no sequence on the root")?;
         let mut sop = RankOperator::serial(a.clone(), f, pre, 77, b, false).map_err(e2s)?;
         let mut sc = lamellar_solvers::comm::SerialComm;
-        let ss = sequence(&mut sop, &mut sc, &opts, 0..b, None, |_, _| Ok(()))
+        let ss = sequence(&mut sop, &mut sc, &opts, 0..b, None, |_, _, _| Ok(()))
             .map_err(e2s)?
+            .result
             .ok_or("serial")?;
         ensure!(
             s == ss,
@@ -369,7 +372,7 @@ pub fn fail(comm: &mut TeamComm) -> R {
         match (&r, me == pe) {
             (Err(ModpError::Operator(FErr::Injected(_))), true)
             | (Err(ModpError::Remote), false) => {}
-            _ => return Err(format!("PE {me}: unexpected {:?}", r.map(|x| x.0))),
+            _ => return Err(format!("PE {me}: unexpected {:?}", r.map(|x| x.result))),
         }
     }
     // a local argument error on one PE (a different seed changes nothing local; a bad column range does)
@@ -378,13 +381,13 @@ pub fn fail(comm: &mut TeamComm) -> R {
     let mut op = RankOperator::new(sp, Preconditioner::Diagonal, 1).map_err(e2s)?;
     let opts = WiedemannOpts::new(Target::Rank).with_blocks(2, 2);
     let cols = if me == np - 1 { 0..3 } else { 0..2 };
-    let r = sequence(&mut op, comm, &opts, cols, None, |_, _| Ok(()));
+    let r = sequence(&mut op, comm, &opts, cols, None, |_, _, _| Ok(()));
     match (&r, me == np - 1) {
         (Err(ModpError::InvalidOpts(_)), true) | (Err(ModpError::Remote), false) => {}
         _ => return Err(format!("PE {me}: unexpected {:?}", r.map(|_| ()))),
     }
     // the callback fails on PE 0 only
-    let r = sequence(&mut op, comm, &opts, 0..2, None, |c, st| {
+    let r = sequence(&mut op, comm, &opts, 0..2, None, |_, c, st| {
         if c.rank() == 0 && st.step == 3 {
             Err("stop".into())
         } else {
@@ -396,7 +399,7 @@ pub fn fail(comm: &mut TeamComm) -> R {
         _ => return Err(format!("PE {me}: unexpected {:?}", r.map(|_| ()))),
     }
     // and the operator still works afterwards
-    let (r, _) = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?;
+    let r = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?.result;
     let want = elim::rank(&a, &f).map_err(e2s)?;
     ensure!(
         matches!(r, MinPolyOrRank::Rank { rank, .. } if rank == want),
@@ -419,7 +422,9 @@ pub fn ckpt(comm: &mut TeamComm, dir: &Path) -> Result<u64, String> {
         .with_blocks(3, 3)
         .with_seed(8);
     let mut op = mk(comm)?;
-    let (full, _) = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?;
+    let full = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?;
+    let full_counts = full.stats.counts;
+    let full = full.result;
     let d = dir.join(format!("modp-np{np}"));
     if comm.rank() == 0 {
         let _ = std::fs::remove_dir_all(&d);
@@ -432,21 +437,30 @@ pub fn ckpt(comm: &mut TeamComm, dir: &Path) -> Result<u64, String> {
             .map_err(e2s)?;
     let mut short = opts.clone();
     short.max_steps = Some(20);
-    let r = block_wiedemann_resumable(&mut op, comm, &short, &mut ck);
+    let r = block_wiedemann_checkpointed(&mut op, comm, &short, &mut ck);
     ensure!(
         matches!(r, Err(ModpError::Method(ModpFailure::NotConverged { .. }))),
         "interrupted run: {:?}",
-        r.map(|x| x.0)
+        r.map(|x| x.result)
     );
     let mut op = mk(comm)?;
     let mut ck =
         WiedemannCheckpoint::new(comm, cfg(), CheckpointPolicy::every_steps(3), &op, &opts)
             .map_err(e2s)?;
-    let (res, st, resumed) =
-        block_wiedemann_resumable(&mut op, comm, &opts, &mut ck).map_err(e2s)?;
-    ensure!(resumed, "did not resume");
+    let out = block_wiedemann_checkpointed(&mut op, comm, &opts, &mut ck).map_err(e2s)?;
+    ensure!(out.resumed, "did not resume");
+    let res = out.result;
     ensure!(res == full, "resumed {res:?} != uninterrupted {full:?}");
-    ensure!(st.steps == opts.full_length(52), "steps {}", st.steps);
+    ensure!(
+        out.stats.counts.steps == opts.full_length(52),
+        "steps {}",
+        out.stats.counts.steps
+    );
+    ensure!(
+        out.stats.counts == full_counts,
+        "resumed counts {:?} != uninterrupted {full_counts:?}",
+        out.stats.counts
+    );
     // another operator (same matrix, another preconditioner) is refused by the identity
     let d2 = DistCsr::from_global(comm, uneven(70, np), uneven(52, np), &a).map_err(e2s)?;
     let sp = DistSpmv::new(comm, d2, f, SpmvOpts::new(3)).map_err(e2s)?;
@@ -454,7 +468,7 @@ pub fn ckpt(comm: &mut TeamComm, dir: &Path) -> Result<u64, String> {
     let r = WiedemannCheckpoint::new(comm, cfg(), CheckpointPolicy::every_steps(3), &op, &opts);
     let mut op = op;
     if let Ok(mut ck) = r {
-        let r = block_wiedemann_resumable(&mut op, comm, &opts, &mut ck);
+        let r = block_wiedemann_checkpointed(&mut op, comm, &opts, &mut ck);
         ensure!(r.is_err(), "a checkpoint of another operator was accepted");
     }
     if comm.rank() == 0 {
@@ -521,13 +535,14 @@ pub fn kill(comm: &mut TeamComm, dir: &Path, mode: &str) -> Result<(u64, bool), 
         _ => u64::MAX,
     };
     if mode == "full" {
-        let (r, _) = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?;
+        let r = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?.result;
         return Ok((rank(r), false));
     }
     let cfg = CheckpointConfig::new(dir.join("modp-kill"), 0x6b69_6c6c);
     let mut ck = WiedemannCheckpoint::new(comm, cfg, CheckpointPolicy::every_steps(2), &op, &opts)
         .map_err(e2s)?;
-    let (r, st, resumed) = block_wiedemann_resumable(&mut op, comm, &opts, &mut ck).map_err(e2s)?;
+    let out = block_wiedemann_checkpointed(&mut op, comm, &opts, &mut ck).map_err(e2s)?;
+    let (r, st, resumed) = (out.result, out.stats.counts, out.resumed);
     ensure!(
         st.steps == opts.full_length(n.min(m) as u64),
         "steps {}",

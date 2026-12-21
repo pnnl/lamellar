@@ -49,12 +49,12 @@
 //! let mut psi = vec![c64::new(0.0, 0.0); 64];
 //! psi[32] = c64::new(1.0, 0.0);
 //! let opts = KrylovOpts::new(30, 1e-12);
-//! let stats = krylov::evolve(&mut Chain(64), &mut SerialComm, &mut psi, &[0.5, 1.0], opts, |_, _, t, p| {
+//! let out = krylov::evolve(&mut Chain(64), &mut SerialComm, &mut psi, &[0.5, 1.0], opts, |_, _, t, p| {
 //!     let norm2: f64 = p.iter().map(|z| z.norm_sqr()).sum();
 //!     println!("t = {t}: |psi|^2 = {norm2:.15}");
 //!     Ok(())
 //! })?;
-//! assert!(stats.max_norm_drift < 1e-12);
+//! assert!(out.stats.counts.max_norm_drift < 1e-12);
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
@@ -113,6 +113,7 @@ pub mod layout;
 pub mod linalg;
 #[cfg(feature = "modp")]
 pub mod modp;
+pub mod outcome;
 pub mod sparse;
 
 /// The complex scalar of the vectors: `num_complex::Complex<f64>` (the same type that faer re-exports as `c64`).
@@ -131,6 +132,7 @@ pub use error::SolverError;
 pub use krylov::{KrylovError, KrylovFailure};
 #[cfg(feature = "modp")]
 pub use modp::{ModpError, ModpFailure};
+pub use outcome::{Outcome, Start};
 
 #[cfg(feature = "lamellar")]
 pub use lamellar;

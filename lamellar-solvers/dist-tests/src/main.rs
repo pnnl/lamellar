@@ -19,7 +19,9 @@ use lamellar_solvers::comm::{
     Comm, CommError, ReduceOp, TeamComm, any_failed, check_agreement, left_fold, left_fold_u64,
 };
 use lamellar_solvers::dist::{HaloOpts, Partition};
-use lamellar_solvers::krylov::{Cursor, Evolution, Evolver, KrylovError, KrylovOpts, KrylovStats};
+use lamellar_solvers::krylov::{
+    Cursor, Evolution, Evolver, KrylovCounts, KrylovError, KrylovOpts, KrylovStats, Start,
+};
 use lamellar_solvers_dist_tests::{
     Chain, Distributed, FailAt, Heat, OpError, Serial, Stencil, Xxz, digest, digest_u64, max_diff,
     mix, val,
@@ -174,7 +176,7 @@ fn run_dist<S: Stencil + Copy>(
             Ok(())
         })
         .map_err(e2s)?;
-    Ok((outs, st))
+    Ok((outs, st.stats))
 }
 
 fn run_serial<S: Stencil>(
@@ -185,7 +187,7 @@ fn run_serial<S: Stencil>(
 ) -> Result<Vec<Vec<c64>>, String> {
     let mut psi = psi0.to_vec();
     let mut outs = Vec::new();
-    lamellar_solvers::krylov::evolve(
+    let _ = lamellar_solvers::krylov::evolve(
         &mut Serial(s),
         &mut lamellar_solvers::comm::SerialComm,
         &mut psi,
@@ -267,7 +269,11 @@ fn xx(cx: &mut Ctx) -> R {
     compare(cx, "xx-chain", &d, &s, TIER2)?;
     check_agreement(
         &mut cx.comm,
-        &[st.builds as u64, st.matvecs as u64, st.max_err.to_bits()],
+        &[
+            st.counts.builds,
+            st.counts.matvecs,
+            st.counts.max_err.to_bits(),
+        ],
     )
     .map_err(e2s)?;
 
@@ -463,7 +469,7 @@ fn empty(cx: &mut Ctx, dir: &Path) -> R {
     let mut ck = Checkpointer::new(&mut cx.comm, cfg, r.start, psi.len(), ch.n, &opts, &times)
         .map_err(e2s)?;
     let mut last = Vec::new();
-    Evolver::new(opts)
+    let _ = Evolver::new(opts)
         .map_err(e2s)?
         .evolve_resumable(
             &mut op,
@@ -482,7 +488,9 @@ fn empty(cx: &mut Ctx, dir: &Path) -> R {
         .map_err(e2s)?;
     let mut back = vec![c64::new(0.0, 0.0); psi.len()];
     match ck.load(&mut cx.comm, &mut back).map_err(e2s)? {
-        Resume::Resumed { cursor, .. } => ensure!(cursor.ti == times.len(), "cursor {cursor:?}"),
+        Resume::Resumed { start, .. } => {
+            ensure!(start.cursor.ti == times.len(), "cursor {:?}", start.cursor)
+        }
         o => return Err(format!("expected Resumed, got {o:?}")),
     }
     ensure!(digest(&back) == digest(&psi), "loaded block differs");
@@ -537,9 +545,9 @@ fn ckpt_run(
     let cfg = CheckpointConfig::new(dir, 0xc0ffee).with_slots(slots);
     let mut ck = Checkpointer::new(&mut cx.comm, cfg, r.start, psi.len(), ch.n, &opts, &times)
         .map_err(e2s)?;
-    let start: Option<(Cursor, KrylovStats)> = if resume {
+    let start: Option<Start<Cursor, KrylovCounts>> = if resume {
         match ck.load(&mut cx.comm, &mut psi).map_err(e2s)? {
-            Resume::Resumed { cursor, stats, .. } => Some((cursor, stats)),
+            Resume::Resumed { start, .. } => Some(start),
             o => return Err(format!("expected a checkpoint, got {o:?}")),
         }
     } else {

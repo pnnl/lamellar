@@ -1,4 +1,4 @@
-//! Checkpoint/restart of a block-distributed vector, a [`Cursor`] and [`KrylovStats`], plus an opaque application
+//! Checkpoint/restart of a block-distributed vector, a [`Cursor`] and [`KrylovCounts`], plus an opaque application
 //! blob.
 //!
 //! # Contract
@@ -58,7 +58,10 @@
 #![forbid(unsafe_code)]
 
 use crate::comm::{Comm, CommError, any_failed, any_of, broadcast_u64, check_agreement};
-use crate::krylov::{Cursor, ErrorEstimate, Evolution, KrylovOpts, KrylovStats, Reorth, StepEnd};
+use crate::krylov::{
+    Cursor, ErrorEstimate, Evolution, KrylovCounts, KrylovOpts, KrylovStats, Reorth, StepEnd,
+};
+use crate::outcome::Start;
 use crate::{VCHUNK, c64};
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -168,7 +171,7 @@ impl CheckpointPolicy {
 }
 
 /// The result of [`Checkpointer::load`].
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 #[non_exhaustive]
 pub enum Resume {
     /// No checkpoint: start at `t = 0`.
@@ -178,12 +181,11 @@ pub enum Resume {
         /// the leftover names (listed on the root; empty on the other PEs)
         leftovers: Vec<String>,
     },
-    /// Resumed: `psi` holds this PE's block at `cursor.t`.
+    /// Resumed: `psi` holds this PE's block at `start.cursor.t`.
     Resumed {
-        /// where the run stands
-        cursor: Cursor,
-        /// the statistics at that point (deterministic fields exact)
-        stats: KrylovStats,
+        /// where the run stands and the deterministic counters at that point (exact): pass it as the `start` of
+        /// [`Evolver::evolve_resumable`](crate::krylov::Evolver::evolve_resumable)
+        start: Start<Cursor, KrylovCounts>,
         /// the application blob (on the root; empty on the other PEs)
         app_state: Vec<u8>,
         /// the checkpoint number
@@ -601,7 +603,8 @@ fn manifest_text(
 }
 
 /// The state entries of the Krylov wrappers: the cursor and the statistics.
-fn krylov_state(cur: &Cursor, st: &KrylovStats) -> Vec<(String, String)> {
+fn krylov_state(cur: &Cursor, stats: &KrylovStats) -> Vec<(String, String)> {
+    let (st, tm) = (&stats.counts, &stats.timings);
     vec![
         ("cursor_t".into(), hex(cur.t)),
         ("cursor_ti".into(), cur.ti.to_string()),
@@ -623,11 +626,12 @@ fn krylov_state(cur: &Cursor, st: &KrylovStats) -> Vec<(String, String)> {
                 .collect::<Vec<_>>()
                 .join(","),
         ),
-        ("t_matvec".into(), format!("{:e}", st.t_matvec)),
-        ("t_orth".into(), format!("{:e}", st.t_orth)),
-        ("t_allreduce".into(), format!("{:e}", st.t_allreduce)),
-        ("t_eigen".into(), format!("{:e}", st.t_eigen)),
-        ("t_combine".into(), format!("{:e}", st.t_combine)),
+        // this PE's timings, informational (written by the root, never read back)
+        ("t_matvec".into(), format!("{:e}", tm.matvec)),
+        ("t_orth".into(), format!("{:e}", tm.orth)),
+        ("t_allreduce".into(), format!("{:e}", tm.allreduce)),
+        ("t_eigen".into(), format!("{:e}", tm.eigen)),
+        ("t_combine".into(), format!("{:e}", tm.combine)),
     ]
 }
 
@@ -681,10 +685,6 @@ impl Entries {
     fn f64(&self, k: &str) -> Result<f64, CkptError> {
         Ok(f64::from_bits(self.hex64(k)?))
     }
-    fn dec(&self, k: &str) -> f64 {
-        self.get(k).ok().and_then(|v| v.parse().ok()).unwrap_or(0.0)
-    }
-
     /// Check the identity, in the order format, ident, layout, `VCHUNK`, entries, element type.
     fn check(&self, id: &Identity, tag: u64) -> Result<(), CkptError> {
         if self.get("format")? != FORMAT {
@@ -725,7 +725,7 @@ impl Entries {
             .collect()
     }
 
-    fn cursor_stats(&self) -> Result<(Cursor, KrylovStats), CkptError> {
+    fn cursor_counts(&self) -> Result<(Cursor, KrylovCounts), CkptError> {
         let cursor = Cursor {
             t: self.f64("cursor_t")?,
             ti: self.u64("cursor_ti")? as usize,
@@ -746,20 +746,15 @@ impl Entries {
                 u64::from_str_radix(h, 16).map_err(|_| CkptError::Format("manifest hex"))?,
             )),
         };
-        let st = KrylovStats {
-            builds: self.u64("builds")? as usize,
-            matvecs: self.u64("matvecs")? as usize,
-            breakdowns: self.u64("breakdowns")? as usize,
-            second_passes: self.u64("second_passes")? as usize,
+        let st = KrylovCounts {
+            builds: self.u64("builds")?,
+            matvecs: self.u64("matvecs")?,
+            breakdowns: self.u64("breakdowns")?,
+            second_passes: self.u64("second_passes")?,
             max_err: self.f64("max_err")?,
             steps,
             norm0,
             max_norm_drift: self.f64("max_norm_drift")?,
-            t_matvec: self.dec("t_matvec"),
-            t_orth: self.dec("t_orth"),
-            t_allreduce: self.dec("t_allreduce"),
-            t_eigen: self.dec("t_eigen"),
-            t_combine: self.dec("t_combine"),
         };
         Ok((cursor, st))
     }
@@ -1266,10 +1261,9 @@ impl Checkpointer {
                 step,
             } => {
                 // every PE parses the same manifest, so every PE gets the same result
-                let (cursor, stats) = Entries { kv: state }.cursor_stats()?;
+                let (cursor, counts) = Entries { kv: state }.cursor_counts()?;
                 Ok(Resume::Resumed {
-                    cursor,
-                    stats,
+                    start: Start::new(cursor, counts),
                     app_state,
                     step,
                 })

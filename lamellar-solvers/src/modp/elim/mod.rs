@@ -129,16 +129,28 @@ pub enum KernelRoute {
     IncrementalEchelon,
 }
 
-/// Rank, a rank lower-bound certificate (the pivots) and a kernel certificate mod p (`ncols - r` independent vectors
-/// in RREF normalisation: 1 at their free coordinate, 0 at the other free coordinates). Both routes give the same
-/// kernel basis (the RREF is unique), with the free coordinates the non-pivot columns of the RREF. Returns
-/// `(rank, RankLowerBound, KernelModp)`.
+/// The result of [`kernel_certificate`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct KernelResult {
+    /// the rank mod p
+    pub rank: u64,
+    /// the pivots: a [`Certificate::RankLowerBound`]
+    pub rank_cert: Certificate,
+    /// the kernel basis: a [`Certificate::KernelModp`]
+    pub kernel_cert: Certificate,
+}
+
+/// Local. Rank, a rank lower-bound certificate (the pivots) and a kernel certificate mod p (`ncols - r` independent
+/// vectors in RREF normalisation: 1 at their free coordinate, 0 at the other free coordinates; canonical residues).
+/// Both routes give the same kernel basis (the RREF is unique), with the free coordinates the non-pivot columns of
+/// the RREF.
 pub fn kernel_certificate<F: PrimeField, V: ModpValue<F>>(
     a: &CsrMatrix<V>,
     f: &F,
     route: KernelRoute,
     par: bool,
-) -> Result<(u64, Certificate, Certificate), ElimError> {
+) -> Result<KernelResult, ElimError> {
     let id = value_id(a, f);
     let p = f.modulus();
     let ncols = a.ncols;
@@ -185,16 +197,16 @@ pub fn kernel_certificate<F: PrimeField, V: ModpValue<F>>(
     rows.sort_unstable();
     let mut cols: Vec<u64> = pcol.iter().map(|&c| c as u64).collect();
     cols.sort_unstable();
-    Ok((
-        rank as u64,
-        Certificate::RankLowerBound { id, p, rows, cols },
-        Certificate::KernelModp {
+    Ok(KernelResult {
+        rank: rank as u64,
+        rank_cert: Certificate::RankLowerBound { id, p, rows, cols },
+        kernel_cert: Certificate::KernelModp {
             id,
             p,
             free,
             vectors,
         },
-    ))
+    })
 }
 
 #[cfg(test)]

@@ -346,14 +346,22 @@ fn kernels_both_routes() {
         let a = planted(25, 33, 11 + seed as usize, seed, &[], 40);
         for p in [P61, 7] {
             let f = Mont64::new(p).unwrap();
-            let (r1, lb1, k1) = kernel_certificate(
+            let KernelResult {
+                rank: r1,
+                rank_cert: lb1,
+                kernel_cert: k1,
+            } = kernel_certificate(
                 &a.to_small::<i32>().unwrap(),
                 &f,
                 KernelRoute::DenseRref,
                 false,
             )
             .unwrap();
-            let (r2, lb2, k2) = kernel_certificate(
+            let KernelResult {
+                rank: r2,
+                rank_cert: lb2,
+                kernel_cert: k2,
+            } = kernel_certificate(
                 &a.to_small::<i32>().unwrap(),
                 &f,
                 KernelRoute::IncrementalEchelon,

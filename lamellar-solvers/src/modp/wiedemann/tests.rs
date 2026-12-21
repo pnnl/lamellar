@@ -26,7 +26,10 @@ fn wrank<F: PrimeField>(f: F, a: &CsrMatrix<i64>, pre: Preconditioner, seed: u64
         .with_blocks(b, b)
         .with_seed(seed ^ 0x55);
     match block_wiedemann(&mut op, &mut SerialComm, &opts) {
-        Ok((MinPolyOrRank::Rank { rank, .. }, _)) => rank,
+        Ok(Outcome {
+            result: MinPolyOrRank::Rank { rank, .. },
+            ..
+        }) => rank,
         Ok(_) => panic!("not a rank"),
         // a singular generator (possible over tiny fields) reads as no information: rank 0 is a valid lower bound
         Err(ModpError::Method(ModpFailure::NotConverged { .. })) => 0,
@@ -241,7 +244,9 @@ fn minimal_polynomials() {
         let opts = WiedemannOpts::new(Target::MinPoly)
             .with_blocks(bs, bs)
             .with_seed(3);
-        let (r, _) = block_wiedemann(&mut op, &mut SerialComm, &opts).unwrap();
+        let r = block_wiedemann(&mut op, &mut SerialComm, &opts)
+            .unwrap()
+            .result;
         match r {
             MinPolyOrRank::MinPoly { coeffs, .. } => assert_eq!(coeffs, want, "b = {bs}"),
             _ => panic!(),
@@ -257,7 +262,8 @@ fn early_termination_is_recorded_and_agrees() {
     let opts = WiedemannOpts::new(Target::Rank)
         .with_blocks(4, 4)
         .with_stable_steps(4);
-    let (r, st) = block_wiedemann(&mut op, &mut SerialComm, &opts).unwrap();
+    let out = block_wiedemann(&mut op, &mut SerialComm, &opts).unwrap();
+    let (r, st) = (out.result, out.stats.counts);
     assert!(st.early);
     assert!(st.steps < opts.full_length(40));
     assert!(matches!(r, MinPolyOrRank::Rank { rank: 9, .. }));
@@ -272,19 +278,19 @@ fn resume_from_a_cursor_gives_the_same_sequence() {
         .with_seed(5);
     let mut op = RankOperator::serial(sm(&a), f, Preconditioner::Butterfly, 2, 3, false).unwrap();
     let mut cursor = None;
-    let full = sequence(&mut op, &mut SerialComm, &opts, 0..3, None, |_, st| {
+    let full = sequence(&mut op, &mut SerialComm, &opts, 0..3, None, |_, _, st| {
         if st.step == 6 {
-            cursor = Some(SequenceCursor {
-                step: 7,
-                x_step: 6,
-                x: st.iterate(),
-                terms: st.terms.unwrap_or(&[]).to_vec(),
-            });
+            assert_eq!(
+                st.cursor(),
+                SequenceCursor::new(7, st.iterate(), st.terms.unwrap_or(&[]).to_vec())
+            );
+            cursor = Some(Start::new(st.cursor(), st.counts().clone()));
         }
         Ok(())
     })
-    .unwrap()
     .unwrap();
+    let full_counts = full.stats.counts.clone();
+    let full = full.result.unwrap();
     let c = cursor.unwrap();
     let mut op2 = RankOperator::serial(sm(&a), f, Preconditioner::Butterfly, 2, 3, false).unwrap();
     let resumed = sequence(
@@ -293,14 +299,17 @@ fn resume_from_a_cursor_gives_the_same_sequence() {
         &opts,
         0..3,
         Some(c.clone()),
-        |_, _| Ok(()),
+        |_, _, _| Ok(()),
     )
-    .unwrap()
     .unwrap();
+    assert!(resumed.resumed);
+    // the counts continue exactly
+    assert_eq!(resumed.stats.counts, full_counts);
+    let resumed = resumed.result.unwrap();
     assert_eq!(full, resumed);
     // a corrupted iterate is refused before the run continues
     let mut bad = c;
-    bad.x[0] = (bad.x[0] + 1) % P_BIG;
+    bad.cursor.x[0] = (bad.cursor.x[0] + 1) % P_BIG;
     let mut op3 = RankOperator::serial(sm(&a), f, Preconditioner::Butterfly, 2, 3, false).unwrap();
     assert!(matches!(
         sequence(
@@ -309,7 +318,7 @@ fn resume_from_a_cursor_gives_the_same_sequence() {
             &opts,
             0..3,
             Some(bad),
-            |_, _| Ok(())
+            |_, _, _| Ok(())
         ),
         Err(ModpError::InvalidInput(_))
     ));
@@ -321,7 +330,7 @@ fn callback_and_operator_errors() {
     let a = planted(6, 6, 3, 1, &[], 10);
     let opts = WiedemannOpts::new(Target::Rank).with_blocks(2, 2);
     let mut op = RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 0, 2, false).unwrap();
-    let r = sequence(&mut op, &mut SerialComm, &opts, 0..2, None, |_, st| {
+    let r = sequence(&mut op, &mut SerialComm, &opts, 0..2, None, |_, _, st| {
         if st.step == 2 {
             Err("stop".into())
         } else {
@@ -331,7 +340,14 @@ fn callback_and_operator_errors() {
     assert!(matches!(r, Err(ModpError::Callback(_))));
     // the operator built for width 2, driven with width 1
     let mut op = RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 0, 2, false).unwrap();
-    let r = sequence(&mut op, &mut SerialComm, &opts, 0..1, None, |_, _| Ok(()));
+    let r = sequence(
+        &mut op,
+        &mut SerialComm,
+        &opts,
+        0..1,
+        None,
+        |_, _, _| Ok(()),
+    );
     assert!(matches!(
         r,
         Err(ModpError::Operator(OperatorError::Width { .. }))
@@ -564,9 +580,17 @@ fn op_sequence<F: PrimeField>(
         .with_blocks(b, b)
         .with_seed(11)
         .with_stable_steps(stable);
-    sequence(&mut op, &mut SerialComm, &opts, 0..b, None, |_, _| Ok(()))
-        .unwrap()
-        .unwrap()
+    sequence(
+        &mut op,
+        &mut SerialComm,
+        &opts,
+        0..b,
+        None,
+        |_, _, _| Ok(()),
+    )
+    .unwrap()
+    .result
+    .unwrap()
 }
 
 #[test]
@@ -629,11 +653,15 @@ fn dc_after_early_termination_and_end_to_end() {
         let mut opts = WiedemannOpts::new(Target::Rank)
             .with_blocks(4, 4)
             .with_stable_steps(stable);
-        let (r1, _) = block_wiedemann(&mut op, &mut SerialComm, &opts).unwrap();
+        let r1 = block_wiedemann(&mut op, &mut SerialComm, &opts)
+            .unwrap()
+            .result;
         opts.bm = BmMethod::DivideAndConquer { ntt_from: 0 };
         let mut op =
             RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 1, 4, false).unwrap();
-        let (r2, _) = block_wiedemann(&mut op, &mut SerialComm, &opts).unwrap();
+        let r2 = block_wiedemann(&mut op, &mut SerialComm, &opts)
+            .unwrap()
+            .result;
         assert_eq!(r1, r2);
         assert!(matches!(r2, MinPolyOrRank::Rank { rank: 9, .. }));
     }
@@ -648,10 +676,14 @@ fn dc_after_early_termination_and_end_to_end() {
             .with_blocks(bs, bs)
             .with_seed(3);
         let mut op = DenseOp { f, b: b.clone() };
-        let (r1, _) = block_wiedemann(&mut op, &mut SerialComm, &opts).unwrap();
+        let r1 = block_wiedemann(&mut op, &mut SerialComm, &opts)
+            .unwrap()
+            .result;
         opts.bm = BmMethod::DivideAndConquer { ntt_from: 1 };
         let mut op = DenseOp { f, b: b.clone() };
-        let (r2, _) = block_wiedemann(&mut op, &mut SerialComm, &opts).unwrap();
+        let r2 = block_wiedemann(&mut op, &mut SerialComm, &opts)
+            .unwrap()
+            .result;
         assert_eq!(r1, r2, "b = {bs}");
     }
 }
@@ -863,7 +895,7 @@ fn an_inverted_local_range_on_one_pe_is_reported_on_every_pe() {
                     range,
                 };
                 let opts = WiedemannOpts::new(Target::Rank).with_blocks(2, 2);
-                let r = sequence(&mut op, &mut comm, &opts, 0..2, None, |_, _| Ok(()));
+                let r = sequence(&mut op, &mut comm, &opts, 0..2, None, |_, _, _| Ok(()));
                 match (rank, r) {
                     (1, Err(ModpError::InvalidOpts(_))) | (0, Err(ModpError::Remote)) => true,
                     (_, r) => panic!("PE {rank}: unexpected {:?}", r.map(|_| ())),

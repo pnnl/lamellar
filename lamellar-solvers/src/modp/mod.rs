@@ -34,7 +34,7 @@
 //! Every collective here (`sparse::dist::DistCsr::from_local_rows`, `from_global`, `repartition`, `balanced_layout`,
 //! `redistribute_block`, [`dist::DistSpmv`] `new` / `apply` / `apply_t`, [`wiedemann::RankOperator::new`],
 //! [`wiedemann::ModpOperator::apply_block`], [`wiedemann::sequence`], [`wiedemann::block_wiedemann`] and
-//! `block_wiedemann_resumable`, and every checkpoint callback) follows **all PEs or none**: it either completes every
+//! `block_wiedemann_checkpointed`, and every checkpoint callback) follows **all PEs or none**: it either completes every
 //! collective call it makes on this PE, or makes none before returning `Err`. Argument checks are agreed (one
 //! all-reduce of an error flag) before the first communicating call; an argument error on one PE becomes
 //! `InvalidOpts`/`Shape` there and [`ModpError::Remote`] elsewhere. The flag agreement also runs after each

@@ -107,7 +107,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     )?;
     println!(
         "heat2d {nx} x {ny}: max |u - exact| = {worst:.3e} at t = {times:?}; {} builds, {} matvecs",
-        stats.builds, stats.matvecs
+        stats.stats.counts.builds, stats.stats.counts.matvecs
     );
     if worst > 1e-9 {
         return Err(

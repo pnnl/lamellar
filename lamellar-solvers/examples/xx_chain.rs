@@ -94,8 +94,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     println!(
         "XX chain L = {l} (dim {dim}): max |<n_i> - exact| = {worst:.3e} over {} outputs; {} builds, {} matvecs",
         times.len(),
-        stats.builds,
-        stats.matvecs
+        stats.stats.counts.builds,
+        stats.stats.counts.matvecs
     );
     if worst > 1e-9 {
         return Err(format!("XX chain deviates from the exact solution by {worst:e}").into());
@@ -110,7 +110,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut ev = Evolver::new(opts)?;
     let mut drift = 0.0f64;
     let mut stagg = Vec::new();
-    ev.evolve(&mut op, &mut comm, &mut psi, &times, |op, comm, _, p| {
+    let _ = ev.evolve(&mut op, &mut comm, &mut psi, &times, |op, comm, _, p| {
         let (e, nrm2) = krylov::energy(op, comm, p, false)?;
         drift = drift.max((e - e0).abs()).max((nrm2 - 1.0).abs());
         let n = occupations(l, p);

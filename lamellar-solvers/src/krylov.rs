@@ -24,7 +24,7 @@
 //! 7. The new `psi` is formed in place in the buffer holding `V_0`.
 //!
 //! The global error after `N` steps is about `N * tol` plus rounding. The library does not renormalize in the unitary
-//! case; [`KrylovStats::max_norm_drift`] reports the drift instead.
+//! case; [`KrylovCounts::max_norm_drift`] reports the drift instead.
 //!
 //! # Contract of [`Evolver::evolve_resumable`]
 //!
@@ -79,6 +79,7 @@ use crate::comm::check_agreement;
 pub use crate::error::SolverError;
 use crate::error::{agree, fallible};
 use crate::kernels;
+pub use crate::outcome::{Outcome, Start};
 use crate::{CallbackError, c64};
 use std::convert::Infallible;
 use std::time::Instant;
@@ -249,19 +250,30 @@ impl KrylovOpts {
     }
 }
 
-/// Counters of a run. The deterministic fields are part of a checkpoint and restored exactly; the timings are
-/// informational (seconds on this PE).
-#[derive(Clone, Debug, Default, PartialEq)]
+/// Statistics of a run: the deterministic [`KrylovCounts`] and this PE's [`KrylovTimings`].
+#[derive(Clone, Debug, Default)]
 #[non_exhaustive]
 pub struct KrylovStats {
+    /// deterministic: identical on every PE, checkpointed and restored exactly
+    pub counts: KrylovCounts,
+    /// seconds on this PE (informational)
+    pub timings: KrylovTimings,
+}
+
+/// The deterministic counters of a run: identical on every PE and bitwise reproducible at tier 1; part of a
+/// checkpoint and restored exactly ([`Start`]). Compare with [`KrylovCounts::bitwise_eq`] (there is no
+/// `PartialEq`: `f64` equality is not bitwise for NaN and `-0.0`).
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct KrylovCounts {
     /// Krylov bases built (one per step)
-    pub builds: usize,
+    pub builds: u64,
     /// operator applications by the propagator (not counting the callbacks')
-    pub matvecs: usize,
+    pub matvecs: u64,
     /// bases ended early by a lucky breakdown
-    pub breakdowns: usize,
+    pub breakdowns: u64,
     /// second Gram-Schmidt passes taken ([`Reorth::Adaptive`] only)
-    pub second_passes: usize,
+    pub second_passes: u64,
     /// maximum over the steps of the accepted `err(tau)`
     pub max_err: f64,
     /// accepted step sizes, in order
@@ -270,21 +282,11 @@ pub struct KrylovStats {
     pub norm0: Option<f64>,
     /// [`Evolution::Unitary`]: maximum over the steps of `| |psi| - norm0 |`
     pub max_norm_drift: f64,
-    /// seconds in operator applications
-    pub t_matvec: f64,
-    /// seconds in reorthogonalization and norms, including their all-reduces
-    pub t_orth: f64,
-    /// seconds in the propagator's all-reduces alone
-    pub t_allreduce: f64,
-    /// seconds in the tridiagonal eigensolver and the step-size search
-    pub t_eigen: f64,
-    /// seconds forming the dense outputs and the new `psi`
-    pub t_combine: f64,
 }
 
-impl KrylovStats {
-    /// Whether the deterministic fields are bitwise equal (the timings are ignored).
-    pub fn same_deterministic(&self, other: &Self) -> bool {
+impl KrylovCounts {
+    /// Whether every field is bitwise equal (`f64` fields compared by their bits).
+    pub fn bitwise_eq(&self, other: &Self) -> bool {
         let fb = |x: f64| x.to_bits();
         self.builds == other.builds
             && self.matvecs == other.matvecs
@@ -300,6 +302,22 @@ impl KrylovStats {
             && self.norm0.map(fb) == other.norm0.map(fb)
             && fb(self.max_norm_drift) == fb(other.max_norm_drift)
     }
+}
+
+/// Seconds on this PE; informational, never compared, and restarted at zero on resume.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct KrylovTimings {
+    /// operator applications
+    pub matvec: f64,
+    /// reorthogonalization and norms, including their all-reduces
+    pub orth: f64,
+    /// the propagator's all-reduces alone
+    pub allreduce: f64,
+    /// the tridiagonal eigensolver and the step-size search
+    pub eigen: f64,
+    /// forming the dense outputs and the new `psi`
+    pub combine: f64,
 }
 
 /// Where a run stands between two steps.
@@ -321,6 +339,21 @@ pub struct StepEnd<'a> {
     pub psi: &'a [c64],
     /// the statistics so far
     pub stats: &'a KrylovStats,
+}
+
+impl StepEnd<'_> {
+    /// The cursor after the step.
+    pub fn cursor(&self) -> Cursor {
+        self.cursor
+    }
+    /// The deterministic counters so far.
+    pub fn counts(&self) -> &KrylovCounts {
+        &self.stats.counts
+    }
+    /// This PE's block of `psi` at the cursor.
+    pub fn psi(&self) -> &[c64] {
+        self.psi
+    }
 }
 
 /// Errors of the propagator: the shared [`SolverError`] with the Krylov failures. `E` is the operator's error type.
@@ -396,7 +429,7 @@ fn reduce<C: Comm + ?Sized>(
 ) -> Result<(), CommError> {
     let t0 = Instant::now();
     let r = comm.allreduce_sum(buf);
-    st.t_allreduce += t0.elapsed().as_secs_f64();
+    st.timings.allreduce += t0.elapsed().as_secs_f64();
     r
 }
 
@@ -518,7 +551,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
         psi: &mut [c64],
         times: &[f64],
         out: impl FnMut(&mut Op, &mut C, f64, &[c64]) -> Result<(), CallbackError>,
-    ) -> Result<KrylovStats, KrylovError<Op::Error>>
+    ) -> Result<Outcome<Cursor, KrylovStats>, KrylovError<Op::Error>>
     where
         Op: HermitianOperator,
         C: Comm,
@@ -536,10 +569,10 @@ impl<E: SymTridiagEigen> Evolver<E> {
         comm: &mut C,
         psi: &mut [c64],
         times: &[f64],
-        start: Option<(Cursor, KrylovStats)>,
+        start: Option<Start<Cursor, KrylovCounts>>,
         mut out: impl FnMut(&mut Op, &mut C, f64, &[c64]) -> Result<(), CallbackError>,
         mut ckpt: impl FnMut(&mut Op, &mut C, StepEnd<'_>) -> Result<(), CallbackError>,
-    ) -> Result<KrylovStats, KrylovError<Op::Error>>
+    ) -> Result<Outcome<Cursor, KrylovStats>, KrylovError<Op::Error>>
     where
         Op: HermitianOperator,
         C: Comm,
@@ -562,7 +595,9 @@ impl<E: SymTridiagEigen> Evolver<E> {
                 && times.windows(2).all(|w| w[0] <= w[1]);
             let ok_start = match &start {
                 None => true,
-                Some((c, _)) => c.t.is_finite() && c.t >= 0.0 && c.ti <= times.len(),
+                Some(s) => {
+                    s.cursor.t.is_finite() && s.cursor.t >= 0.0 && s.cursor.ti <= times.len()
+                }
             };
             if !(ok_times && ok_start) {
                 return Err(KrylovError::InvalidInput(
@@ -575,7 +610,14 @@ impl<E: SymTridiagEigen> Evolver<E> {
 
         let fresh = start.is_none();
         let (mut st, mut t, mut ti) = match start {
-            Some((c, s)) => (s, c.t, c.ti),
+            Some(s) => (
+                KrylovStats {
+                    counts: s.counts,
+                    timings: KrylovTimings::default(),
+                },
+                s.cursor.t,
+                s.cursor.ti,
+            ),
             None => (KrylovStats::default(), 0.0f64, 0),
         };
         if fresh {
@@ -600,13 +642,13 @@ impl<E: SymTridiagEigen> Evolver<E> {
             let mut b0 = [kernels::local_norm2(psi, par)];
             reduce(comm, &mut b0, &mut st)?;
             let beta0 = b0[0].sqrt();
-            st.t_orth += t_n.elapsed().as_secs_f64();
+            st.timings.orth += t_n.elapsed().as_secs_f64();
             if !(beta0.is_finite() && beta0 > 0.0) {
                 return Err(KrylovFailure::ZeroOrNonFinite { what: "psi" }.into());
             }
-            let norm0 = *st.norm0.get_or_insert(beta0);
+            let norm0 = *st.counts.norm0.get_or_insert(beta0);
             if unitary {
-                st.max_norm_drift = st.max_norm_drift.max((beta0 - norm0).abs());
+                st.counts.max_norm_drift = st.counts.max_norm_drift.max((beta0 - norm0).abs());
             }
             kernels::scale_div(psi, beta0, par);
             let (mut alpha, mut beta) =
@@ -615,10 +657,10 @@ impl<E: SymTridiagEigen> Evolver<E> {
             for j in 0..m {
                 let t0 = Instant::now();
                 let r = op.apply(if j == 0 { &*psi } else { vr[j - 1].as_slice() }, w);
-                st.matvecs += 1;
+                st.counts.matvecs += 1;
                 agree(comm, r.map_err(KrylovError::Operator), skip_op)?;
                 let t1 = Instant::now();
-                st.t_matvec += (t1 - t0).as_secs_f64();
+                st.timings.matvec += (t1 - t0).as_secs_f64();
                 let v: Vec<&[c64]> = std::iter::once(&*psi)
                     .chain(vr[..j].iter().map(|x| x.as_slice()))
                     .collect();
@@ -648,7 +690,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
                             alpha.push(h[2 * j]);
                             after
                         } else {
-                            st.second_passes += 1;
+                            st.counts.second_passes += 1;
                             kernels::sub_comb(&v, &h2[..2 * nv], w, par);
                             alpha.push(h[2 * j] + h2[2 * j]);
                             let mut nb = [kernels::local_norm2(w, par)];
@@ -658,11 +700,11 @@ impl<E: SymTridiagEigen> Evolver<E> {
                     }
                 };
                 drop(v);
-                st.t_orth += t1.elapsed().as_secs_f64();
+                st.timings.orth += t1.elapsed().as_secs_f64();
                 let scale = alpha.iter().fold(1.0f64, |s, a| s.max(a.abs()));
                 if bn <= opts.breakdown_rtol * scale {
                     beta_last = 0.0;
-                    st.breakdowns += 1;
+                    st.counts.breakdowns += 1;
                     break;
                 }
                 if j == m - 1 {
@@ -675,7 +717,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
                     kernels::div_into(&mut vr[j], w, bn, par);
                 }
             }
-            st.builds += 1;
+            st.counts.builds += 1;
             let mm = alpha.len();
             if !(alpha.iter().chain(&beta).all(|x| x.is_finite()) && beta_last.is_finite()) {
                 return Err(KrylovFailure::ZeroOrNonFinite { what: "lanczos" }.into());
@@ -723,9 +765,9 @@ impl<E: SymTridiagEigen> Evolver<E> {
             if !(tau > 0.0 && t + tau > t && tau >= 64.0 * f64::EPSILON * t.max(1.0)) {
                 return Err(KrylovFailure::StepUnderflow { t, tol: opts.tol }.into());
             }
-            st.max_err = st.max_err.max(err(tau));
-            st.steps.push(tau);
-            st.t_eigen += t_e.elapsed().as_secs_f64();
+            st.counts.max_err = st.counts.max_err.max(err(tau));
+            st.counts.steps.push(tau);
+            st.timings.eigen += t_e.elapsed().as_secs_f64();
             let window = t + tau + opts.out_rtol * t.max(1.0);
             let nout = times[ti..].iter().take_while(|&&x| x <= window).count();
             if opts.check_agreement {
@@ -750,7 +792,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
                     .collect();
                 kernels::combine(&v, &c, beta0, w, par);
                 drop(v);
-                st.t_combine += t_c.elapsed().as_secs_f64();
+                st.timings.combine += t_c.elapsed().as_secs_f64();
                 let r = out(op, comm, times[ti], w);
                 agree(comm, r.map_err(KrylovError::Callback), false)?;
                 ti += 1;
@@ -758,7 +800,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
             let t_c = Instant::now();
             let c = cf.all(tau);
             kernels::combine_into_v0(psi, &vr[..mm - 1], &c, beta0, par);
-            st.t_combine += t_c.elapsed().as_secs_f64();
+            st.timings.combine += t_c.elapsed().as_secs_f64();
             t += tau;
             step_in_call += 1;
             let r = ckpt(
@@ -772,7 +814,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
             );
             agree(comm, r.map_err(KrylovError::Callback), false)?;
         }
-        Ok(st)
+        Ok(Outcome::new(Cursor { t, ti }, st, !fresh))
     }
 }
 
@@ -784,7 +826,7 @@ pub fn evolve<Op, C>(
     times: &[f64],
     opts: KrylovOpts,
     out: impl FnMut(&mut Op, &mut C, f64, &[c64]) -> Result<(), CallbackError>,
-) -> Result<KrylovStats, KrylovError<Op::Error>>
+) -> Result<Outcome<Cursor, KrylovStats>, KrylovError<Op::Error>>
 where
     Op: HermitianOperator,
     C: Comm,
