@@ -664,18 +664,29 @@ fn dc_agrees<F: PrimeField>(f: &F, seq: &BlockSequence, popov_too: bool) {
             );
         }
     }
+    // NTT column blocks of 1, 3 (not dividing most widths) and b, and forced pieces of B
+    let b = seq.b_v.max(1);
     for leaf in [1usize, 2, 5, 32] {
-        for (kf, nf) in [(2usize, usize::MAX), (usize::MAX, 2), (4, 8)] {
+        for (kf, nf, block, pieces) in [
+            (2usize, usize::MAX, 0, 0),
+            (usize::MAX, 2, 0, 0),
+            (4, 8, 0, 0),
+            (usize::MAX, 2, 1, 0),
+            (usize::MAX, 2, 3, 2),
+            (usize::MAX, 2, b, 3),
+        ] {
             let cfg = pmat::MulCfg {
                 kara_from: kf,
                 ntt_from: nf,
-                par: false,
+                block,
+                pieces,
+                ..pmat::MulCfg::new(0, leaf == 2)
             };
-            let (g, _) = divide_and_conquer(f, seq, &cfg, leaf);
+            let (g, _) = divide_and_conquer(f, seq, &cfg, leaf).unwrap();
             assert_eq!(
                 MatrixGenerator::from_polymat(f, &g),
                 it,
-                "leaf {leaf} kf {kf} nf {nf}"
+                "leaf {leaf} kf {kf} nf {nf} block {block} pieces {pieces}"
             );
         }
     }
@@ -720,6 +731,112 @@ fn dc_equals_iterative_on_random_sequences() {
             );
             dc_agrees(&f3, &random_sequence(3, bu, bv, len, seed), len < 40);
         }
+    }
+}
+
+#[test]
+fn dc_equals_iterative_on_degenerate_sequences() {
+    let f = crate::modp::field::Mersenne61;
+    let p = (1u64 << 61) - 1;
+    for &(bu, bv) in &[(1, 1), (2, 3), (3, 2), (4, 4)] {
+        for len in [1usize, 2, 9, 40, 97] {
+            let k = bu * bv;
+            let mk = |g: &dyn Fn(usize, usize) -> u64| BlockSequence {
+                p,
+                b_u: bu,
+                b_v: bv,
+                terms: (0..len * k).map(|x| g(x / k, x % k)).collect(),
+            };
+            // zero; constant; one nonzero term (first, last); period 3; a rank-one term pattern; p - 1 everywhere
+            dc_agrees(&f, &mk(&|_, _| 0), false);
+            dc_agrees(&f, &mk(&|_, _| 5), false);
+            dc_agrees(&f, &mk(&|t, e| u64::from(t == 0 && e == 0)), false);
+            dc_agrees(&f, &mk(&|t, _| u64::from(t + 1 == len)), false);
+            dc_agrees(&f, &mk(&|t, e| ((t % 3) * 7 + e) as u64), false);
+            dc_agrees(&f, &mk(&|t, e| ((t + 1) * (e / bv + 1)) as u64), false);
+            dc_agrees(&f, &mk(&|_, _| p - 1), false);
+        }
+    }
+}
+
+/// A medium sequence with the NTT products in narrow blocks, three primes, `b` not a power of two.
+#[test]
+fn dc_blocked_products_on_a_medium_sequence() {
+    let f = crate::modp::field::Mersenne61;
+    let p = (1u64 << 61) - 1;
+    for &(bu, bv, len) in &[(5usize, 5usize, 260usize), (6, 4, 190)] {
+        let seq = random_sequence(p, bu, bv, len, 77 + len as u64);
+        let it = matrix_berlekamp_massey(&f, &seq, BmMethod::Iterative, false).unwrap();
+        for block in [1usize, 3, bv, 2 * bv] {
+            let cfg = pmat::MulCfg {
+                ntt_from: 4,
+                block,
+                ..pmat::MulCfg::new(0, true)
+            };
+            let (g, _) = divide_and_conquer(&f, &seq, &cfg, 0).unwrap();
+            assert_eq!(MatrixGenerator::from_polymat(&f, &g), it, "block {block}");
+        }
+    }
+}
+
+/// Too small a budget: a clear error on the root, `Remote` on the other PEs, never an allocation failure.
+#[test]
+fn dc_budget_too_small_is_a_collective_error() {
+    let f = Mont64::new(P_BIG).unwrap();
+    let seq = random_sequence(P_BIG, 4, 4, 300, 3);
+    let e = bm_on(
+        &f,
+        SeqIn::Ref(&seq),
+        BmMethod::DivideAndConquer { ntt_from: 1 },
+        false,
+        4096,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(e, ModpError::Shape { expected: 4096, got, .. } if got > 4096),
+        "{e:?}"
+    );
+    // enough budget: the same generator as without one
+    let it = matrix_berlekamp_massey(&f, &seq, BmMethod::Iterative, false).unwrap();
+    let ok = bm_on(
+        &f,
+        SeqIn::Own(seq.clone()),
+        BmMethod::DivideAndConquer { ntt_from: 1 },
+        true,
+        1 << 30,
+    )
+    .unwrap();
+    assert_eq!(ok, it);
+    // the BM step of a 3-PE run (the sequence on the root): every PE fails, the root with the reason
+    let size = 3;
+    let shared = std::sync::Arc::new((
+        std::sync::Mutex::new(vec![Vec::new(); size]),
+        std::sync::Barrier::new(size),
+    ));
+    let hs: Vec<_> = (0..size)
+        .map(|rank| {
+            let shared = shared.clone();
+            let seq = (rank == 0).then(|| seq.clone());
+            std::thread::spawn(move || {
+                let mut comm = ThreadComm { rank, size, shared };
+                let opts = WiedemannOpts::new(Target::Rank)
+                    .with_blocks(4, 4)
+                    .with_bm(BmMethod::DivideAndConquer { ntt_from: 1 })
+                    .with_bm_memory(2048);
+                let mut st = WiedemannStats::default();
+                finish::<_, _, core::convert::Infallible>(&f, &mut comm, &opts, seq, &mut st)
+                    .map(|_| ())
+            })
+        })
+        .collect();
+    let rs: Vec<_> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+    assert!(
+        matches!(rs[0], Err(ModpError::Shape { expected: 2048, .. })),
+        "{:?}",
+        rs[0]
+    );
+    for r in &rs[1..] {
+        assert!(matches!(r, Err(ModpError::Remote)), "{r:?}");
     }
 }
 
@@ -919,16 +1036,66 @@ fn bench_bm() {
                     let cfg = pmat::MulCfg {
                         kara_from: kf,
                         ntt_from: nf,
-                        par: true,
+                        ..pmat::MulCfg::new(0, true)
                     };
                     let reps = (2048 / len).max(1);
                     let t0 = Instant::now();
                     for _ in 0..reps {
-                        std::hint::black_box(pmat::mul_range(&f, &a, &bm, 0, 2 * len - 1, &cfg));
+                        std::hint::black_box(
+                            pmat::mul_range(
+                                &f,
+                                a.view(),
+                                bm.view(),
+                                0,
+                                2 * len - 1,
+                                false,
+                                1 << 30,
+                                &cfg,
+                            )
+                            .unwrap(),
+                        );
                     }
                     line += &format!(" {name}={:.3e}", t0.elapsed().as_secs_f64() / reps as f64);
                 }
                 println!("{line}");
+            }
+        }
+        return;
+    }
+    if mode == "ntt" {
+        // the NTT path alone: n x n by n x n (b in BM_B), and the b x n middle product of the top level
+        for b in env_list("BM_B", "8,32") {
+            let n = 2 * b;
+            for len in env_list("BM_LEN", "256,1024,4096,16384") {
+                let mut s = len as u64 + 7;
+                let mut mk = |r: usize, c: usize, l: usize| {
+                    let mut m = pmat::PMat::zeros(r, c, l, f.zero());
+                    for x in m.data.iter_mut() {
+                        *x = f.from_u64(xs(&mut s));
+                    }
+                    m
+                };
+                let (a, bm) = (mk(n, n, len), mk(n, n, len));
+                let cfg = pmat::MulCfg::new(1, true);
+                let reps = (16384 / len).max(1);
+                let t0 = Instant::now();
+                for _ in 0..reps {
+                    std::hint::black_box(
+                        pmat::mul_range(
+                            &f,
+                            a.view(),
+                            bm.view(),
+                            0,
+                            2 * len - 1,
+                            false,
+                            1 << 30,
+                            &cfg,
+                        )
+                        .unwrap(),
+                    );
+                }
+                let t = t0.elapsed().as_secs_f64() / reps as f64;
+                println!("NTT b={b} len={len} secs={t:.4e}{}", trace::take_times());
             }
         }
         return;
@@ -948,10 +1115,12 @@ fn bench_bm() {
             let seq = random_sequence(p, b, b, len, nn as u64 ^ b as u64);
             let mut want = None;
             for &leaf in &leaves {
-                let cfg = pmat::MulCfg::new(ntt_from, true);
+                let mut cfg = pmat::MulCfg::new(ntt_from, true)
+                    .with_budget(pmbasis::budget(env_list("BM_MEM", "0")[0] as u64));
+                cfg.block = env_list("BM_BLOCK", "0")[0];
                 let hwm0 = rss_reset_peak();
                 let t0 = Instant::now();
-                let (g, _) = divide_and_conquer(&f, &seq, &cfg, leaf);
+                let (g, _) = divide_and_conquer(&f, &seq, &cfg, leaf).unwrap();
                 let t = t0.elapsed().as_secs_f64();
                 let mg = MatrixGenerator::from_polymat(&f, &g);
                 println!(
@@ -962,6 +1131,7 @@ fn bench_bm() {
                     hwm0 as f64 / 1e6,
                     gen_digest(&mg)
                 );
+                println!("PHASES{}", trace::take_times());
                 if let Some(w) = &want {
                     assert_eq!(&mg, w);
                 }

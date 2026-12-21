@@ -24,7 +24,9 @@ First release.
   `MatrixGenerator::popov` (column Popov form), `matrix_id_dist` (the distributed `MatrixId`, equal to `matrix_id`
   for every layout), `ModpOperator::ident` and `OperatorIdent`, `WiedemannCheckpoint` bound to the operator identity
   with the sequence in an append-only `seq.bin` (CRC-32C per record, a chained CRC in the manifest, a torn tail
-  truncated on resume).
+  truncated on resume). The D&C products split their columns into blocks under a memory budget
+  (`WiedemannOpts::bm_memory`, `with_bm_memory`; 0 = three quarters of the root's available memory) and fail
+  collectively with `Shape` before a large allocation if even one column cannot fit; results never depend on it.
 
 ### API normalization (breaking, relative to the pre-release snapshots)
 

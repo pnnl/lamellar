@@ -65,6 +65,18 @@ macro_rules! trace_mark {
     };
 }
 
+/// The value of an expression, its wall time added to a phase of the bench's breakdown (test builds only).
+macro_rules! timed {
+    ($phase:expr, $e:expr) => {{
+        #[cfg(test)]
+        let t0 = std::time::Instant::now();
+        let r = $e;
+        #[cfg(test)]
+        $crate::modp::wiedemann::trace::add_time($phase, t0);
+        r
+    }};
+}
+
 mod bm;
 mod ckpt;
 mod ntt;
@@ -314,6 +326,13 @@ pub struct WiedemannOpts {
     pub max_steps: Option<u64>,
     /// The Berlekamp-Massey method (default [`BmMethod::DivideAndConquer`]).
     pub bm: BmMethod,
+    /// Memory budget in bytes of [`BmMethod::DivideAndConquer`] on the root: the series matrix, the bases, the
+    /// product outputs and their temporaries (not the sequence, which the root holds already). The products split
+    /// their columns into blocks to stay within it. `0` (default): three quarters of the root's available memory
+    /// when the step starts (Linux `MemAvailable`; no limit where that is unknown). If even the narrowest block does
+    /// not fit, the step fails with [`ModpError::Shape`] on the root (`Remote` on the other PEs) instead of running
+    /// out of memory. Results never depend on it.
+    pub bm_memory: u64,
     /// The left projection.
     pub projection: Projection,
     /// Use rayon in the local kernels and the D&C products. A no-op without the `rayon` feature; never changes
@@ -332,6 +351,7 @@ impl WiedemannOpts {
             stable_steps: 0,
             max_steps: None,
             bm: BmMethod::default(),
+            bm_memory: 0,
             projection: Projection::DenseSeeded,
             par: true,
         }
@@ -395,6 +415,12 @@ impl WiedemannOpts {
     /// Set [`Self::par`].
     pub fn with_par(mut self, par: bool) -> Self {
         self.par = par;
+        self
+    }
+
+    /// Set the memory budget of the divide-and-conquer BM step ([`Self::bm_memory`]; bytes, 0 = the default).
+    pub fn with_bm_memory(mut self, bytes: u64) -> Self {
+        self.bm_memory = bytes;
         self
     }
 
@@ -1016,85 +1042,153 @@ where
 }
 
 /// Local (one PE): the matrix Berlekamp-Massey step. Returns a minimal right generator of the sequence (`b_v x b_v`).
+///
+/// With [`BmMethod::DivideAndConquer`] the memory budget is the default of [`WiedemannOpts::bm_memory`].
 pub fn matrix_berlekamp_massey<F: PrimeField>(
     f: &F,
     seq: &BlockSequence,
     method: BmMethod,
     par: bool,
 ) -> Result<MatrixGenerator, ModpError<core::convert::Infallible>> {
-    if seq.p != f.modulus() {
+    bm_on(f, SeqIn::Ref(seq), method, par, 0)
+}
+
+/// A sequence for the BM step: borrowed (the caller keeps it) or owned (freed once the series matrix is built).
+enum SeqIn<'a> {
+    Ref(&'a BlockSequence),
+    Own(BlockSequence),
+}
+
+/// [`matrix_berlekamp_massey`] with a memory budget (`0` = the default) for `DivideAndConquer`.
+fn bm_on<F: PrimeField>(
+    f: &F,
+    seq: SeqIn<'_>,
+    method: BmMethod,
+    par: bool,
+    bm_memory: u64,
+) -> Result<MatrixGenerator, ModpError<core::convert::Infallible>> {
+    let sq: &BlockSequence = match &seq {
+        SeqIn::Ref(s) => s,
+        SeqIn::Own(s) => s,
+    };
+    if sq.p != f.modulus() {
         return Err(ModpError::InvalidInput(
             "the sequence is over another prime",
         ));
     }
-    if seq.b_u == 0 || seq.b_v == 0 || !seq.terms.len().is_multiple_of(seq.b_u * seq.b_v) {
+    if sq.b_u == 0 || sq.b_v == 0 || !sq.terms.len().is_multiple_of(sq.b_u * sq.b_v) {
         return Err(ModpError::InvalidInput("malformed sequence"));
     }
     let (g, _) = match method {
         BmMethod::Iterative => {
-            let mut mb = bm::MBasis::new(*f, seq.b_u, seq.b_v);
-            for t in seq.terms.chunks(seq.b_u * seq.b_v) {
+            let mut mb = bm::MBasis::new(*f, sq.b_u, sq.b_v);
+            for t in sq.terms.chunks(sq.b_u * sq.b_v) {
                 mb.push(t.iter().map(|&v| f.from_u64(v)).collect());
             }
             mb.generator()
         }
         BmMethod::DivideAndConquer { ntt_from } => {
-            let cfg = pmat::MulCfg::new(ntt_from, par);
-            divide_and_conquer(f, seq, &cfg, 0)
+            let cfg = pmat::MulCfg::new(ntt_from, par).with_budget(pmbasis::budget(bm_memory));
+            let (bu, bv, len) = (sq.b_u, sq.b_v, sq.len());
+            let sm = seq_matrix(f, sq);
+            // an owned sequence is freed here, before the basis
+            drop(seq);
+            dc_core(f, sm, (bu, bv, len), &cfg, 0).map_err(|e| ModpError::Shape {
+                what: "memory of the divide-and-conquer BM step on the root, in bytes (expected: the budget, got: \
+                       the smallest need); raise WiedemannOpts::bm_memory or use BmMethod::Iterative",
+                expected: e.budget as u64,
+                got: e.need as u64,
+            })?
         }
     };
     Ok(MatrixGenerator::from_polymat(f, &g))
 }
 
+/// `S(x)` (`b_u x b_v`, entry-major) from the sequence terms.
+fn seq_matrix<F: PrimeField>(f: &F, seq: &BlockSequence) -> pmat::PMat<F::Elem> {
+    let (bu, bv) = (seq.b_u, seq.b_v);
+    let len = seq.len();
+    let mut sm = pmat::PMat::zeros(bu, bv, len.max(1), f.zero());
+    for (t, term) in seq.terms.chunks(bu * bv).enumerate() {
+        for i in 0..bu {
+            for l in 0..bv {
+                sm.entry_mut(i, l)[t] = f.from_u64(term[i * bv + l]);
+            }
+        }
+    }
+    sm
+}
+
 /// The PM-basis route: the order-`L` basis of `[S(x) | -I]` with shifts `(0^{b_v}, 1^{b_u})`, then the `b_v`
 /// columns of smallest shifted degree (as [`bm::MBasis::generator`]). `leaf = 0`: the measured default.
+#[cfg(test)]
 fn divide_and_conquer<F: PrimeField>(
     f: &F,
     seq: &BlockSequence,
     cfg: &pmat::MulCfg,
     leaf: usize,
-) -> (poly::PolyMat<F::Elem>, Vec<usize>) {
-    let (bu, bv) = (seq.b_u, seq.b_v);
+) -> Result<(poly::PolyMat<F::Elem>, Vec<usize>), pmat::OverBudget> {
+    dc_core(
+        f,
+        seq_matrix(f, seq),
+        (seq.b_u, seq.b_v, seq.len()),
+        cfg,
+        leaf,
+    )
+}
+
+/// [`divide_and_conquer`] on `S(x)` (`sm`, consumed: freed once the top-level residual is formed). Only the
+/// generator's part of the basis is formed: the `b_v` columns of smallest `(shifted degree, index)`, rows `0 .. b_v`
+/// ([`pmbasis::Want::Top`]).
+fn dc_core<F: PrimeField>(
+    f: &F,
+    sm: pmat::PMat<F::Elem>,
+    (bu, bv, len): (usize, usize, usize),
+    cfg: &pmat::MulCfg,
+    leaf: usize,
+) -> Result<(poly::PolyMat<F::Elem>, Vec<usize>), pmat::OverBudget> {
     let n = bu + bv;
-    let len = seq.len();
-    let mut g = pmat::PMat::zeros(bu, n, len.max(1), f.zero());
-    for (t, term) in seq.terms.chunks(bu * bv).enumerate() {
-        for i in 0..bu {
-            for l in 0..bv {
-                g.entry_mut(i, l)[t] = f.from_u64(term[i * bv + l]);
-            }
-        }
-    }
-    for i in 0..bu {
-        g.entry_mut(i, bv + i)[0] = f.neg(f.one());
-    }
     let mut s: Vec<usize> = (0..n).map(|j| usize::from(j >= bv)).collect();
     let leaf = if leaf == 0 {
         pmbasis::leaf_size(n)
     } else {
         leaf
     };
-    trace_mark!(
-        g.data.len() * core::mem::size_of::<F::Elem>(),
-        "dc G built L={len}"
-    );
-    let p = pmbasis::pmbasis(f, &g, len, &mut s, cfg, leaf);
-    trace_mark!(
-        p.data.len() * core::mem::size_of::<F::Elem>(),
-        "dc basis done"
-    );
-    let cols: Vec<Vec<poly::Poly<F::Elem>>> = (0..n)
-        .map(|j| {
-            (0..n)
-                .map(|i| {
-                    let mut e = p.entry(i, j).to_vec();
-                    poly::trim(f, &mut e);
-                    e
-                })
-                .collect()
-        })
-        .collect();
-    bm::generator_from(f, &cols, &s, bv)
+    let held = sm.bytes();
+    trace_mark!(held, "dc S built L={len}");
+    let top = pmbasis::pmbasis(
+        f,
+        pmbasis::GIn::seq(sm),
+        len,
+        &mut s,
+        cfg,
+        leaf,
+        pmbasis::Want::Top(bv),
+        held,
+    )?;
+    trace_mark!(top.bytes(), "dc basis done");
+    // column t of `top` is basis column cols[t]; its p~ part reversed at its shifted degree (as `generator_from`)
+    let cols = pmbasis::gen_cols(&s, bv);
+    let mut out = Vec::with_capacity(bv);
+    let mut degs = Vec::with_capacity(bv);
+    for (t, &j) in cols.iter().enumerate() {
+        let d = s[j];
+        let col: Vec<poly::Poly<F::Elem>> = (0..bv)
+            .map(|i| {
+                let mut r = vec![f.zero(); d + 1];
+                for (k, &c) in top.entry(i, t).iter().enumerate() {
+                    if k <= d {
+                        r[d - k] = c;
+                    }
+                }
+                poly::trim(f, &mut r);
+                r
+            })
+            .collect();
+        out.push(col);
+        degs.push(d);
+    }
+    Ok((out, degs))
 }
 
 /// The reading rules of §5.3 (a singular generator reads as rank 0 / an empty polynomial; [`block_wiedemann`]
@@ -1128,20 +1222,21 @@ pub(crate) fn finish<F: PrimeField, C: Comm, E>(
     let local: Option<Result<(MinPolyOrRank, u64), ModpError<E>>> = seq.map(|s| {
         let steps = s.len() as u64;
         // A6: an input error of BM (another prime, a malformed sequence) stays an input error
-        let g = matrix_berlekamp_massey(f, &s, opts.bm, opts.par).map_err(|e| match e {
-            ModpError::InvalidOpts(m) => ModpError::InvalidOpts(m),
-            ModpError::InvalidInput(m) => ModpError::InvalidInput(m),
-            ModpError::Shape {
-                what,
-                expected,
-                got,
-            } => ModpError::Shape {
-                what,
-                expected,
-                got,
-            },
-            _ => ModpFailure::NotConverged { steps }.into(),
-        })?;
+        let g =
+            bm_on(f, SeqIn::Own(s), opts.bm, opts.par, opts.bm_memory).map_err(|e| match e {
+                ModpError::InvalidOpts(m) => ModpError::InvalidOpts(m),
+                ModpError::InvalidInput(m) => ModpError::InvalidInput(m),
+                ModpError::Shape {
+                    what,
+                    expected,
+                    got,
+                } => ModpError::Shape {
+                    what,
+                    expected,
+                    got,
+                },
+                _ => ModpFailure::NotConverged { steps }.into(),
+            })?;
         if g.det_degree_valuation(f).is_none() {
             return Err(ModpFailure::NotConverged { steps }.into());
         }
