@@ -1,0 +1,26 @@
+[package]
+name = "darc-loom"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+description = "loom model checks of the per-PE atomics and locking in Lamellar's Darc (internal verification tooling, not shipped)"
+license-file = "../../LICENSE"
+
+# Standalone crate: not a member of the lamellar-runtime workspace, with its own Cargo.lock, so the runtime's
+# dependency tree and lock file are untouched. The runtime itself is not instrumented: src/ is an extraction of the
+# relevant code (see MAPPING.md).
+[workspace]
+
+[dependencies]
+loom = { version = "=0.7.3", features = ["futures"] }
+
+[features]
+# leave out the SeqCst fences of src/sc.rs (loom's AcqRel treatment of SeqCst); for comparison only
+loom-acqrel = []
+
+[profile.release]
+debug = 1
+
+[profile.test]
+opt-level = 3
