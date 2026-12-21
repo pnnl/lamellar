@@ -979,6 +979,10 @@ impl CommAllocRdma for LibfabricAlloc {
             LibfabricAlloc::inner_put(&self, pe, offset, std::slice::from_ref(&src), blocking);
         };
     }
+    unsafe fn put_flag_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+        // SAFETY: this method's `CommAllocRdma` contract, forwarded unchanged; `src` lives across the call.
+        unsafe { LibfabricAlloc::inner_put_flag(&self, pe, offset, &src) };
+    }
     unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -1246,6 +1250,15 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
                 std::mem::size_of::<T>() >= ofi_inject_size, // stack src: see put_unmanaged
             );
         };
+    }
+    unsafe fn put_flag_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+        assert_eq!(
+            pe, self.remote_pe,
+            "put_flag_unmanaged called on OneSidedLibfabricAlloc with incorrect pe: {} expected pe: {}",
+            pe, self.remote_pe
+        );
+        // SAFETY: this method's `CommAllocRdma` contract, forwarded unchanged; `src` lives across the call.
+        unsafe { LibfabricAlloc::inner_put_flag(&self.alloc, pe, offset, &src) };
     }
     unsafe fn put_buffer<T: Remote>(
         &self,

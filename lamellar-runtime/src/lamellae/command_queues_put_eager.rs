@@ -454,9 +454,12 @@ impl InnerCQ {
         // The awaited put above is flushed (remotely complete) before this flag write is issued; that, not
         // RDMA write ordering, is what guarantees the data is in place before the receiver can see the flag.
         // Separate writes may travel on different queue pairs/workers and are not ordered with each other.
+        // Under PCIe relaxed ordering completion alone is not enough (an RC ACK does not mean the data is visible at
+        // the target), so the flag goes out with `put_flag_unmanaged`, without relaxed ordering, which cannot pass the
+        // data's writes (LFBW-RO2).
         // SAFETY: `dst_magic` is the `u64` magic word after the data of this PE's reserved ring slot in `dst`'s eager
         // ring (range asserted by `comm_slice_at_byte_offset`); `dst` polls it, and the by-value put needs no alignment.
-        unsafe { dst_magic.put_unmanaged::<u64>(size as u64, dst, 0) };
+        unsafe { dst_magic.put_flag_unmanaged::<u64>(size as u64, dst, 0) };
 
         stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
         stats!(self.sent_cnt.fetch_add(1, Ordering::SeqCst));
@@ -492,7 +495,7 @@ impl InnerCQ {
         }
         // SAFETY: `dst_magic` is the `u64` magic word after the data of this PE's reserved ring slot in `dst`'s eager
         // ring (range asserted by `comm_slice_at_byte_offset`); `dst` polls it, and the by-value put needs no alignment.
-        unsafe { dst_magic.put_unmanaged::<u64>(size as u64, dst, 0) };
+        unsafe { dst_magic.put_flag_unmanaged::<u64>(size as u64, dst, 0) };
 
         stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
         stats!(self.sent_cnt.fetch_add(1, Ordering::SeqCst));
@@ -612,7 +615,7 @@ impl InnerCQ {
                     // allocated as `data.len()` + 8 bytes; a by-value put needs no alignment (that word is unaligned
                     // when `data.len()` is not a multiple of 8, as the receiver expects: it polls it with unaligned
                     // reads).
-                    unsafe { magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
+                    unsafe { magic_data.put_flag_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;
@@ -750,7 +753,7 @@ impl InnerCQ {
                     // SAFETY: `magic_data` is the `u64` word right after the `data_len` data bytes of the buffer `dst`
                     // allocated as `data_len` + 8 bytes; a by-value put needs no alignment (that word is unaligned when
                     // `data_len` is not a multiple of 8, as the receiver expects: it polls it with unaligned reads).
-                    unsafe { magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
+                    unsafe { magic_data.put_flag_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;

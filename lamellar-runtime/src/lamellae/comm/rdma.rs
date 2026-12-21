@@ -591,6 +591,20 @@ pub(crate) trait CommAllocRdma {
         offset: usize,
     );
     unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize);
+    /// `put_unmanaged` of a flag: a word that tells `pe` that data this PE put to it earlier, and whose put has
+    /// completed, is in place (a command queue's done word, a barrier round). Under PCIe relaxed ordering a later RDMA
+    /// write can become visible at the target before an earlier one, even after the earlier put completed (an RC ACK
+    /// does not mean the data is visible), so a plain put of the flag can be seen before the data it guards. This form
+    /// is written without relaxed ordering where the backend can do so, and a write without it cannot pass earlier
+    /// writes into the target's memory: libfabric writes through a strict-order alias of the registration. The default
+    /// is `put_unmanaged`: right for backends that never register with relaxed ordering (rofi_c, shmem, local). UCX
+    /// also uses the default for now: a `ucp_worker_fence` before the flag (the next put then uses UCX's strict-order
+    /// key) corrupted memory under the `puteager` queue even with relaxed ordering off (LFBW-RO2). Same contract as
+    /// `put_unmanaged`.
+    unsafe fn put_flag_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+        // SAFETY: same contract as `put_unmanaged`, forwarded unchanged.
+        unsafe { self.put_unmanaged(src, pe, offset) }
+    }
     unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,

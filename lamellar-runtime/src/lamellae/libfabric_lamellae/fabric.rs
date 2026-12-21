@@ -306,6 +306,13 @@ pub(crate) mod lf_diag {
 /// `IBV_ACCESS_RELAXED_ORDERING` when rdma-core has it, and other providers ignore it.
 const FI_MR_RELAXED_ORDERING: u64 = 1 << 42;
 
+/// LFBW-RO2: requested-key bit of a strict-order alias registration (see `OptOfi::reg_mr`).
+const STRICT_ALIAS_KEY_BIT: u64 = 1 << 62;
+
+/// LFBW-RO2: the strict-order key slot of an exchanged MR-info record when the region has no alias (the flag writes
+/// then use the region's own key).
+const NO_STRICT_KEY: u64 = u64::MAX;
+
 /// Flags for this backend's memory registrations: `FI_MR_RELAXED_ORDERING` or none, chosen once per process by
 /// `LAMELLAR_LF_MR_RELAXED_ORDERING` (see `env_var.rs`): `1` on, `0` off, `auto` (the default) on exactly where UCX's
 /// `UCX_IB_PCI_RELAXED_ORDERING=auto` turns it on, see [`cpu_prefers_relaxed_order`]. LF-BW1: on AMD EPYC hosts without
@@ -2662,6 +2669,7 @@ impl OptOfi {
         &self,
         mem: *const [u8],
         mr: *mut libfabric_sys::fid_mr,
+        strict_mr: *mut libfabric_sys::fid_mr,
         token: u64,
     ) -> Vec<u8> {
         // The region's virtual address, whatever the addressing mode: peers translate addresses between PEs with it
@@ -2724,6 +2732,19 @@ impl OptOfi {
             )
         });
 
+        // LFBW-RO2: the strict-order alias's key (`OptOfi::reg_mr`), in every record so every PE uses the same slot size
+        let strict_key = if strict_mr.is_null() {
+            NO_STRICT_KEY
+        } else {
+            // SAFETY: `strict_mr` is a live MR registered by `reg_mr` (only without raw keys, so `fi_mr_key` applies).
+            let k = unsafe { libfabric_sys::inlined_fi_mr_key(strict_mr) };
+            if k == u64::MAX {
+                panic!("Error getting strict-order MR key: {}", k);
+            }
+            k
+        };
+        key_bytes.extend_from_slice(&strict_key.to_ne_bytes());
+
         #[cfg(feature = "enable-on-node-shmem")]
         key_bytes.extend_from_slice(&token.to_ne_bytes());
         #[cfg(not(feature = "enable-on-node-shmem"))]
@@ -2740,6 +2761,17 @@ impl OptOfi {
         }
         #[cfg(not(feature = "enable-on-node-shmem"))]
         (chunk, 0)
+    }
+
+    /// Decodes a record of `build_local_mr_info_bytes` (token already split off): the strict-order key is its last word.
+    fn decode_remote_mem_info_strict(&self, chunk: &[u8]) -> RemoteMemAddressInfo {
+        let (info, strict) = chunk.split_at(chunk.len() - std::mem::size_of::<u64>());
+        let strict = u64::from_ne_bytes(strict.try_into().unwrap());
+        let mut info = self.decode_remote_mem_info(info);
+        if strict != NO_STRICT_KEY {
+            info.strict_key = strict;
+        }
+        info
     }
 
     fn decode_remote_mem_info(&self, chunk: &[u8]) -> RemoteMemAddressInfo {
@@ -2781,6 +2813,7 @@ impl OptOfi {
                 mr_base: key_addr as *const u8,
                 virt_addr: self.virt_addr,
                 key: mapped_key,
+                strict_key: mapped_key,
                 len: addr_len as usize,
             }
         } else {
@@ -2794,6 +2827,7 @@ impl OptOfi {
                 mr_base: key_addr as *const u8,
                 virt_addr: self.virt_addr,
                 key: key_mapped,
+                strict_key: key_mapped,
                 len: addr_len as usize,
             }
         }
@@ -2806,13 +2840,14 @@ impl OptOfi {
         pes: &[usize],
         mem: *const [u8],
         mr: *mut libfabric_sys::fid_mr,
+        strict_mr: *mut libfabric_sys::fid_mr,
         mr_key_id: u64,
         token: u64,
     ) -> (HashMap<usize, RemoteMemAddressInfo>, HashMap<usize, u64>) {
         if self.mr_exchange_via_collective {
-            self.collective_exchange_mr_info(pes, mem, mr, token)
+            self.collective_exchange_mr_info(pes, mem, mr, strict_mr, token)
         } else {
-            self.manual_exchange_mr_info(pes, mem, mr, mr_key_id, token)
+            self.manual_exchange_mr_info(pes, mem, mr, strict_mr, mr_key_id, token)
         }
     }
 
@@ -2824,6 +2859,7 @@ impl OptOfi {
         pes: &[usize],
         mem: *const [u8],
         mr: *mut libfabric_sys::fid_mr,
+        strict_mr: *mut libfabric_sys::fid_mr,
         token: u64,
     ) -> (HashMap<usize, RemoteMemAddressInfo>, HashMap<usize, u64>) {
         // Held across a first-use join: every member reaches its first exchange over `pes`
@@ -2831,7 +2867,7 @@ impl OptOfi {
         let mcast_group = self.cached_mc_group(pes);
         let cg = &self.comm_group;
 
-        let key_bytes = self.build_local_mr_info_bytes(mem, mr, token);
+        let key_bytes = self.build_local_mr_info_bytes(mem, mr, strict_mr, token);
 
         let mut all_mem_info_bytes = vec![0u8; key_bytes.len() * pes.len()];
         cg.post_collective(true, || unsafe {
@@ -2856,7 +2892,7 @@ impl OptOfi {
             .map(|(pe, chunk)| {
                 let (info, tok) = Self::split_mr_token(chunk);
                 tokens.insert(pes[pe], tok);
-                (pes[pe], self.decode_remote_mem_info(info))
+                (pes[pe], self.decode_remote_mem_info_strict(info))
             })
             .collect();
         (infos, tokens)
@@ -2883,10 +2919,11 @@ impl OptOfi {
         pes: &[usize],
         mem: *const [u8],
         mr: *mut libfabric_sys::fid_mr,
+        strict_mr: *mut libfabric_sys::fid_mr,
         mr_key_id: u64,
         token: u64,
     ) -> (HashMap<usize, RemoteMemAddressInfo>, HashMap<usize, u64>) {
-        let local_bytes = self.build_local_mr_info_bytes(mem, mr, token);
+        let local_bytes = self.build_local_mr_info_bytes(mem, mr, strict_mr, token);
         let key = format!("mr_info_{}", mr_key_id);
 
         self._my_pmi
@@ -2906,7 +2943,7 @@ impl OptOfi {
                     .expect("PMI get failed during MR-info exchange");
                 let (info, tok) = Self::split_mr_token(&bytes);
                 tokens.insert(pe, tok);
-                (pe, self.decode_remote_mem_info(info))
+                (pe, self.decode_remote_mem_info_strict(info))
             })
             .collect();
         (infos, tokens)
@@ -3124,6 +3161,80 @@ impl OptOfi {
             .unwrap_or(std::ptr::null_mut())
     }
 
+    /// Registers `len` bytes at `ptr` for local and remote read and write with this backend's flags
+    /// ([`mr_reg_flags`]) and binds the region when the domain needs it.
+    ///
+    /// LFBW-RO2: with PCIe relaxed ordering on, the range is registered a second time without it. Peers write flags
+    /// through that strict-order alias's key (`CommAllocRdma::put_flag_unmanaged`): a write without relaxed ordering
+    /// cannot pass earlier writes into this memory, so a flag cannot be seen before the data it guards. The second
+    /// value is the alias, or null when there is none (relaxed ordering off, or a provider without provider-assigned
+    /// keys or with raw keys; relaxed ordering only takes effect on verbs, which has neither).
+    ///
+    /// # Safety
+    /// `ptr` must be valid for `len` bytes until both regions are closed.
+    unsafe fn reg_mr(
+        &self,
+        ptr: *mut u8,
+        len: usize,
+        mr_key: u64,
+    ) -> AllocResult<(*mut libfabric_sys::fid_mr, *mut libfabric_sys::fid_mr)> {
+        let reg = |flags: u64, key: u64| -> AllocResult<*mut libfabric_sys::fid_mr> {
+            let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
+            // SAFETY: `domain` is this backend's live domain; `ptr`/`len` are valid (fn contract); `mr` is written on
+            // success.
+            let ret = unsafe {
+                libfabric_sys::inlined_fi_mr_reg(
+                    self.domain,
+                    ptr.cast::<libc::c_void>(),
+                    len,
+                    (libfabric_sys::FI_READ
+                        | libfabric_sys::FI_WRITE
+                        | libfabric_sys::FI_REMOTE_READ
+                        | libfabric_sys::FI_REMOTE_WRITE) as u64,
+                    0,
+                    key,
+                    flags,
+                    mr.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if ret != 0 {
+                eprintln!("Error registering memory region: {}", ret);
+                return Err(AllocError::FabricAllocationError(-ret as i32));
+            }
+            // SAFETY: `fi_mr_reg` succeeded, so it wrote `mr`.
+            let mr = unsafe { mr.assume_init() };
+            // SAFETY: `mr` was just registered on this domain (on error it is closed there).
+            unsafe { self.bind_and_enable_mr_if_required(mr)? };
+            Ok(mr)
+        };
+        let flags = mr_reg_flags();
+        let mr = reg(flags, mr_key)?;
+        // SAFETY: `info_entry` and its `domain_attr` are valid for the lifetime of the comm group.
+        let mr_mode = unsafe { (*(*self.comm_group.info_entry).domain_attr).mr_mode } as u32;
+        let alias = flags & FI_MR_RELAXED_ORDERING != 0
+            && mr_mode & (libfabric_sys::FI_MR_PROV_KEY | libfabric_sys::compat::FI_MR_BASIC) != 0
+            && mr_mode & libfabric_sys::FI_MR_RAW == 0;
+        if !alias {
+            return Ok((mr, std::ptr::null_mut()));
+        }
+        // The requested key is ignored under FI_MR_PROV_KEY; keep it distinct anyway.
+        match reg(0, mr_key | STRICT_ALIAS_KEY_BIT) {
+            Ok(strict) => {
+                static LOGGED: std::sync::Once = std::sync::Once::new();
+                LOGGED.call_once(|| {
+                    debug!("libfabric memory registrations: strict-order aliases for flag writes")
+                });
+                Ok((mr, strict))
+            }
+            Err(e) => {
+                // SAFETY: `mr` was registered above and is not used afterwards.
+                unsafe { close_fid("memory region", &raw mut (*mr).fid) };
+                Err(e)
+            }
+        }
+    }
+
     /// Binds and enables a newly registered MR when the negotiated domain
     /// requires endpoint-bound memory regions (`FI_MR_ENDPOINT`). No-op for
     /// providers that don't require it (everything reachable today).
@@ -3171,34 +3282,14 @@ impl OptOfi {
         // that the caller owns and peers may write as soon as they have the key.
         let mem_slice = std::ptr::slice_from_raw_parts(ptr.cast_const(), len);
         let mr_key = self.alloc_manager.next_key() as u64;
-        let mr = unsafe {
-            let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
-            let ret = libfabric_sys::inlined_fi_mr_reg(
-                self.domain,
-                ptr.cast::<libc::c_void>(),
-                len,
-                (libfabric_sys::FI_READ
-                    | libfabric_sys::FI_WRITE
-                    | libfabric_sys::FI_REMOTE_READ
-                    | libfabric_sys::FI_REMOTE_WRITE) as u64,
-                0,
-                mr_key,
-                mr_reg_flags(),
-                mr.as_mut_ptr(),
-                std::ptr::null_mut(),
-            );
-            if ret != 0 {
-                return Err(AllocError::FabricAllocationError(-ret as i32));
-            }
-            mr.assume_init()
-        };
-
-        unsafe { self.bind_and_enable_mr_if_required(mr)? };
+        // SAFETY: `ptr` is valid for `len` bytes and outlives the registrations (closed in `LibfabricAlloc`'s drop).
+        let (mr, strict_mr) = unsafe { self.reg_mr(ptr, len, mr_key)? };
 
         let (remote_alloc_infos, _) = self.exchange_mr_info(
             &(0..self.num_pes).collect::<Vec<_>>(),
             mem_slice,
             mr,
+            strict_mr,
             mr_key,
             0,
         );
@@ -3217,6 +3308,7 @@ impl OptOfi {
             #[cfg(feature = "enable-on-node-shmem")]
             Arc::new(vec![None; self.num_pes]),
             mr,
+            strict_mr,
             remote_alloc_infos,
             len,
             0, // no padding: the ref count is not stored in this memory
@@ -3330,35 +3422,14 @@ impl OptOfi {
         let mem_slice = std::ptr::slice_from_raw_parts(mem_base_ptr.cast_const(), aligned_size);
 
         let mr_key = self.alloc_manager.next_key() as u64;
-        let mr = unsafe {
-            let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
-            let ret = libfabric_sys::inlined_fi_mr_reg(
-                self.domain,
-                mem_base_ptr.cast::<libc::c_void>(),
-                aligned_size,
-                (libfabric_sys::FI_READ
-                    | libfabric_sys::FI_WRITE
-                    | libfabric_sys::FI_REMOTE_READ
-                    | libfabric_sys::FI_REMOTE_WRITE) as u64,
-                0,
-                mr_key,
-                mr_reg_flags(),
-                mr.as_mut_ptr(),
-                std::ptr::null_mut(),
-            );
-            if ret != 0 {
-                eprintln!("Error registering memory region: {}", ret);
-                Err(AllocError::FabricAllocationError(-ret as i32))?;
-            }
-            mr.assume_init()
-        };
-
-        unsafe { self.bind_and_enable_mr_if_required(mr)? };
+        // SAFETY: `mem_base_ptr` is valid for `aligned_size` bytes and outlives the registrations (closed in `LibfabricAlloc`'s drop).
+        let (mr, strict_mr) = unsafe { self.reg_mr(mem_base_ptr, aligned_size, mr_key)? };
 
         let (remote_alloc_infos, tokens) = self.exchange_mr_info(
             &(0..self.num_pes).collect::<Vec<_>>(),
             mem_slice,
             mr,
+            strict_mr,
             mr_key,
             token,
         );
@@ -3395,6 +3466,7 @@ impl OptOfi {
             #[cfg(feature = "enable-on-node-shmem")]
             Arc::new(same_node_segments),
             mr,
+            strict_mr,
             remote_alloc_infos,
             data_size,
             padding,
@@ -3457,32 +3529,11 @@ impl OptOfi {
         let mem_slice = std::ptr::slice_from_raw_parts(mem_base_ptr.cast_const(), aligned_size);
 
         let mr_key = self.alloc_manager.next_key() as u64;
-        let mr = unsafe {
-            let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
-            let ret = libfabric_sys::inlined_fi_mr_reg(
-                self.domain,
-                mem_base_ptr.cast::<libc::c_void>(),
-                aligned_size,
-                (libfabric_sys::FI_READ
-                    | libfabric_sys::FI_WRITE
-                    | libfabric_sys::FI_REMOTE_READ
-                    | libfabric_sys::FI_REMOTE_WRITE) as u64,
-                0,
-                mr_key,
-                mr_reg_flags(),
-                mr.as_mut_ptr(),
-                std::ptr::null_mut(),
-            );
-            if ret != 0 {
-                eprintln!("Error registering memory region: {}", ret);
-                Err(AllocError::FabricAllocationError(-ret as i32))?;
-            }
-            mr.assume_init()
-        };
+        // SAFETY: `mem_base_ptr` is valid for `aligned_size` bytes and outlives the registrations (closed in `LibfabricAlloc`'s drop).
+        let (mr, strict_mr) = unsafe { self.reg_mr(mem_base_ptr, aligned_size, mr_key)? };
 
-        unsafe { self.bind_and_enable_mr_if_required(mr)? };
-
-        let (remote_alloc_infos, _) = self.exchange_mr_info(pes, mem_slice, mr, mr_key, 0);
+        let (remote_alloc_infos, _) =
+            self.exchange_mr_info(pes, mem_slice, mr, strict_mr, mr_key, 0);
 
         let mcast_group = self.alloc_mc_group(pes);
 
@@ -3494,6 +3545,7 @@ impl OptOfi {
             #[cfg(feature = "enable-on-node-shmem")]
             Arc::new(same_node_segments),
             mr,
+            strict_mr,
             remote_alloc_infos,
             data_size,
             padding,
@@ -4191,6 +4243,8 @@ pub(crate) struct RemoteMemAddressInfo {
     virt_addr: bool,
     len: usize,
     key: u64,
+    /// LFBW-RO2: the key flag writes use: the region's strict-order alias (`OptOfi::reg_mr`), else `key`.
+    strict_key: u64,
 }
 
 impl RemoteMemAddressInfo {
@@ -4213,6 +4267,11 @@ impl RemoteMemAddressInfo {
 
     pub(crate) fn key(&self) -> u64 {
         self.key
+    }
+
+    /// The key for flag writes (`CommAllocRdma::put_flag_unmanaged`), see `strict_key`.
+    pub(crate) fn strict_key(&self) -> u64 {
+        self.strict_key
     }
 
     pub(crate) fn contains(&self, addr: &usize) -> bool {
@@ -4256,6 +4315,7 @@ impl RemoteMemAddressInfo {
             virt_addr: self.virt_addr,
             len,
             key: self.key,
+            strict_key: self.strict_key,
         }
     }
 }
@@ -4268,6 +4328,8 @@ pub(crate) struct LibfabricAlloc {
     #[cfg(feature = "enable-on-node-shmem")]
     same_node_segments: Arc<Vec<Option<Arc<ShmemSegment>>>>,
     mr: *mut libfabric_sys::fid_mr,
+    /// LFBW-RO2: the strict-order alias of `mr` (`OptOfi::reg_mr`), or null; closed with `mr`.
+    strict_mr: *mut libfabric_sys::fid_mr,
     mr_desc: *mut std::ffi::c_void,
     range: std::ops::Range<usize>,
     remote_allocs: HashMap<usize, RemoteMemAddressInfo>,
@@ -4372,6 +4434,7 @@ impl Clone for LibfabricAlloc {
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
             mr: self.mr,
+            strict_mr: self.strict_mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.clone(),
             remote_allocs: self.remote_allocs.clone(),
@@ -4432,6 +4495,7 @@ impl LibfabricAlloc {
             Vec<Option<Arc<ShmemSegment>>>,
         >,
         mr: *mut libfabric_sys::fid_mr,
+        strict_mr: *mut libfabric_sys::fid_mr,
         remote_allocs: HashMap<usize, RemoteMemAddressInfo>,
         num_bytes: usize,
         padding: usize,
@@ -4453,6 +4517,7 @@ impl LibfabricAlloc {
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments,
             mr,
+            strict_mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(mr) },
             range: std::ops::Range { start, end },
             remote_allocs: remote_allocs.clone(),
@@ -4536,6 +4601,7 @@ impl LibfabricAlloc {
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
             mr: self.mr,
+            strict_mr: self.strict_mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.start + offset..self.range.start + offset + data_bytes,
             remote_allocs: remote_allocs.clone(),
@@ -4593,6 +4659,7 @@ impl LibfabricAlloc {
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
             mr: self.mr,
+            strict_mr: self.strict_mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.start..self.range.end - padding - std::mem::size_of::<AtomicUsize>(),
             fabric_ref_cnt_offset: self.fabric_ref_cnt_offset,
@@ -4640,6 +4707,7 @@ impl LibfabricAlloc {
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
             mr: self.mr,
+            strict_mr: self.strict_mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.start + offset..self.range.start + offset + len,
             remote_allocs,
@@ -4864,6 +4932,33 @@ impl LibfabricAlloc {
         src_addr: &[T],
         blocking: bool,
     ) {
+        // SAFETY: this fn's contract, forwarded unchanged.
+        unsafe { self.inner_put_keyed(pe, offset, src_addr, blocking, false) }
+    }
+
+    /// LFBW-RO2: [`Self::inner_put`] of a flag (`CommAllocRdma::put_flag_unmanaged`) by value: written through the
+    /// target region's strict-order alias key, so it cannot pass this PE's earlier, completed writes into that memory
+    /// under PCIe relaxed ordering. Blocks like `put_unmanaged` (only below the inject size is the source copied at post
+    /// time).
+    ///
+    /// # Safety
+    /// Same requirements as [`Self::inner_put`].
+    pub(crate) unsafe fn inner_put_flag<T: Copy>(&self, pe: usize, offset: usize, src: &T) {
+        let blocking = std::mem::size_of::<T>() >= self.ofi.inject_size();
+        // SAFETY: this fn's contract, forwarded unchanged.
+        unsafe { self.inner_put_keyed(pe, offset, std::slice::from_ref(src), blocking, true) }
+    }
+
+    /// # Safety
+    /// Same requirements as [`Self::inner_put`]. `strict`: use the target's strict-order key (see `inner_put_flag`).
+    unsafe fn inner_put_keyed<T: Copy>(
+        &self,
+        pe: usize,
+        offset: usize, //T-sized offset
+        src_addr: &[T],
+        blocking: bool,
+        strict: bool,
+    ) {
         let offset = offset * std::mem::size_of::<T>(); //we allocate memoryregions from libfabric as u8;
         assert!(offset + std::mem::size_of_val(src_addr) <= self.num_bytes()); //we use num_bytes instead of mem.len() to allow for sub-allocations,
         if pe == self.ofi.my_pe {
@@ -4908,7 +5003,11 @@ impl LibfabricAlloc {
             unsafe { remote_dst_addr.add(std::mem::size_of_val(src_addr)) },
             std::mem::size_of_val(src_addr)
         );
-        let remote_key = remote_alloc_info.key();
+        let remote_key = if strict {
+            remote_alloc_info.strict_key()
+        } else {
+            remote_alloc_info.key()
+        };
         let cg = &self.ofi.comm_group;
         if std::mem::size_of_val(src_addr)
             // SAFETY: `info_entry` points to the fi_info returned by libfabric at start-up and stays valid (with non-null attr sub-structs) for the lifetime of the comm group.
@@ -6318,6 +6417,9 @@ impl Drop for LibfabricAlloc {
             drop(self.mcast_group.take());
             unsafe {
                 close_fid("memory region", &raw mut (*self.mr).fid);
+                if !self.strict_mr.is_null() {
+                    close_fid("memory region", &raw mut (*self.strict_mr).fid);
+                }
             }
         }
     }

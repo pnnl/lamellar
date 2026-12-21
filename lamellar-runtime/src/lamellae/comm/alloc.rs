@@ -969,6 +969,116 @@ impl CommAllocRdma for CommAllocInner {
             }
         }
     }
+    unsafe fn put_flag_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+        trace!("CommAllocInner::put_flag_unmanaged called");
+        match self {
+            CommAllocInner::Raw(_addr, _size) => {
+                panic!("Raw allocation not supported")
+            }
+            CommAllocInner::LocalAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            CommAllocInner::ShmemDistEmuAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            CommAllocInner::ShmemAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            CommAllocInner::ShmemExternAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            CommAllocInner::OneSidedShmemDistEmuAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            CommAllocInner::OneSidedShmemAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-libfabric")]
+            CommAllocInner::LibfabricAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-libfabric-basic")]
+            CommAllocInner::OneSidedLibfabricBasicAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-libfabric")]
+            CommAllocInner::OneSidedLibfabricAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-libfabric-safe-basic")]
+            CommAllocInner::OneSidedLibfabricSafeBasicAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-rofi-c")]
+            CommAllocInner::RofiCAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-rofi-c")]
+            CommAllocInner::OneSidedRofiCAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-ucx-basic")]
+            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-ucx")]
+            CommAllocInner::UcxAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-ucx-basic")]
+            CommAllocInner::OneSidedUcxBasicAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+            #[cfg(feature = "enable-ucx")]
+            CommAllocInner::OneSidedUcxAlloc(inner_alloc) => {
+                // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to
+                // the backend allocation.
+                unsafe { CommAllocRdma::put_flag_unmanaged(inner_alloc, src, pe, offset) }
+            }
+        }
+    }
     unsafe fn put_buffer<T: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,
@@ -4794,6 +4904,11 @@ impl CommAllocRdma for CommAlloc {
         // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
         // backend allocation.
         unsafe { self.inner_alloc.put_unmanaged(src, pe, offset) }
+    }
+    unsafe fn put_flag_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // backend allocation.
+        unsafe { self.inner_alloc.put_flag_unmanaged(src, pe, offset) }
     }
     unsafe fn put_buffer<T: Remote>(
         &self,
