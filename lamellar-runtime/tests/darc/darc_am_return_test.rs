@@ -11,7 +11,11 @@
 //! 2. `MultiAmHandle`: the same with `exec_am_all` (one result from every PE, PE 0's own is a local result);
 //! 3. unheld handle: PE 0 launches the AM, drops the handle before the result arrives (the result is then
 //!    discarded by the runtime), and drops its own copy, before (3a) or after (3b) `wait_all`;
-//! 4. a `LamellarTaskGroup`'s `exec_am_pe` and `exec_am_all` handles, held (run before case 3).
+//! 4. a `LamellarTaskGroup`'s `exec_am_pe` and `exec_am_all` handles, held (run before case 3);
+//! 5. held handle dropped unpolled (AMH-DROP1): PE 0 launches the AM with one poll, waits (`wait_all`) until the
+//!    result has arrived while the handle is still held, then drops the handle without polling it again, for an
+//!    `AmHandle`, a `MultiAmHandle` and a task group's `exec_am_pe` and `exec_am_all` handles. The result's bytes
+//!    were discarded without giving back the references counted for the Darc in them, so the drop never finished.
 //!
 //! The other PEs just drop their copies. After each case `wait_all` and `barrier`: the item's destructor must have
 //! run exactly once on every PE. `DAR_ITERS` sets the number of rounds (default 5).
@@ -150,6 +154,53 @@ fn main() {
                 };
                 check_dropped(&world, &mut expected, case);
             }
+        }
+    }
+    // 5. held handles dropped unpolled after their result arrived (AMH-DROP1)
+    for round in 0..iters {
+        let val = 9000 + round;
+        for case in [
+            "AmHandle dropped unpolled",
+            "MultiAmHandle dropped unpolled",
+            "task group handles dropped unpolled",
+        ] {
+            let d = Darc::new(&world, Item { val })
+                .block()
+                .expect("PE in world team");
+            if my_pe == 0 {
+                let tg = LamellarTaskGroup::new(world.clone());
+                let mut hs: Vec<std::pin::Pin<Box<dyn Future<Output = ()>>>> = match case {
+                    "AmHandle dropped unpolled" => {
+                        let h = world.exec_am_pe(1, ReturnDarcAm { d: d.clone() });
+                        vec![Box::pin(async move { drop(h.await) })]
+                    }
+                    "MultiAmHandle dropped unpolled" => {
+                        let h = world.exec_am_all(ReturnDarcAm { d: d.clone() });
+                        vec![Box::pin(async move { drop(h.await) })]
+                    }
+                    _ => {
+                        let h1 = tg.exec_am_pe(1, ReturnDarcAm { d: d.clone() });
+                        let h2 = tg.exec_am_all(ReturnDarcAm { d: d.clone() });
+                        vec![
+                            Box::pin(async move { drop(h1.await) }),
+                            Box::pin(async move { drop(h2.await) }),
+                        ]
+                    }
+                };
+                // one poll launches the AMs; the handles stay held while the results arrive (a reply fast enough to
+                // be taken by this poll is consumed normally, which the drop check below accepts as well)
+                for h in hs.iter_mut() {
+                    let _ = h.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                }
+                world.wait_all();
+                // the results are in the handles now: drop them unpolled
+                drop(hs);
+                drop(d);
+                drop(tg);
+            } else {
+                drop(d);
+            }
+            check_dropped(&world, &mut expected, case);
         }
     }
     println!("PE {my_pe}: darc_am_return ok");
