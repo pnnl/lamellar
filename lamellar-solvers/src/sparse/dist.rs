@@ -34,15 +34,11 @@ fn empty_halo<T: HaloElem>(
     Halo::new(comm.team(), part.clone(), plan, width, HaloOpts::default())
 }
 
-/// Agree a local result: `Ok` everywhere, or this PE's error / `Runtime("another PE failed")` elsewhere.
+/// Agree a local result: `Ok` everywhere, or this PE's error / `DistError::Remote` elsewhere.
 pub(crate) fn agree<T>(comm: &mut TeamComm, r: Result<T, DistError>) -> Result<T, DistError> {
     let any = any_failed(comm, r.is_err()).map_err(|_| DistError::Runtime("agreement failed"))?;
     let v = r?;
-    if any {
-        Err(DistError::Runtime("another PE failed"))
-    } else {
-        Ok(v)
-    }
+    if any { Err(DistError::Remote) } else { Ok(v) }
 }
 
 impl<V: SparseValue + HaloElem> DistCsr<V> {
@@ -387,7 +383,7 @@ pub fn balanced_layout<C: Comm + ?Sized>(
         return Err(DistError::BadLayout("weights do not match the layout"));
     }
     if tot[np] > 0 {
-        return Err(DistError::Runtime("another PE failed"));
+        return Err(DistError::Remote);
     }
     let w: u128 = tot[..np].iter().map(|&x| x as u128).sum();
     let before: u128 = tot[..me].iter().map(|&x| x as u128).sum();

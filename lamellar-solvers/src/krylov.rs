@@ -17,7 +17,7 @@
 //! 5. Step size: the whole remaining interval if it passes, else bisection on `[0, rem]` keeping the largest `tau`
 //!    that passed ([`KrylovOpts::bisect_iters`] halvings, fewer once the midpoint is no longer strictly inside the
 //!    bracket). The accepted `tau` must make progress: `t + tau > t` and `tau >= 64 eps max(t, 1)`; otherwise the
-//!    step fails with [`KrylovError::StepUnderflow`] (for example an unreachable `tol`, or `m = 1`, where the
+//!    step fails with [`KrylovFailure::StepUnderflow`] (for example an unreachable `tol`, or `m = 1`, where the
 //!    estimate does not depend on `tau`).
 //! 6. Dense output: every requested time in `(t, t + tau]` (within [`KrylovOpts::out_rtol`]) is formed from the same
 //!    basis as `beta_0 sum_j c_j(times[i] - t) V_j`.
@@ -75,10 +75,11 @@
 pub use crate::comm::{Comm, CommError, SerialComm};
 pub use crate::linalg::tridiag::{ImplicitQl, SymTridiagEigen, TridiagError};
 
-use crate::comm::{any_failed, check_agreement};
+use crate::comm::check_agreement;
+pub use crate::error::SolverError;
+use crate::error::{agree, fallible};
 use crate::kernels;
 use crate::{CallbackError, c64};
-use std::any::TypeId;
 use std::convert::Infallible;
 use std::time::Instant;
 
@@ -178,7 +179,7 @@ pub struct KrylovOpts {
     /// Bisection halvings for the step size (default 60).
     pub bisect_iters: u32,
     /// Verify every step, by one extra all-reduce, that all PEs agree on the step size, the basis size, the number of
-    /// outputs and `beta_0`; a mismatch returns [`KrylovError::Disagreement`] on every PE (default false).
+    /// outputs and `beta_0`; a mismatch returns [`KrylovFailure::Disagreement`] on every PE (default false).
     pub check_agreement: bool,
 }
 
@@ -322,27 +323,21 @@ pub struct StepEnd<'a> {
     pub stats: &'a KrylovStats,
 }
 
-/// Errors of the propagator. `E` is the operator's error type.
+/// Errors of the propagator: the shared [`SolverError`] with the Krylov failures. `E` is the operator's error type.
+/// The common variants are named through the alias (`KrylovError::Remote`, `KrylovError::Shape { .. }`); the
+/// method's own failures nest one level (`KrylovError::Method(KrylovFailure::StepUnderflow { .. })`).
+pub type KrylovError<E> = SolverError<E, KrylovFailure>;
+
+/// The failures of the Krylov method ([`SolverError::Method`]).
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum KrylovError<E> {
-    /// The options are invalid ([`KrylovOpts::validate`]).
-    InvalidOpts(&'static str),
-    /// `times` is not non-decreasing, finite and `>= 0`, or the start cursor does not fit it.
-    InvalidTimes,
-    /// `psi.len() != op.local_len()`.
-    LengthMismatch {
-        /// `op.local_len()`
-        expected: usize,
-        /// `psi.len()`
-        got: usize,
-    },
+pub enum KrylovFailure {
     /// A zero or non-finite norm, or non-finite Lanczos coefficients (`what` says which).
     ZeroOrNonFinite {
         /// `"psi"` (the norm at the start of a step) or `"lanczos"` (alpha, beta)
         what: &'static str,
     },
-    /// No step size that makes progress meets the tolerance.
+    /// No step size that makes progress meets the tolerance (a limit: raise `m` or `tol`).
     StepUnderflow {
         /// time reached
         t: f64,
@@ -351,76 +346,46 @@ pub enum KrylovError<E> {
     },
     /// The tridiagonal eigensolver failed.
     Eigen(TridiagError),
-    /// The communicator failed.
-    Comm(CommError),
     /// [`KrylovOpts::check_agreement`] found PEs that disagree.
     Disagreement {
         /// the step (0-based, counted in this call) at which it was found
-        step: usize,
+        step: u64,
     },
-    /// The operator failed on this PE.
-    Operator(E),
-    /// A callback failed on this PE.
-    Callback(CallbackError),
-    /// The operator, a callback or an argument check failed on another PE (errors are agreed collectively).
-    Remote,
 }
 
-impl<E: std::fmt::Display> std::fmt::Display for KrylovError<E> {
+impl std::fmt::Display for KrylovFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            KrylovError::InvalidOpts(s) => write!(f, "invalid Krylov options: {s}"),
-            KrylovError::InvalidTimes => {
-                write!(
-                    f,
-                    "times must be non-decreasing, finite and >= 0, and fit the start cursor"
-                )
-            }
-            KrylovError::LengthMismatch { expected, got } => {
-                write!(f, "psi has {got} elements, the operator's block {expected}")
-            }
-            KrylovError::ZeroOrNonFinite { what } => {
+            KrylovFailure::ZeroOrNonFinite { what } => {
                 write!(f, "zero or non-finite value in {what}")
             }
-            KrylovError::StepUnderflow { t, tol } => {
+            KrylovFailure::StepUnderflow { t, tol } => {
                 write!(
                     f,
-                    "no Krylov step that makes progress meets tol = {tol:e} at t = {t}"
+                    "no Krylov step that makes progress meets tol = {tol:e} at t = {t} (raise m or tol)"
                 )
             }
-            KrylovError::Eigen(e) => write!(f, "{e}"),
-            KrylovError::Comm(e) => write!(f, "communicator: {e}"),
-            KrylovError::Disagreement { step } => {
+            KrylovFailure::Eigen(e) => write!(f, "{e}"),
+            KrylovFailure::Disagreement { step } => {
                 write!(f, "PEs disagree on the control decisions at step {step}")
             }
-            KrylovError::Operator(e) => write!(f, "operator: {e}"),
-            KrylovError::Callback(e) => write!(f, "callback: {e}"),
-            KrylovError::Remote => write!(f, "another PE failed"),
         }
     }
 }
 
-impl<E: std::error::Error + 'static> std::error::Error for KrylovError<E> {
+impl std::error::Error for KrylovFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            KrylovError::Eigen(e) => Some(e),
-            KrylovError::Comm(e) => Some(e),
-            KrylovError::Operator(e) => Some(e),
-            KrylovError::Callback(e) => Some(e.as_ref()),
+            KrylovFailure::Eigen(e) => Some(e),
             _ => None,
         }
     }
 }
 
-impl<E> From<CommError> for KrylovError<E> {
-    fn from(e: CommError) -> Self {
-        KrylovError::Comm(e)
+impl<E> From<KrylovFailure> for KrylovError<E> {
+    fn from(k: KrylovFailure) -> Self {
+        SolverError::Method(k)
     }
-}
-
-/// Whether `E` can fail (`Infallible` cannot).
-fn fallible<E: 'static>() -> bool {
-    TypeId::of::<E>() != TypeId::of::<Infallible>()
 }
 
 /// All-reduce with timing.
@@ -433,24 +398,6 @@ fn reduce<C: Comm + ?Sized>(
     let r = comm.allreduce_sum(buf);
     st.t_allreduce += t0.elapsed().as_secs_f64();
     r
-}
-
-/// **Collective** error agreement on the result of a collective operation.
-fn agree<T, E0, E, C: Comm + ?Sized>(
-    comm: &mut C,
-    res: Result<T, E0>,
-    skip: bool,
-    wrap: impl FnOnce(E0) -> KrylovError<E>,
-) -> Result<T, KrylovError<E>> {
-    if skip {
-        return res.map_err(wrap);
-    }
-    let any = any_failed(comm, res.is_err())?;
-    match res {
-        Err(e) => Err(wrap(e)),
-        Ok(_) if any => Err(KrylovError::Remote),
-        Ok(v) => Ok(v),
-    }
 }
 
 /// Global squared norm of a distributed vector. **Collective** (one all-reduce).
@@ -469,7 +416,11 @@ pub fn energy<Op: HermitianOperator, C: Comm + ?Sized>(
     par: bool,
 ) -> Result<(f64, f64), KrylovError<Op::Error>> {
     let e = op.local_energy(x);
-    let e = agree(comm, e, !fallible::<Op::Error>(), KrylovError::Operator)?;
+    let e = agree(
+        comm,
+        e.map_err(KrylovError::Operator),
+        !fallible::<Op::Error>(),
+    )?;
     let mut b = [e, kernels::local_norm2(x, par)];
     comm.allreduce_sum(&mut b)?;
     Ok((b[0], b[1]))
@@ -601,9 +552,10 @@ impl<E: SymTridiagEigen> Evolver<E> {
         let local: Result<(), KrylovError<Op::Error>> = (|| {
             opts.validate().map_err(KrylovError::InvalidOpts)?;
             if psi.len() != nl {
-                return Err(KrylovError::LengthMismatch {
-                    expected: nl,
-                    got: psi.len(),
+                return Err(KrylovError::Shape {
+                    what: "psi",
+                    expected: nl as u64,
+                    got: psi.len() as u64,
                 });
             }
             let ok_times = times.iter().all(|x| x.is_finite() && *x >= 0.0)
@@ -613,11 +565,13 @@ impl<E: SymTridiagEigen> Evolver<E> {
                 Some((c, _)) => c.t.is_finite() && c.t >= 0.0 && c.ti <= times.len(),
             };
             if !(ok_times && ok_start) {
-                return Err(KrylovError::InvalidTimes);
+                return Err(KrylovError::InvalidInput(
+                    "times must be non-decreasing, finite and >= 0, and fit the start cursor",
+                ));
             }
             Ok(())
         })();
-        agree(comm, local, false, |e| e)?;
+        agree(comm, local, false)?;
 
         let fresh = start.is_none();
         let (mut st, mut t, mut ti) = match start {
@@ -627,7 +581,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
         if fresh {
             while ti < times.len() && times[ti] <= 0.0 {
                 let r = out(op, comm, times[ti], psi);
-                agree(comm, r, false, KrylovError::Callback)?;
+                agree(comm, r.map_err(KrylovError::Callback), false)?;
                 ti += 1;
             }
         }
@@ -648,7 +602,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
             let beta0 = b0[0].sqrt();
             st.t_orth += t_n.elapsed().as_secs_f64();
             if !(beta0.is_finite() && beta0 > 0.0) {
-                return Err(KrylovError::ZeroOrNonFinite { what: "psi" });
+                return Err(KrylovFailure::ZeroOrNonFinite { what: "psi" }.into());
             }
             let norm0 = *st.norm0.get_or_insert(beta0);
             if unitary {
@@ -662,7 +616,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
                 let t0 = Instant::now();
                 let r = op.apply(if j == 0 { &*psi } else { vr[j - 1].as_slice() }, w);
                 st.matvecs += 1;
-                agree(comm, r, skip_op, KrylovError::Operator)?;
+                agree(comm, r.map_err(KrylovError::Operator), skip_op)?;
                 let t1 = Instant::now();
                 st.t_matvec += (t1 - t0).as_secs_f64();
                 let v: Vec<&[c64]> = std::iter::once(&*psi)
@@ -724,14 +678,14 @@ impl<E: SymTridiagEigen> Evolver<E> {
             st.builds += 1;
             let mm = alpha.len();
             if !(alpha.iter().chain(&beta).all(|x| x.is_finite()) && beta_last.is_finite()) {
-                return Err(KrylovError::ZeroOrNonFinite { what: "lanczos" });
+                return Err(KrylovFailure::ZeroOrNonFinite { what: "lanczos" }.into());
             }
             // ---- eigen-decomposition and step size
             let t_e = Instant::now();
             let mut lam = vec![0.0; mm];
             let mut u = vec![0.0; mm * mm];
             eig.eigen(&alpha, &beta, &mut lam, &mut u)
-                .map_err(KrylovError::Eigen)?;
+                .map_err(|e| KrylovError::Method(KrylovFailure::Eigen(e)))?;
             let cf = Coefs {
                 lam: &lam,
                 u: &u,
@@ -767,7 +721,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
                 lo
             };
             if !(tau > 0.0 && t + tau > t && tau >= 64.0 * f64::EPSILON * t.max(1.0)) {
-                return Err(KrylovError::StepUnderflow { t, tol: opts.tol });
+                return Err(KrylovFailure::StepUnderflow { t, tol: opts.tol }.into());
             }
             st.max_err = st.max_err.max(err(tau));
             st.steps.push(tau);
@@ -779,9 +733,12 @@ impl<E: SymTridiagEigen> Evolver<E> {
                 match check_agreement(comm, &vals) {
                     Ok(()) => {}
                     Err(CommError::Disagreement { .. }) => {
-                        return Err(KrylovError::Disagreement { step: step_in_call });
+                        return Err(KrylovFailure::Disagreement {
+                            step: step_in_call as u64,
+                        }
+                        .into());
                     }
-                    Err(e) => return Err(KrylovError::Comm(e)),
+                    Err(e) => return Err(e.into()),
                 }
             }
             // ---- dense outputs, then the new psi
@@ -795,7 +752,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
                 drop(v);
                 st.t_combine += t_c.elapsed().as_secs_f64();
                 let r = out(op, comm, times[ti], w);
-                agree(comm, r, false, KrylovError::Callback)?;
+                agree(comm, r.map_err(KrylovError::Callback), false)?;
                 ti += 1;
             }
             let t_c = Instant::now();
@@ -813,7 +770,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
                     stats: &st,
                 },
             );
-            agree(comm, r, false, KrylovError::Callback)?;
+            agree(comm, r.map_err(KrylovError::Callback), false)?;
         }
         Ok(st)
     }

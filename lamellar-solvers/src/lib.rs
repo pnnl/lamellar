@@ -106,6 +106,7 @@ pub mod checkpoint;
 pub mod comm;
 #[cfg(feature = "lamellar")]
 pub mod dist;
+pub mod error;
 mod kernels;
 pub mod krylov;
 pub mod layout;
@@ -118,13 +119,18 @@ pub mod sparse;
 #[allow(non_camel_case_types)]
 pub type c64 = num_complex::Complex<f64>;
 
-/// The boxed error that callbacks return ([`krylov::KrylovError::Callback`]).
+/// The boxed error that callbacks return, in both families (reported as [`SolverError::Callback`]).
 pub type CallbackError = Box<dyn std::error::Error + Send + Sync + 'static>;
 
 /// Elements per chunk of every local reduction (dot products and norms). Partial sums over chunks of this many
 /// elements are added in chunk order, whatever the thread count; it is part of the determinism contract and is
 /// recorded in checkpoints.
 pub const VCHUNK: usize = 1 << 13;
+
+pub use error::SolverError;
+pub use krylov::{KrylovError, KrylovFailure};
+#[cfg(feature = "modp")]
+pub use modp::{ModpError, ModpFailure};
 
 #[cfg(feature = "lamellar")]
 pub use lamellar;

@@ -23,6 +23,7 @@ use crate::modp::wiedemann::{Preconditioner, RankOperator};
 use crate::sparse::SparseValue;
 use crate::sparse::dist::{DistCsr, agree};
 use lamellar::LamellarTeam;
+use std::convert::Infallible;
 use std::ops::Range;
 use std::sync::Arc;
 use std::time::Instant;
@@ -63,6 +64,17 @@ impl SpmvOpts {
             par: false,
         }
     }
+
+    /// Check the options: `block >= 1`, `get_piece >= 1`.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.block == 0 {
+            return Err("block width must be >= 1");
+        }
+        if self.get_piece == 0 {
+            return Err("get_piece must be >= 1");
+        }
+        Ok(())
+    }
 }
 
 /// Counters of one PE.
@@ -102,40 +114,42 @@ where
     F::Elem: HaloElem,
 {
     /// **Collective** (allocates the publish arrays and exchanges the ghost-run lists once). The options must be the
-    /// same on every PE (checked). All PEs or none.
+    /// same on every PE (checked). All PEs or none. Errors: `InvalidOpts` (block width 0, options that differ
+    /// between PEs), `Unsupported` (`Transpose::Stored`), `Dist` (a layout that does not fit the team, a failed
+    /// exchange); `Remote` on the other PEs.
     pub fn new(
         comm: &mut TeamComm,
         a: DistCsr<V>,
         f: F,
         opts: SpmvOpts,
-    ) -> Result<Self, DistError> {
+    ) -> Result<Self, ModpError<Infallible>> {
         let me = comm.rank();
         let np = comm.size();
-        let local = if opts.block == 0 {
-            Err(DistError::BadLayout("block width 0"))
+        let local = if let Err(s) = opts.validate() {
+            Err(ModpError::InvalidOpts(s))
         } else if opts.transpose == Transpose::Stored {
-            Err(DistError::BadLayout(
-                "Transpose::Stored is not implemented in 0.1",
+            Err(ModpError::Unsupported(
+                "Transpose::Stored (not implemented in 0.1)",
             ))
         } else if a.rows().np() != np {
-            Err(DistError::BadLayout(
+            Err(ModpError::Dist(DistError::BadLayout(
                 "matrix layout does not match the team",
-            ))
+            )))
         } else {
             Ok(())
         };
-        agree(comm, local)?;
+        crate::error::agree(comm, local, false)?;
         let code = [opts.block as u64, opts.transpose as u64, f.modulus()];
         let mut mx = code;
-        comm.allreduce_u64(&mut mx, ReduceOp::Max)
-            .map_err(|_| DistError::Runtime("all-reduce failed"))?;
-        agree(
+        comm.allreduce_u64(&mut mx, ReduceOp::Max)?;
+        crate::error::agree(
             comm,
             if mx == code {
                 Ok(())
             } else {
-                Err(DistError::BadLayout("PEs passed different options"))
+                Err(ModpError::InvalidOpts("PEs passed different options"))
             },
+            false,
         )?;
         let team = comm.team().clone();
         let hopts = HaloOpts::default().with_get_piece(opts.get_piece);
@@ -144,9 +158,11 @@ where
         let hx = Halo::new(&team, a.cols().clone(), plan, w, hopts)?;
         let (hs, recv) = if opts.transpose == Transpose::ScatterAdd {
             // slot partition: PE q owns ghost_len(q) slots
-            let spart = Partition::from_local_rows(comm, a.ghost_len() as u64)?;
+            let spart =
+                Partition::from_local_rows(comm, a.ghost_len() as u64).map_err(DistError::from)?;
             // exchange every PE's run list (start, len) once
-            let rpart = Partition::from_local_rows(comm, a.ghost_runs().len() as u64)?;
+            let rpart = Partition::from_local_rows(comm, a.ghost_runs().len() as u64)
+                .map_err(DistError::from)?;
             let mine: Vec<u64> = a
                 .ghost_runs()
                 .iter()
@@ -204,13 +220,15 @@ where
         let n_own = self.a.n_own();
         let nrows = self.a.local().nrows;
         let bad = (x.len() != n_own * w)
-            .then_some(DistError::LengthMismatch {
-                expected: n_own * w,
-                got: x.len(),
+            .then_some(DistError::Shape {
+                what: "x block",
+                expected: (n_own * w) as u64,
+                got: x.len() as u64,
             })
-            .or((y.len() != nrows * w).then_some(DistError::LengthMismatch {
-                expected: nrows * w,
-                got: y.len(),
+            .or((y.len() != nrows * w).then_some(DistError::Shape {
+                what: "y block",
+                expected: (nrows * w) as u64,
+                got: y.len() as u64,
             }));
         let zx;
         let xs: &[F::Elem] = if x.len() == n_own * w {
@@ -263,13 +281,15 @@ where
             return Err(DistError::BadLayout("no transpose (Transpose::None)"));
         };
         let bad = (y.len() != nrows * w)
-            .then_some(DistError::LengthMismatch {
-                expected: nrows * w,
-                got: y.len(),
+            .then_some(DistError::Shape {
+                what: "y block",
+                expected: (nrows * w) as u64,
+                got: y.len() as u64,
             })
-            .or((x.len() != n_own * w).then_some(DistError::LengthMismatch {
-                expected: n_own * w,
-                got: x.len(),
+            .or((x.len() != n_own * w).then_some(DistError::Shape {
+                what: "x block",
+                expected: (n_own * w) as u64,
+                got: x.len() as u64,
             }));
         let zy;
         let ys: &[F::Elem] = if y.len() == nrows * w {
@@ -414,10 +434,7 @@ where
         let m = self.sizes().0;
         let range = self.op_range();
         let Some(h) = self.bf.as_mut() else {
-            return Err(OperatorError::Shape {
-                expected: 0,
-                got: 0,
-            });
+            return Err(OperatorError::Internal("no butterfly exchange array"));
         };
         let mut remote: Vec<(u64, u64, Vec<F::Elem>)> = Vec::new();
         let mut err = None;
@@ -452,7 +469,7 @@ impl<F: PrimeField> RankOperator<F> {
         spmv: DistSpmv<F, V>,
         precond: Preconditioner,
         seed: u64,
-    ) -> Result<Self, ModpError<DistError>>
+    ) -> Result<Self, ModpError<Infallible>>
     where
         F::Elem: HaloElem,
     {

@@ -39,11 +39,15 @@ pub enum OperatorError {
     Dist(crate::dist::DistError),
     /// A block of the wrong size (the collectives were still completed).
     Shape {
+        /// the argument (`"x block"`, `"y block"`)
+        what: &'static str,
         /// expected length
-        expected: usize,
+        expected: u64,
         /// given length
-        got: usize,
+        got: u64,
     },
+    /// An internal invariant failed (a bug; reported instead of a panic).
+    Internal(&'static str),
     /// The block width differs from the one the operator was built for.
     Width {
         /// the operator's width
@@ -59,9 +63,12 @@ impl fmt::Display for OperatorError {
             OperatorError::Sparse(e) => write!(f, "{e}"),
             #[cfg(feature = "lamellar")]
             OperatorError::Dist(e) => write!(f, "{e}"),
-            OperatorError::Shape { expected, got } => {
-                write!(f, "block of length {got}, expected {expected}")
-            }
+            OperatorError::Shape {
+                what,
+                expected,
+                got,
+            } => write!(f, "{what}: length {got}, expected {expected}"),
+            OperatorError::Internal(s) => write!(f, "internal error: {s}"),
             OperatorError::Width { expected, got } => write!(
                 f,
                 "block width {got}, the operator was built for {expected}"
@@ -388,12 +395,8 @@ pub(crate) trait Products<F: PrimeField> {
         out: &mut [F::Elem],
     ) -> Result<(), OperatorError> {
         let m = self.sizes().0;
-        stage_local(f, smp, m, bl, s, transpose, self.op_range(), w, x, &[], out).map_err(|_| {
-            OperatorError::Shape {
-                expected: 0,
-                got: 0,
-            }
-        })
+        stage_local(f, smp, m, bl, s, transpose, self.op_range(), w, x, &[], out)
+            .map_err(OperatorError::Internal)
     }
 }
 
@@ -621,8 +624,9 @@ impl<F: PrimeField> ModpOperator<F> for RankOperator<F> {
         let mut first: Option<OperatorError> = None;
         if x.len() != nl || y.len() != nl {
             first = Some(OperatorError::Shape {
-                expected: nl,
-                got: if x.len() != nl { x.len() } else { y.len() },
+                what: if x.len() != nl { "x block" } else { "y block" },
+                expected: nl as u64,
+                got: if x.len() != nl { x.len() } else { y.len() } as u64,
             });
         }
         let mut v = if x.len() == nl {

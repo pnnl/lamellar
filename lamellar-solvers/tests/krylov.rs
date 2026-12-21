@@ -177,7 +177,7 @@ fn s1_no_progress_errors_instead_of_hanging() {
             |_, _, _| Ok(()),
         )
         .map(|_| ())
-        .map_err(|e| matches!(e, KrylovError::StepUnderflow { .. }))
+        .map_err(|e| matches!(e, KrylovError::Method(KrylovFailure::StepUnderflow { .. })))
     });
     assert_eq!(r, Err(true));
 }
@@ -198,7 +198,10 @@ fn m1_underflows_unless_exact() {
         KrylovOpts::new(1, 1e-10),
         |_, _, _, _| Ok(()),
     );
-    assert!(matches!(r, Err(KrylovError::StepUnderflow { .. })));
+    assert!(matches!(
+        r,
+        Err(KrylovError::Method(KrylovFailure::StepUnderflow { .. }))
+    ));
 }
 
 /// H on C^3 with the Lanczos tridiagonal [[a, b, 0], [b, a, c], [0, c, d]] from e_1: with m = 2 the last
@@ -287,7 +290,12 @@ fn s5_nan_is_reported() {
         |_, _, _, _| Ok(()),
     );
     assert!(
-        matches!(r, Err(KrylovError::ZeroOrNonFinite { what: "lanczos" })),
+        matches!(
+            r,
+            Err(KrylovError::Method(KrylovFailure::ZeroOrNonFinite {
+                what: "lanczos"
+            }))
+        ),
         "{r:?}"
     );
     let mut z = vec![c64::new(0.0, 0.0); 8];
@@ -301,7 +309,9 @@ fn s5_nan_is_reported() {
     );
     assert!(matches!(
         r,
-        Err(KrylovError::ZeroOrNonFinite { what: "psi" })
+        Err(KrylovError::Method(KrylovFailure::ZeroOrNonFinite {
+            what: "psi"
+        }))
     ));
 }
 
@@ -395,7 +405,8 @@ fn argument_errors() {
             KrylovOpts::new(5, 1e-10),
             ok
         ),
-        Err(KrylovError::LengthMismatch {
+        Err(KrylovError::Shape {
+            what: "psi",
             expected: 5,
             got: 4
         })
@@ -411,7 +422,7 @@ fn argument_errors() {
                 KrylovOpts::new(5, 1e-10),
                 ok
             ),
-            Err(KrylovError::InvalidTimes)
+            Err(KrylovError::InvalidInput(_))
         ));
     }
     for o in [

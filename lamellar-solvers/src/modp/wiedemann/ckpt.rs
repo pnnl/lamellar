@@ -38,6 +38,7 @@ use crate::checkpoint::{
 use crate::comm::{Comm, ReduceOp, any_failed};
 use crate::modp::ModpError;
 use crate::modp::field::{PrimeField, Sampler};
+use std::convert::Infallible;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -211,24 +212,23 @@ pub struct WiedemannCheckpoint {
 impl WiedemannCheckpoint {
     /// **Collective.** A checkpointer for `op` and `opts` in `cfg.dir`, writing when `policy` says so. The operator's
     /// identity is computed ([`ModpOperator::ident`]; for a [`RankOperator`](super::RankOperator) the
-    /// partition-independent [`MatrixId`](crate::modp::cert::MatrixId) of `A`, its preconditioner, side and seed)
-    /// and recorded. An operator without one is refused (`CkptError::InvalidArgument`) on every PE (every PE has
-    /// the same operator type, and the default `ident` makes no collective call). All PEs or none.
+    /// partition-independent [`MatrixId`](crate::modp::cert::MatrixId) of `A`, its preconditioner, side and
+    /// preconditioner seed) and recorded. An operator without one is refused with
+    /// `Unsupported("operator identity")` on every PE (every PE has the same operator type, and the default `ident`
+    /// makes no collective call). All PEs or none.
     pub fn new<F: PrimeField, Op: ModpOperator<F>, C: Comm + ?Sized>(
         comm: &mut C,
         cfg: CheckpointConfig,
         policy: CheckpointPolicy,
         op: &Op,
         opts: &WiedemannOpts,
-    ) -> Result<Self, CkptError> {
+    ) -> Result<Self, ModpError<Infallible>> {
         let ident = {
             let mut c: &mut C = comm;
-            op.ident(&mut c).map_err(CkptError::Comm)?
+            op.ident(&mut c)?
         };
         let Some(ident) = ident else {
-            return Err(CkptError::InvalidArgument(
-                "the operator has no identity (ModpOperator::ident)",
-            ));
+            return Err(ModpError::Unsupported("operator identity"));
         };
         let w = opts.block_right as u64;
         let lr = op.local_range();
@@ -407,6 +407,7 @@ where
 mod tests {
     use super::*;
     use crate::comm::SerialComm;
+    use crate::modp::ModpFailure;
     use crate::modp::field::Mont64;
     use crate::modp::wiedemann::{BmMethod, Preconditioner, RankOperator, Target, block_wiedemann};
     use crate::sparse::CsrMatrix;
@@ -514,8 +515,14 @@ mod tests {
             block_wiedemann_resumable(&mut op, &mut SerialComm, &o, &mut ck)
         };
         // interrupted, then resumed (twice: a resume of a resume), equal to the uninterrupted run
-        assert!(matches!(run(Some(9)), Err(ModpError::NotConverged { .. })));
-        assert!(matches!(run(Some(15)), Err(ModpError::NotConverged { .. })));
+        assert!(matches!(
+            run(Some(9)),
+            Err(ModpError::Method(ModpFailure::NotConverged { .. }))
+        ));
+        assert!(matches!(
+            run(Some(15)),
+            Err(ModpError::Method(ModpFailure::NotConverged { .. }))
+        ));
         let log = d.join("seq.bin");
         // a torn tail and records beyond the manifest are dropped on resume
         {
@@ -544,7 +551,7 @@ mod tests {
             WiedemannCheckpoint::new(&mut SerialComm, cfg2.clone(), pol, &op, &opts).unwrap();
         assert!(matches!(
             block_wiedemann_resumable(&mut op, &mut SerialComm, &opts, &mut ck),
-            Err(ModpError::Ckpt(CkptError::Format("seq.bin")))
+            Err(ModpError::Checkpoint(CkptError::Format("seq.bin")))
         ));
         // another matrix (same shape) is refused by the identity
         let mut a2 = a.clone();

@@ -68,8 +68,8 @@ mod poly;
 pub use ckpt::WiedemannCheckpoint;
 pub use operator::{OperatorError, RankOperator, butterfly_switch_count};
 
-use super::ModpError;
 use super::field::{PrimeField, Sampler};
+use super::{ModpError, ModpFailure};
 use crate::comm::{Comm, ReduceOp, any_failed};
 use std::ops::Range;
 use std::time::Instant;
@@ -684,7 +684,7 @@ where
             }
             if c.x_step + 1 != c.step || (root && c.terms.len() as u64 != c.step * (bu * w) as u64)
             {
-                return Err(ModpError::InvalidOpts("inconsistent cursor"));
+                return Err(ModpError::InvalidInput("inconsistent cursor"));
             }
         }
         Ok(())
@@ -730,7 +730,7 @@ where
             if ok {
                 Ok(())
             } else {
-                Err(ModpError::InvalidOpts(
+                Err(ModpError::InvalidInput(
                     "the checkpointed iterate does not reproduce the stored term",
                 ))
             },
@@ -813,7 +813,7 @@ where
         }
     }
     if step < len && !stats.early {
-        return Err(ModpError::NotConverged { steps: step });
+        return Err(ModpFailure::NotConverged { steps: step }.into());
     }
     Ok(root.then_some(BlockSequence {
         p,
@@ -831,10 +831,12 @@ pub fn matrix_berlekamp_massey<F: PrimeField>(
     par: bool,
 ) -> Result<MatrixGenerator, ModpError<core::convert::Infallible>> {
     if seq.p != f.modulus() {
-        return Err(ModpError::InvalidOpts("the sequence is over another prime"));
+        return Err(ModpError::InvalidInput(
+            "the sequence is over another prime",
+        ));
     }
     if seq.b_u == 0 || seq.b_v == 0 || !seq.terms.len().is_multiple_of(seq.b_u * seq.b_v) {
-        return Err(ModpError::InvalidOpts("malformed sequence"));
+        return Err(ModpError::InvalidInput("malformed sequence"));
     }
     let (g, _) = match method {
         BmMethod::Iterative => {
@@ -925,12 +927,23 @@ pub(crate) fn finish<F: PrimeField, C: Comm, E>(
     let t0 = Instant::now();
     let local: Option<Result<(MinPolyOrRank, u64), ModpError<E>>> = seq.map(|s| {
         let steps = s.len() as u64;
+        // A6: an input error of BM (another prime, a malformed sequence) stays an input error
         let g = matrix_berlekamp_massey(f, &s, opts.bm, opts.par).map_err(|e| match e {
             ModpError::InvalidOpts(m) => ModpError::InvalidOpts(m),
-            _ => ModpError::NotConverged { steps },
+            ModpError::InvalidInput(m) => ModpError::InvalidInput(m),
+            ModpError::Shape {
+                what,
+                expected,
+                got,
+            } => ModpError::Shape {
+                what,
+                expected,
+                got,
+            },
+            _ => ModpFailure::NotConverged { steps }.into(),
         })?;
         if g.det_degree_valuation(f).is_none() {
-            return Err(ModpError::NotConverged { steps });
+            return Err(ModpFailure::NotConverged { steps }.into());
         }
         Ok((read_result(f, &g, opts.target), steps))
     });

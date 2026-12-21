@@ -39,9 +39,9 @@ pub enum ElimError {
         /// what
         what: &'static str,
         /// expected
-        expected: usize,
+        expected: u64,
         /// given
-        got: usize,
+        got: u64,
     },
     /// Invalid options.
     InvalidOpts(&'static str),

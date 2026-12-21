@@ -56,12 +56,14 @@ use std::time::Instant;
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum DistError {
-    /// A vector of the wrong length.
-    LengthMismatch {
+    /// A vector of the wrong length (`what` names it).
+    Shape {
+        /// the argument
+        what: &'static str,
         /// the expected length
-        expected: usize,
+        expected: u64,
         /// the given length
-        got: usize,
+        got: u64,
     },
     /// Invalid layout parameters (or a layout that does not fit the team).
     BadLayout(&'static str),
@@ -73,14 +75,19 @@ pub enum DistError {
     NotInTeam,
     /// The runtime could not complete an operation.
     Runtime(&'static str),
+    /// A distributed operation failed on another PE (errors are agreed collectively).
+    Remote,
 }
 
 impl std::fmt::Display for DistError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            DistError::LengthMismatch { expected, got } => {
-                write!(f, "vector of length {got}, expected {expected}")
-            }
+            DistError::Shape {
+                what,
+                expected,
+                got,
+            } => write!(f, "{what}: length {got}, expected {expected}"),
+            DistError::Remote => write!(f, "another PE failed"),
             DistError::BadLayout(s) => write!(f, "bad layout: {s}"),
             DistError::BadPart => write!(f, "part index out of range"),
             DistError::OutOfRange => write!(f, "range outside the global vector"),
@@ -377,7 +384,7 @@ impl<T: HaloElem> Halo<T> {
 
     /// **Collective** (every PE calls it or none): publish `x` (this PE's rows, `width` elements each), barrier, run
     /// `f`, release barrier. Both barriers run on every path; if `x` has the wrong length, `f` is not called and
-    /// `LengthMismatch` is returned (on this PE).
+    /// `Shape` is returned (on this PE).
     pub fn with_published<R>(
         &mut self,
         x: &[T],
@@ -420,9 +427,10 @@ impl<T: HaloElem> Halo<T> {
         let t2 = Instant::now();
         self.team.barrier();
         self.stats.t_release += t2.elapsed().as_secs_f64();
-        r.ok_or(DistError::LengthMismatch {
-            expected: nl,
-            got: x.len(),
+        r.ok_or(DistError::Shape {
+            what: "published vector",
+            expected: nl as u64,
+            got: x.len() as u64,
         })
     }
 
@@ -455,7 +463,7 @@ impl Halo<f64> {
     }
 
     /// **Collective** (every PE calls it or none): [`Halo::with_published`] for a complex vector (`width` must be 2;
-    /// otherwise `LengthMismatch` after both barriers).
+    /// otherwise `Shape` after both barriers).
     pub fn with_published_c64<R>(
         &mut self,
         x: &[c64],
@@ -466,9 +474,10 @@ impl Halo<f64> {
             // keep the barriers (all or none), then report the mismatch
             let expected = self.part.len_of(self.me) * self.width;
             let _ = self.with_published(&[], |_| ());
-            return Err(DistError::LengthMismatch {
-                expected,
-                got: xs.len(),
+            return Err(DistError::Shape {
+                what: "halo width (c64 needs 2)",
+                expected: expected as u64,
+                got: xs.len() as u64,
             });
         }
         self.with_published(xs, f)
@@ -587,9 +596,10 @@ impl<T: HaloElem> Published<'_, T> {
         }
         let rows = (range.end - range.start) as usize;
         if out.len() != rows * self.width {
-            return Err(DistError::LengthMismatch {
-                expected: rows * self.width,
-                got: out.len(),
+            return Err(DistError::Shape {
+                what: "get buffer",
+                expected: (rows * self.width) as u64,
+                got: out.len() as u64,
             });
         }
         let t0 = Instant::now();

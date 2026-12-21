@@ -51,103 +51,62 @@ pub mod field;
 pub mod spmm;
 pub mod wiedemann;
 
-use crate::checkpoint::CkptError;
-use crate::comm::CommError;
+pub use crate::error::SolverError;
 use field::FieldError;
 use std::fmt;
 
-/// Errors of the `modp` collectives and of the Wiedemann routines. `E` is the operator's error type.
+/// Errors of the `modp` collectives and of the Wiedemann routines: the shared [`SolverError`] with the mod-p
+/// failures. `E` is the operator's error type. Common variants through the alias (`ModpError::Remote`,
+/// `ModpError::Shape { .. }`); the method's failures nest one level
+/// (`ModpError::Method(ModpFailure::NotConverged { .. })`).
+pub type ModpError<E> = SolverError<E, ModpFailure>;
+
+/// The failures of the mod-p methods ([`SolverError::Method`]).
 #[derive(Debug)]
 #[non_exhaustive]
-pub enum ModpError<E> {
-    /// Invalid options (on the PE that found them; `Remote` elsewhere).
-    InvalidOpts(&'static str),
-    /// A field error.
+pub enum ModpFailure {
+    /// A field error (a modulus that is not a supported prime, ...).
     Field(FieldError),
-    /// A size mismatch.
-    Shape {
-        /// what
-        what: &'static str,
-        /// expected
-        expected: u64,
-        /// given
-        got: u64,
-    },
     /// `max_steps` reached before the generator stabilised, or the generator is singular (no result; raise
     /// `max_steps` or the block sizes).
     NotConverged {
         /// terms computed
         steps: u64,
     },
-    /// The communicator failed.
-    Comm(CommError),
-    /// A distributed-data error.
-    #[cfg(feature = "lamellar")]
-    Dist(crate::dist::DistError),
-    /// A checkpoint error.
-    Ckpt(CkptError),
-    /// The operator failed on this PE.
-    Operator(E),
-    /// A callback (checkpoint, progress) failed on this PE.
-    Callback(Box<dyn std::error::Error + Send + Sync>),
-    /// Another PE failed (collective error agreement).
-    Remote,
 }
 
-impl<E: fmt::Display> fmt::Display for ModpError<E> {
+impl fmt::Display for ModpFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            ModpError::InvalidOpts(s) => write!(f, "invalid options: {s}"),
-            ModpError::Field(e) => write!(f, "field: {e}"),
-            ModpError::Shape {
-                what,
-                expected,
-                got,
-            } => write!(f, "{what}: size {got}, expected {expected}"),
-            ModpError::NotConverged { steps } => {
+            ModpFailure::Field(e) => write!(f, "field: {e}"),
+            ModpFailure::NotConverged { steps } => {
                 write!(
                     f,
                     "no generator after {steps} terms (raise max_steps or the block sizes)"
                 )
             }
-            ModpError::Comm(e) => write!(f, "communicator: {e}"),
-            #[cfg(feature = "lamellar")]
-            ModpError::Dist(e) => write!(f, "distributed data: {e}"),
-            ModpError::Ckpt(e) => write!(f, "checkpoint: {e}"),
-            ModpError::Operator(e) => write!(f, "operator: {e}"),
-            ModpError::Callback(e) => write!(f, "callback: {e}"),
-            ModpError::Remote => write!(f, "error on another PE"),
         }
     }
 }
 
-impl<E: std::error::Error + 'static> std::error::Error for ModpError<E> {
+impl std::error::Error for ModpFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            ModpError::Field(e) => Some(e),
-            ModpError::Comm(e) => Some(e),
-            ModpError::Ckpt(e) => Some(e),
-            ModpError::Operator(e) => Some(e),
-            ModpError::Callback(e) => Some(e.as_ref()),
-            _ => None,
+            ModpFailure::Field(e) => Some(e),
+            ModpFailure::NotConverged { .. } => None,
         }
     }
 }
 
-impl<E> From<CommError> for ModpError<E> {
-    fn from(e: CommError) -> Self {
-        ModpError::Comm(e)
-    }
-}
-
-impl<E> From<CkptError> for ModpError<E> {
-    fn from(e: CkptError) -> Self {
-        ModpError::Ckpt(e)
+impl<E> From<ModpFailure> for ModpError<E> {
+    fn from(k: ModpFailure) -> Self {
+        SolverError::Method(k)
     }
 }
 
 impl<E> From<FieldError> for ModpError<E> {
+    /// `Method(ModpFailure::Field(e))` (a concrete impl for the mod-p family; it does not overlap the generic ones).
     fn from(e: FieldError) -> Self {
-        ModpError::Field(e)
+        SolverError::Method(ModpFailure::Field(e))
     }
 }

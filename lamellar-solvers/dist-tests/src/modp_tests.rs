@@ -6,7 +6,6 @@ use lamellar::LamellarTeam;
 use lamellar_solvers::checkpoint::{CheckpointConfig, CheckpointPolicy};
 use lamellar_solvers::comm::{Comm, TeamComm};
 use lamellar_solvers::dist::Partition;
-use lamellar_solvers::modp::ModpError;
 use lamellar_solvers::modp::cert::{matrix_id, matrix_id_dist};
 use lamellar_solvers::modp::dist::{DistSpmv, SpmvOpts};
 use lamellar_solvers::modp::elim;
@@ -17,6 +16,7 @@ use lamellar_solvers::modp::wiedemann::{
     RankOperator, Target, WiedemannCheckpoint, WiedemannOpts, block_wiedemann,
     block_wiedemann_resumable, matrix_berlekamp_massey, sequence,
 };
+use lamellar_solvers::modp::{ModpError, ModpFailure};
 use lamellar_solvers::sparse::CsrMatrix;
 use lamellar_solvers::sparse::dist::{DistCsr, balanced_layout, redistribute_block};
 use std::path::Path;
@@ -129,7 +129,7 @@ where
             xl2 == slice(&xs, cols.range(me), b),
             "A^T y differs (b = {b})"
         );
-        // a wrong length on one PE: every PE returns, that PE with LengthMismatch
+        // a wrong length on one PE: every PE returns, that PE with Shape
         let bad = if me == 0 {
             vec![f.zero(); xl.len() + 1]
         } else {
@@ -434,7 +434,7 @@ pub fn ckpt(comm: &mut TeamComm, dir: &Path) -> Result<u64, String> {
     short.max_steps = Some(20);
     let r = block_wiedemann_resumable(&mut op, comm, &short, &mut ck);
     ensure!(
-        matches!(r, Err(ModpError::NotConverged { .. })),
+        matches!(r, Err(ModpError::Method(ModpFailure::NotConverged { .. }))),
         "interrupted run: {:?}",
         r.map(|x| x.0)
     );

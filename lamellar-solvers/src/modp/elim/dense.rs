@@ -65,8 +65,8 @@ impl<F: PrimeField> DenseMat<F> {
         if vals.len() != rows * cols {
             return Err(ElimError::Shape {
                 what: "dense values",
-                expected: rows * cols,
-                got: vals.len(),
+                expected: (rows * cols) as u64,
+                got: vals.len() as u64,
             });
         }
         Ok(Self {

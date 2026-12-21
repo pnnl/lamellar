@@ -29,7 +29,7 @@ fn wrank<F: PrimeField>(f: F, a: &CsrMatrix<i64>, pre: Preconditioner, seed: u64
         Ok((MinPolyOrRank::Rank { rank, .. }, _)) => rank,
         Ok(_) => panic!("not a rank"),
         // a singular generator (possible over tiny fields) reads as no information: rank 0 is a valid lower bound
-        Err(ModpError::NotConverged { .. }) => 0,
+        Err(ModpError::Method(ModpFailure::NotConverged { .. })) => 0,
         Err(e) => panic!("{e}"),
     }
 }
@@ -311,7 +311,7 @@ fn resume_from_a_cursor_gives_the_same_sequence() {
             Some(bad),
             |_, _| Ok(())
         ),
-        Err(ModpError::InvalidOpts(_))
+        Err(ModpError::InvalidInput(_))
     ));
 }
 
