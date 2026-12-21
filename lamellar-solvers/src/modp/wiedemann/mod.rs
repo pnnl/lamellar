@@ -57,7 +57,11 @@
 
 mod bm;
 mod ckpt;
+#[allow(dead_code)] // used by the divide-and-conquer BM (next commit)
+mod ntt;
 pub(crate) mod operator;
+#[allow(dead_code)] // used by the divide-and-conquer BM (next commit)
+mod pmat;
 mod poly;
 
 pub use ckpt::WiedemannCheckpoint;
