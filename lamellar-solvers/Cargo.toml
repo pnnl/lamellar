@@ -19,6 +19,9 @@ rayon = ["dep:rayon"]
 # Distributed support: `comm::TeamComm` and the `dist` module. The application selects Lamellar's backend and launcher
 # features (enable-ucx, enable-libfabric, srun-launcher, ...) in its own Cargo.toml; this crate never does.
 lamellar = ["dep:lamellar", "dep:bytemuck", "num-complex/bytemuck"]
+# Exact linear algebra over F_p (`modp`): fields, elimination, block Wiedemann, certificates, CRT. The distributed
+# parts also need `lamellar`.
+modp = ["dep:num-bigint", "dep:num-integer", "dep:num-traits", "dep:sha2"]
 
 [dependencies]
 num-complex = { version = "0.4.6", default-features = false, features = ["std"] }
@@ -27,6 +30,11 @@ bytemuck = { version = "1.16", default-features = false, optional = true }
 # The published 0.9.1 API only (no unreleased runtime items). In this repository the path is used; when published,
 # the version.
 lamellar = { version = "0.9.1", path = "../lamellar-runtime", default-features = false, optional = true }
+
+num-bigint = { version = "=0.4.8", optional = true }
+num-integer = { version = "=0.1.47", optional = true }
+num-traits = { version = "=0.2.19", optional = true }
+sha2 = { version = "=0.10.9", optional = true }
 
 [dev-dependencies]
 # reference dense eigen-decompositions in the tests only; the library does not depend on faer

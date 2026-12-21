@@ -1,0 +1,617 @@
+//! [`RankOperator`]: the preconditioned square operator of the rank route, serial or distributed, and the
+//! generalised butterfly network of CEKSTV 2002 Thm 6.2.
+//!
+//! # The network (CEKSTV 2002 §6.1, eq. (4)-(6); convention of THEOREMS (e))
+//!
+//! Write `m = n_1 + ... + n_p`, `n_k = 2^{l_k}`, `l_1 < ... < l_p` (the binary digits of `m`). Block `k` occupies
+//! `[S_{k-1}, S_k)` (smallest first). The network applies, in order:
+//!
+//! 1. levels `j = 1 ..= l_p`: in every block with `l_k >= j`, the switch on the pair `(S_{k-1} + i,
+//!    S_{k-1} + i + 2^{j-1})` for each `i` with bit `j-1` clear (the power-of-two butterflies; disjoint blocks, so
+//!    their order does not matter);
+//! 2. joins `k = 2 ..= p`: the switch on `(j, n_k + j)` for `j in 0..S_{k-1}` ("`Σ_{i<k} n_i` merged with the far
+//!    right nodes of `n_k`").
+//!
+//! A switch on `(x, y)` (x the lower index) is `E(a)(x, y) = (x + a y, y + (x + a y))`, determinant 1, with its own
+//! `a` uniform from `F_p \ {0}`, drawn by the sampler from (stage, lower index): the network does not depend on the
+//! layout. The switch count is eq. (5), `Σ_k (n_k/2) l_k + Σ_{k<p} S_k <= (m/2) ceil(log2 m)` ([`butterfly_switch_count`]).
+//! `Bf^T` applies the stages in reverse order with the transposed switch `(x, y) -> (x + y, a (x + y) + y)`.
+//!
+//! Distributed: every stage pairs a contiguous range with a translate of it, so the partners of a PE's range are a
+//! few contiguous runs. A stage whose pairs cross a PE boundary is one publish / get / release round (scheme S1 of
+//! the butterfly cost study, on the SpMV layout, no AMs); other stages are local.
+
+use super::{ModpOperator, Preconditioner, STREAM_BF, STREAM_D1, STREAM_D2};
+use crate::modp::field::{PrimeField, Sampler};
+use crate::modp::spmm::{ModpValue, SpmmModp};
+use crate::sparse::{CsrMatrix, SparseError};
+use std::fmt;
+use std::ops::Range;
+
+/// Errors of [`RankOperator::apply_block`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum OperatorError {
+    /// A local product failed.
+    Sparse(SparseError),
+    /// A distributed product or exchange failed.
+    #[cfg(feature = "lamellar")]
+    Dist(crate::dist::DistError),
+    /// A block of the wrong size (the collectives were still completed).
+    Shape {
+        /// expected length
+        expected: usize,
+        /// given length
+        got: usize,
+    },
+    /// The block width differs from the one the operator was built for.
+    Width {
+        /// the operator's width
+        expected: usize,
+        /// given
+        got: usize,
+    },
+}
+
+impl fmt::Display for OperatorError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            OperatorError::Sparse(e) => write!(f, "{e}"),
+            #[cfg(feature = "lamellar")]
+            OperatorError::Dist(e) => write!(f, "{e}"),
+            OperatorError::Shape { expected, got } => {
+                write!(f, "block of length {got}, expected {expected}")
+            }
+            OperatorError::Width { expected, got } => write!(
+                f,
+                "block width {got}, the operator was built for {expected}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OperatorError {}
+
+impl From<SparseError> for OperatorError {
+    fn from(e: SparseError) -> Self {
+        OperatorError::Sparse(e)
+    }
+}
+
+#[cfg(feature = "lamellar")]
+impl From<crate::dist::DistError> for OperatorError {
+    fn from(e: crate::dist::DistError) -> Self {
+        OperatorError::Dist(e)
+    }
+}
+
+/// The power-of-two blocks `(offset, log2 size)` of `m`, smallest first.
+pub(crate) fn blocks(m: u64) -> Vec<(u64, u32)> {
+    let mut out = Vec::new();
+    let mut off = 0u64;
+    for l in 0..64u32 {
+        if m >> l & 1 == 1 {
+            out.push((off, l));
+            off += 1u64 << l;
+        }
+    }
+    out
+}
+
+/// One stage of the network.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Stage {
+    /// level `j >= 1` of every block with `l_k >= j` (stride `2^{j-1}`)
+    Level(u32),
+    /// join of the blocks `1..k` (0-based: blocks[..k]) with block `k`
+    Join(usize),
+}
+
+pub(crate) fn stages(m: u64) -> Vec<Stage> {
+    let b = blocks(m);
+    let top = b.last().map_or(0, |x| x.1);
+    let mut s: Vec<Stage> = (1..=top).map(Stage::Level).collect();
+    s.extend((1..b.len()).map(Stage::Join));
+    s
+}
+
+fn stage_id(s: Stage) -> u64 {
+    match s {
+        Stage::Level(j) => j as u64,
+        Stage::Join(k) => (1 << 32) + k as u64,
+    }
+}
+
+/// The partner of global index `g` in stage `s` (`None` if `g` is not switched in it), and whether `g` is the lower
+/// index of its pair.
+pub(crate) fn partner(m: u64, bl: &[(u64, u32)], s: Stage, g: u64) -> Option<(u64, bool)> {
+    match s {
+        Stage::Level(j) => {
+            let k = bl.iter().rposition(|&(o, _)| o <= g)?;
+            let (o, l) = bl[k];
+            if l < j || g >= m {
+                return None;
+            }
+            let h = 1u64 << (j - 1);
+            let i = g - o;
+            Some((o + (i ^ h), i & h == 0))
+        }
+        Stage::Join(k) => {
+            let (ok, lk) = bl[k];
+            let nk = 1u64 << lk;
+            if g < ok {
+                Some((g + nk, true))
+            } else if g >= nk && g < nk + ok {
+                Some((g - nk, false))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// The number of switches of the generalised network on `m` (eq. (5)).
+pub fn butterfly_switch_count(m: u64) -> u64 {
+    let bl = blocks(m);
+    let level: u64 = bl.iter().map(|&(_, l)| (1u64 << l) / 2 * l as u64).sum();
+    let join: u64 = bl.iter().skip(1).map(|&(o, _)| o).sum();
+    level + join
+}
+
+/// Does stage `s` pair indices on different PEs of the partition `offsets`? Conservative: `false` only if no pair
+/// crosses.
+#[cfg_attr(not(any(test, feature = "lamellar")), allow(dead_code))]
+pub(crate) fn stage_crosses(m: u64, bl: &[(u64, u32)], s: Stage, offsets: &[u64]) -> bool {
+    let inner = offsets.iter().copied().filter(|&b| b > 0 && b < m);
+    match s {
+        Stage::Level(j) => {
+            let h2 = 1u64 << j;
+            inner.into_iter().any(|b| {
+                bl.iter().any(|&(o, l)| {
+                    l >= j && b > o && b < o + (1u64 << l) && !(b - o).is_multiple_of(h2)
+                })
+            })
+        }
+        Stage::Join(k) => {
+            let (ok, lk) = bl[k];
+            let sk = ok + (1u64 << lk);
+            inner.into_iter().any(|b| b < sk)
+        }
+    }
+}
+
+/// The runs of remote partners of `range` in stage `s`: `(start, len)`, sorted, merged.
+#[cfg_attr(not(any(test, feature = "lamellar")), allow(dead_code))]
+pub(crate) fn remote_partner_runs(
+    m: u64,
+    bl: &[(u64, u32)],
+    s: Stage,
+    range: Range<u64>,
+) -> Vec<(u64, u64)> {
+    let mut runs: Vec<(u64, u64)> = Vec::new();
+    let mut push = |a: u64, b: u64| {
+        // remove the local part [range)
+        let mut add = |x: u64, y: u64| {
+            if x < y {
+                runs.push((x, y));
+            }
+        };
+        add(a, b.min(range.start).max(a));
+        add(a.max(range.end).min(b), b);
+    };
+    match s {
+        Stage::Level(j) => {
+            let h = 1u64 << (j - 1);
+            for &(o, l) in bl {
+                if l < j {
+                    continue;
+                }
+                let (bs, be) = (o, o + (1u64 << l));
+                let (a, b) = (range.start.max(bs), range.end.min(be));
+                if a >= b {
+                    continue;
+                }
+                // half-segments of length h, relative to o
+                let mut g = a;
+                while g < b {
+                    let seg = (g - o) / h;
+                    let seg_end = (o + (seg + 1) * h).min(b);
+                    let delta_up = seg.is_multiple_of(2);
+                    let (pa, pb) = if delta_up {
+                        (g + h, seg_end + h)
+                    } else {
+                        (g - h, seg_end - h)
+                    };
+                    // skip quickly over half-segments whose partners are local
+                    if !(pa >= range.start && pb <= range.end) {
+                        push(pa, pb);
+                    }
+                    g = seg_end;
+                }
+            }
+        }
+        Stage::Join(k) => {
+            let (ok, lk) = bl[k];
+            let nk = 1u64 << lk;
+            // lower side [0, ok) with partners [nk, nk + ok)
+            let (a, b) = (range.start.min(ok), range.end.min(ok));
+            if a < b {
+                push(a + nk, b + nk);
+            }
+            let (a, b) = (range.start.max(nk), range.end.min(nk + ok));
+            if a < b {
+                push(a - nk, b - nk);
+            }
+        }
+    }
+    let _ = m;
+    runs.sort_unstable();
+    let mut out: Vec<(u64, u64)> = Vec::new();
+    for (a, b) in runs {
+        match out.last_mut() {
+            Some(l) if a <= l.1 => l.1 = l.1.max(b),
+            _ => out.push((a, b)),
+        }
+    }
+    out.into_iter().map(|(a, b)| (a, b - a)).collect()
+}
+
+/// Apply one stage: `x` holds the rows `range` (w lanes each); `remote` the fetched partner runs `(start, len, data)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn stage_local<F: PrimeField>(
+    f: &F,
+    smp: &Sampler,
+    m: u64,
+    bl: &[(u64, u32)],
+    s: Stage,
+    transpose: bool,
+    range: Range<u64>,
+    w: usize,
+    x: &[F::Elem],
+    remote: &[(u64, u64, Vec<F::Elem>)],
+    out: &mut [F::Elem],
+) -> Result<(), &'static str> {
+    let row = |g: u64| -> Option<&[F::Elem]> {
+        if g >= range.start && g < range.end {
+            let i = (g - range.start) as usize * w;
+            return x.get(i..i + w);
+        }
+        let k = remote.partition_point(|r| r.0 <= g).checked_sub(1)?;
+        let (st, len, d) = &remote[k];
+        if g >= st + len {
+            return None;
+        }
+        let i = (g - st) as usize * w;
+        d.get(i..i + w)
+    };
+    out.copy_from_slice(x);
+    let id = stage_id(s);
+    for g in range.clone() {
+        let Some((q, lower)) = partner(m, bl, s, g) else {
+            continue;
+        };
+        let (lo, hi) = if lower { (g, q) } else { (q, g) };
+        let a = smp.nonzero_elem(f, STREAM_BF, id, lo);
+        let xr = row(lo).ok_or("butterfly partner row missing")?;
+        let yr = row(hi).ok_or("butterfly partner row missing")?;
+        let o = (g - range.start) as usize * w;
+        let dst = &mut out[o..o + w];
+        for k in 0..w {
+            let (xv, yv) = (xr[k], yr[k]);
+            dst[k] = if !transpose {
+                // (x, y) -> (x + a y, y + x + a y)
+                let t = f.add(xv, f.mul(a, yv));
+                if lower { t } else { f.add(yv, t) }
+            } else {
+                // (x, y) -> (x + y, a (x + y) + y)
+                let t = f.add(xv, yv);
+                if lower { t } else { f.add(f.mul(a, t), yv) }
+            };
+        }
+    }
+    Ok(())
+}
+
+/// The local computation of the whole network (serial, or one PE holding every row).
+#[cfg(test)]
+pub(crate) fn network_serial<F: PrimeField>(
+    f: &F,
+    smp: &Sampler,
+    m: u64,
+    w: usize,
+    transpose: bool,
+    x: &mut Vec<F::Elem>,
+) -> Result<(), &'static str> {
+    let bl = blocks(m);
+    let mut st = stages(m);
+    if transpose {
+        st.reverse();
+    }
+    let mut out = vec![f.zero(); x.len()];
+    for s in st {
+        stage_local(f, smp, m, &bl, s, transpose, 0..m, w, x, &[], &mut out)?;
+        std::mem::swap(x, &mut out);
+    }
+    Ok(())
+}
+
+/// Scale row `i` (global `lo + i`) of a width-`w` block by the diagonal entry `d[i]`.
+fn scale_rows<F: PrimeField>(f: &F, d: &[F::Elem], w: usize, x: &mut [F::Elem]) {
+    for (i, row) in x.chunks_mut(w.max(1)).enumerate() {
+        let di = d[i];
+        for v in row.iter_mut() {
+            *v = f.mul(*v, di);
+        }
+    }
+}
+
+/// The local products of a [`RankOperator`]: `t = A^T v` / `t = A v` from the operator side to the other side, and
+/// back. The distributed backend lives in `crate::modp::dist`.
+pub(crate) trait Products<F: PrimeField> {
+    /// rows of the operator side on this PE
+    fn op_range(&self) -> Range<u64>;
+    /// rows of the other side on this PE
+    fn other_range(&self) -> Range<u64>;
+    /// global sizes (operator side, other side)
+    fn sizes(&self) -> (u64, u64);
+    /// operator side -> other side (`A^T` if the operator is on the rows)
+    fn out(
+        &mut self,
+        f: &F,
+        w: usize,
+        v: &[F::Elem],
+        t: &mut [F::Elem],
+    ) -> Result<(), OperatorError>;
+    /// other side -> operator side
+    fn back(
+        &mut self,
+        f: &F,
+        w: usize,
+        t: &[F::Elem],
+        y: &mut [F::Elem],
+    ) -> Result<(), OperatorError>;
+    /// **Collective** if distributed: one stage of the butterfly; `remote` gets the partner runs. The default is the
+    /// local stage (one PE holds every row).
+    #[allow(clippy::too_many_arguments)]
+    fn stage(
+        &mut self,
+        f: &F,
+        smp: &Sampler,
+        bl: &[(u64, u32)],
+        s: Stage,
+        transpose: bool,
+        w: usize,
+        x: &[F::Elem],
+        out: &mut [F::Elem],
+    ) -> Result<(), OperatorError> {
+        let m = self.sizes().0;
+        stage_local(f, smp, m, bl, s, transpose, self.op_range(), w, x, &[], out).map_err(|_| {
+            OperatorError::Shape {
+                expected: 0,
+                got: 0,
+            }
+        })
+    }
+}
+
+struct SerialProducts<V> {
+    a: CsrMatrix<V>,
+    on_rows: bool,
+    par: bool,
+}
+
+impl<F: PrimeField, V: ModpValue<F>> Products<F> for SerialProducts<V> {
+    fn op_range(&self) -> Range<u64> {
+        0..self.sizes().0
+    }
+    fn other_range(&self) -> Range<u64> {
+        0..self.sizes().1
+    }
+    fn sizes(&self) -> (u64, u64) {
+        let (m, n) = (self.a.nrows as u64, self.a.ncols as u64);
+        if self.on_rows { (m, n) } else { (n, m) }
+    }
+    fn out(
+        &mut self,
+        f: &F,
+        w: usize,
+        v: &[F::Elem],
+        t: &mut [F::Elem],
+    ) -> Result<(), OperatorError> {
+        if self.on_rows {
+            self.a.spmm_t(f, w, v, t, self.par)?
+        } else {
+            self.a.spmm(f, w, v, t, self.par)?
+        }
+        Ok(())
+    }
+    fn back(
+        &mut self,
+        f: &F,
+        w: usize,
+        t: &[F::Elem],
+        y: &mut [F::Elem],
+    ) -> Result<(), OperatorError> {
+        if self.on_rows {
+            self.a.spmm(f, w, t, y, self.par)?
+        } else {
+            self.a.spmm_t(f, w, t, y, self.par)?
+        }
+        Ok(())
+    }
+}
+
+/// The preconditioned square operator whose generator gives `rank(A)` (design §5.2), serial ([`RankOperator::serial`])
+/// or over a distributed product ([`RankOperator::new`], feature `lamellar`). For an `m x n` matrix with `m <= n` the
+/// operator has size `m` (else the roles of `A` and `A^T` swap; no padding):
+///
+/// ```text
+/// Diagonal (default):  B = D1 A D2 A^T
+/// Butterfly (option):  B = D1 Bf A D2 A^T Bf^T
+/// ```
+///
+/// Every random parameter is drawn by the seeded sampler from its global index (streams `D1`, `D2`, `BF`), so `B`
+/// does not depend on the layout or the PE count.
+pub struct RankOperator<F: PrimeField> {
+    f: F,
+    precond: Preconditioner,
+    smp: Sampler,
+    m: u64,
+    range: Range<u64>,
+    width: usize,
+    d1: Vec<F::Elem>,
+    d2: Vec<F::Elem>,
+    prod: Box<dyn Products<F>>,
+    t_butterfly: f64,
+}
+
+impl<F: PrimeField> RankOperator<F> {
+    pub(crate) fn from_products(
+        f: F,
+        prod: Box<dyn Products<F>>,
+        precond: Preconditioner,
+        seed: u64,
+        width: usize,
+    ) -> Self {
+        let smp = Sampler::new(seed);
+        let d1 = prod
+            .op_range()
+            .map(|i| smp.nonzero_elem(&f, STREAM_D1, i, 0))
+            .collect();
+        let d2 = prod
+            .other_range()
+            .map(|i| smp.nonzero_elem(&f, STREAM_D2, i, 0))
+            .collect();
+        Self {
+            f,
+            precond,
+            smp,
+            m: prod.sizes().0,
+            range: prod.op_range(),
+            width: width.max(1),
+            d1,
+            d2,
+            prod,
+            t_butterfly: 0.0,
+        }
+    }
+
+    /// A serial operator (one process) for the matrix `a`, for blocks of width `width`. `par`: rayon in the products
+    /// (results identical).
+    pub fn serial<V: ModpValue<F> + 'static>(
+        a: CsrMatrix<V>,
+        f: F,
+        precond: Preconditioner,
+        seed: u64,
+        width: usize,
+        par: bool,
+    ) -> Result<Self, OperatorError> {
+        a.validate()?;
+        let on_rows = a.nrows <= a.ncols;
+        Ok(Self::from_products(
+            f,
+            Box::new(SerialProducts { a, on_rows, par }),
+            precond,
+            seed,
+            width,
+        ))
+    }
+
+    /// The preconditioner.
+    pub fn preconditioner(&self) -> Preconditioner {
+        self.precond
+    }
+
+    /// Seconds spent in the butterfly network so far.
+    pub fn butterfly_seconds(&self) -> f64 {
+        self.t_butterfly
+    }
+
+    fn network(&mut self, transpose: bool, x: &mut Vec<F::Elem>) -> Result<(), OperatorError> {
+        let t0 = std::time::Instant::now();
+        let bl = blocks(self.m);
+        let mut st = stages(self.m);
+        if transpose {
+            st.reverse();
+        }
+        let mut out = vec![self.f.zero(); x.len()];
+        let mut err = None;
+        for s in st {
+            // every stage runs on every path: a distributed stage is collective
+            if let Err(e) = self.prod.stage(
+                &self.f, &self.smp, &bl, s, transpose, self.width, x, &mut out,
+            ) {
+                err.get_or_insert(e);
+            }
+            std::mem::swap(x, &mut out);
+        }
+        self.t_butterfly += t0.elapsed().as_secs_f64();
+        err.map_or(Ok(()), Err)
+    }
+}
+
+impl<F: PrimeField> ModpOperator<F> for RankOperator<F> {
+    type Error = OperatorError;
+    fn field(&self) -> &F {
+        &self.f
+    }
+    fn global_len(&self) -> u64 {
+        self.m
+    }
+    fn local_range(&self) -> Range<u64> {
+        self.range.clone()
+    }
+    /// **Collective** (distributed backend). A wrong `b` is refused on every PE before any collective call (every PE
+    /// passes the same `b`); a block of the wrong length is replaced by zeros so that every collective call is still
+    /// made, and the error is returned afterwards.
+    fn apply_block(
+        &mut self,
+        b: usize,
+        x: &[F::Elem],
+        y: &mut [F::Elem],
+    ) -> Result<(), OperatorError> {
+        if b != self.width {
+            return Err(OperatorError::Width {
+                expected: self.width,
+                got: b,
+            });
+        }
+        let f = self.f;
+        let w = b;
+        let nl = (self.range.end - self.range.start) as usize * w;
+        let mut first: Option<OperatorError> = None;
+        if x.len() != nl || y.len() != nl {
+            first = Some(OperatorError::Shape {
+                expected: nl,
+                got: if x.len() != nl { x.len() } else { y.len() },
+            });
+        }
+        let mut v = if x.len() == nl {
+            x.to_vec()
+        } else {
+            vec![f.zero(); nl]
+        };
+        let bfly = self.precond == Preconditioner::Butterfly;
+        if bfly && let Err(e) = self.network(true, &mut v) {
+            first.get_or_insert(e);
+        }
+        let mut t = vec![f.zero(); self.d2.len() * w];
+        if let Err(e) = self.prod.out(&f, w, &v, &mut t) {
+            first.get_or_insert(e);
+        }
+        scale_rows(&f, &self.d2, w, &mut t);
+        let mut yy = vec![f.zero(); nl];
+        if let Err(e) = self.prod.back(&f, w, &t, &mut yy) {
+            first.get_or_insert(e);
+        }
+        if bfly && let Err(e) = self.network(false, &mut yy) {
+            first.get_or_insert(e);
+        }
+        scale_rows(&f, &self.d1, w, &mut yy);
+        if let Some(e) = first {
+            return Err(e);
+        }
+        y.copy_from_slice(&yy);
+        Ok(())
+    }
+}

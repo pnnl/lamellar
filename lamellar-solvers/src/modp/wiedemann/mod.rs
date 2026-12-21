@@ -1,0 +1,906 @@
+//! Block Wiedemann over a team: the sequence `S_i = U^T B^i V` (kept on the root PE only), the matrix
+//! Berlekamp-Massey step, and the reading rules for rank and minimal polynomial.
+//!
+//! # The rank operator (design §5.2)
+//!
+//! For an `m x n` matrix `A` with `m <= n` (otherwise `A^T`), [`RankOperator`] is
+//!
+//! ```text
+//! Diagonal (default):  B = D1 A D2 A^T            (m x m, no padding)
+//! Butterfly (option):  B = D1 Bf A D2 A^T Bf^T     (Bf: the generalised butterfly of CEKSTV 2002 Thm 6.2, any m)
+//! ```
+//!
+//! with `D1`, `D2` diagonal, every entry (and every switch) uniform from `S = F_p \ {0}`, drawn by the seeded
+//! [`Sampler`] from its global index. The statements relied on (transcribed in the
+//! planning note `LAMELLAR-SOLVERS-MODP-THEOREMS.md`):
+//!
+//! 1. `rank (A D2 A^T) = rank A` with probability `>= 1 - r/|S|` (Cauchy-Binet; `D2` repairs isotropy: `[1 2]` over
+//!    F_5 has `A A^T = 0`).
+//! 2. CEKSTV 2002 Thm 4.5: for symmetric `M` and `S ⊆ F \ {0}`, `D1 M` has a nilpotent block of size > 1 with
+//!    probability `<= (m - rank M)/|S|`.
+//! 3. CEKSTV 2002 Thm 4.2: `D1 M` is cyclic up to nilpotent blocks with probability `>= 1 - m(m-1)/|S|`.
+//! 4. Kaltofen-Villard 2004 §4: for `U`, `V` uniform from `S`, `det F` is the product of the first `min(b, phi)`
+//!    invariant factors of `xI - B` except with probability `<= 2 nu/|S|`, `nu <= m`.
+//!
+//! Together: one seed fails with probability at most `(m^2 + 2m)/(p - 1)` (about `4.3e-5` at `m = 1e7`,
+//! `p = 2^61 - 1`; useless for 31-bit primes above `m` of about `4.6e4`: use the 61-bit primes). `Diagonal` does
+//! not give generic rank profile; rank does not need it. `Butterfly` gives it (Thm 6.3: the first `r` rows of
+//! `Bf A` are independent with probability `>= 1 - r ceil(log2 m)/|S|`) at a cost of two butterflies per
+//! application, for callers that need leading-minor certificates.
+//!
+//! # The reading rules (design §5.3)
+//!
+//! - **Rank:** `r = deg det F - v_x(det F)`. After a full-length run this is a lower bound on `rank B <= rank A` for
+//!   every `U`, `V` and every preconditioner (Kaltofen-Villard 2004 Thm 2.12; Lean `block_wiedemann_rank_le`).
+//! - **Minimal polynomial:** the largest invariant factor of `F` (`det F / gcd` of its `(b-1)`-minors): it divides
+//!   `minpoly(B)` and equals it with high probability.
+//!
+//! # Early termination (design §5.5)
+//!
+//! Off by default (`stable_steps = 0`): the sequence runs to `ceil(N/b_u) + ceil(N/b_v) + 2` terms. With
+//! `stable_steps > 0` the root runs the Berlekamp-Massey step online and stops once the candidate generator has not
+//! changed (nominal degrees unchanged, discrepancies zero) for `stable_steps` consecutive terms; the flag travels in
+//! the next step's all-reduce, so every PE stops after the same step (one extra operator application). **Such a
+//! rank is heuristic, NOT a lower bound: a premature reading can exceed the true rank by up to `b`.** Record it with
+//! [`Termination::EarlyHeuristic`](crate::modp::cert::Termination).
+//!
+//! # Cost and memory (design §5.4, §9)
+//!
+//! About `2N/b` steps, each one application of `B` (`2 nnz(A) b` multiply-adds plus the diagonals; at most
+//! `b N ceil(log2 N)` switch multiplications more with `Butterfly`), a local `b_u x N` by `N x b_v` projection and
+//! one all-reduce of `2 b_u b_v + 2` words. Berlekamp-Massey: about `4 b N^2` field operations on the root. Memory
+//! per PE: the local rows of `A`, about `(2 + c) b` vectors of the operator size, the `n x b` intermediate block of
+//! the larger dimension with its halo and scatter slots; on the root, the sequence (`2 b N` residues) and the BM
+//! state.
+
+#![forbid(unsafe_code)]
+
+mod bm;
+mod ckpt;
+pub(crate) mod operator;
+mod poly;
+
+pub use ckpt::WiedemannCheckpoint;
+pub use operator::{OperatorError, RankOperator, butterfly_switch_count};
+
+use super::ModpError;
+use super::field::{PrimeField, Sampler};
+use crate::comm::{Comm, ReduceOp, any_failed};
+use std::ops::Range;
+use std::time::Instant;
+
+pub(crate) const STREAM_U: u64 = 0x5501;
+pub(crate) const STREAM_V: u64 = 0x5602;
+pub(crate) const STREAM_D1: u64 = 0xD101;
+pub(crate) const STREAM_D2: u64 = 0xD202;
+pub(crate) const STREAM_BF: u64 = 0xBF03;
+
+/// A square black-box operator `B` (`N x N`) over `F`, distributed by rows (one contiguous block per PE).
+pub trait ModpOperator<F: PrimeField> {
+    /// The operator's error.
+    type Error: std::error::Error + Send + Sync + 'static;
+    /// The field.
+    fn field(&self) -> &F;
+    /// `N`.
+    fn global_len(&self) -> u64;
+    /// This PE's rows (global indices), used to draw layout-independent projections.
+    fn local_range(&self) -> Range<u64>;
+    /// **Collective.** `Y = B X` for a block of `b` vectors, row-major `local_len x b`. All PEs or none: either every
+    /// collective call inside completes on this PE, or none is made before returning `Err`.
+    fn apply_block(
+        &mut self,
+        b: usize,
+        x: &[F::Elem],
+        y: &mut [F::Elem],
+    ) -> Result<(), Self::Error>;
+}
+
+impl<F: PrimeField, O: ModpOperator<F> + ?Sized> ModpOperator<F> for &mut O {
+    type Error = O::Error;
+    fn field(&self) -> &F {
+        (**self).field()
+    }
+    fn global_len(&self) -> u64 {
+        (**self).global_len()
+    }
+    fn local_range(&self) -> Range<u64> {
+        (**self).local_range()
+    }
+    fn apply_block(
+        &mut self,
+        b: usize,
+        x: &[F::Elem],
+        y: &mut [F::Elem],
+    ) -> Result<(), Self::Error> {
+        (**self).apply_block(b, x, y)
+    }
+}
+
+/// The preconditioner of [`RankOperator`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Preconditioner {
+    /// `D1 A D2 A^T` (decision, 20 Dec 2026). Rank and minimal polynomial with failure probability at most
+    /// `(m^2 + 2m)/|S|`. No butterfly, no padding. Does not give generic rank profile, which rank does not need.
+    #[default]
+    Diagonal,
+    /// `D1 Bf A D2 A^T Bf^T`, with the generalised (non-power-of-two) butterfly of CEKSTV 2002 Thm 6.2. No padding.
+    /// Opt-in, for callers that need generic rank profile. Same rank bound as `Diagonal`.
+    Butterfly,
+}
+
+/// What [`block_wiedemann`] reads from the generator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Target {
+    /// The minimal polynomial of the operator.
+    MinPoly,
+    /// The rank of the operator (of `A` for a [`RankOperator`]).
+    Rank,
+}
+
+/// The matrix Berlekamp-Massey method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum BmMethod {
+    /// Iterative (an online order basis, Coppersmith / Thomé), about `4 b N^2` field operations. Default.
+    Iterative,
+    /// Divide and conquer (PM-basis). **Not implemented in 0.1**: refused with `InvalidOpts` on every PE.
+    DivideAndConquer {
+        /// degree above which polynomial products would use an NTT
+        ntt_from: usize,
+    },
+}
+
+/// The left projection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Projection {
+    /// `U` dense, uniform from `S` (default).
+    DenseSeeded,
+    /// One 1 per row of `U`, in a seeded column (cheap projection; the projection bound of KV 2004 §4 does not
+    /// apply as stated).
+    UnitSeeded,
+}
+
+/// Options of the Wiedemann routines.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct WiedemannOpts {
+    /// What to read.
+    pub target: Target,
+    /// `b_u` (rows of `U^T`).
+    pub block_left: usize,
+    /// `b_v` (columns of `V`).
+    pub block_right: usize,
+    /// Seed of the projections (results depend on it, never on the layout).
+    pub seed: u64,
+    /// Early termination, opt-in and heuristic; 0 (default) runs the full length. See the
+    /// [module documentation](self).
+    pub stable_steps: usize,
+    /// An upper bound on the terms (`NotConverged` if reached first).
+    pub max_steps: Option<u64>,
+    /// The Berlekamp-Massey method.
+    pub bm: BmMethod,
+    /// The left projection.
+    pub left: Projection,
+    /// Use rayon in the local kernels.
+    pub par: bool,
+}
+
+impl WiedemannOpts {
+    /// Defaults: `b_u = b_v = 8`, seed 0, full length, iterative BM, dense projection.
+    pub fn new(target: Target) -> Self {
+        Self {
+            target,
+            block_left: 8,
+            block_right: 8,
+            seed: 0,
+            stable_steps: 0,
+            max_steps: None,
+            bm: BmMethod::Iterative,
+            left: Projection::DenseSeeded,
+            par: true,
+        }
+    }
+
+    /// Set both block sizes.
+    pub fn with_blocks(mut self, b_u: usize, b_v: usize) -> Self {
+        self.block_left = b_u;
+        self.block_right = b_v;
+        self
+    }
+
+    /// Set the seed.
+    pub fn with_seed(mut self, seed: u64) -> Self {
+        self.seed = seed;
+        self
+    }
+
+    /// Opt in to early termination after `k` stable terms (heuristic).
+    pub fn with_stable_steps(mut self, k: usize) -> Self {
+        self.stable_steps = k;
+        self
+    }
+
+    /// The full sequence length for an operator of size `n`: `ceil(n/b_u) + ceil(n/b_v) + 2`.
+    pub fn full_length(&self, n: u64) -> u64 {
+        n.div_ceil(self.block_left.max(1) as u64) + n.div_ceil(self.block_right.max(1) as u64) + 2
+    }
+}
+
+/// The sequence `S_i = U^T B^i V[:, columns]`, `i = 0..len`, each `b_u x b_v` (here `b_v` = the number of columns
+/// computed), canonical residues, row-major, step-major. Held on the root PE only (M6). Append-only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BlockSequence {
+    /// the prime
+    pub p: u64,
+    /// rows of each term
+    pub b_u: usize,
+    /// columns of each term
+    pub b_v: usize,
+    /// the terms
+    pub terms: Vec<u64>,
+}
+
+impl BlockSequence {
+    /// Number of terms.
+    pub fn len(&self) -> usize {
+        self.terms
+            .len()
+            .checked_div(self.b_u * self.b_v)
+            .unwrap_or(0)
+    }
+
+    /// No terms.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Concatenate column groups computed in independent jobs (same `p`, `b_u` and length), in column order.
+    pub fn concat_columns(groups: &[BlockSequence]) -> Option<BlockSequence> {
+        let first = groups.first()?;
+        let len = first.len();
+        if groups
+            .iter()
+            .any(|g| g.p != first.p || g.b_u != first.b_u || g.len() != len)
+        {
+            return None;
+        }
+        let bv: usize = groups.iter().map(|g| g.b_v).sum();
+        let mut terms = Vec::with_capacity(len * first.b_u * bv);
+        for t in 0..len {
+            for i in 0..first.b_u {
+                for g in groups {
+                    let o = t * g.b_u * g.b_v + i * g.b_v;
+                    terms.extend_from_slice(&g.terms[o..o + g.b_v]);
+                }
+            }
+        }
+        Some(BlockSequence {
+            p: first.p,
+            b_u: first.b_u,
+            b_v: bv,
+            terms,
+        })
+    }
+}
+
+/// A minimal right matrix generator `F(x)` (`b x b`, canonical residues): `coeffs[k * b * b + i * b + j]` is the
+/// coefficient of `x^k` of entry `(i, j)`, `k = 0..=degree`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MatrixGenerator {
+    /// the prime
+    pub p: u64,
+    /// the size
+    pub b: usize,
+    /// the largest entry degree
+    pub degree: usize,
+    /// the coefficients
+    pub coeffs: Vec<u64>,
+}
+
+impl MatrixGenerator {
+    fn to_polymat<F: PrimeField>(&self, f: &F) -> poly::PolyMat<F::Elem> {
+        let b = self.b;
+        (0..b)
+            .map(|j| {
+                (0..b)
+                    .map(|i| {
+                        let mut p: Vec<F::Elem> = (0..=self.degree)
+                            .map(|k| f.from_u64(self.coeffs[k * b * b + i * b + j]))
+                            .collect();
+                        poly::trim(f, &mut p);
+                        p
+                    })
+                    .collect()
+            })
+            .collect()
+    }
+
+    fn from_polymat<F: PrimeField>(f: &F, m: &poly::PolyMat<F::Elem>) -> Self {
+        let b = m.len();
+        let degree = m
+            .iter()
+            .flat_map(|c| c.iter().map(|p| p.len().saturating_sub(1)))
+            .max()
+            .unwrap_or(0);
+        let mut coeffs = vec![0u64; (degree + 1) * b * b];
+        for (j, col) in m.iter().enumerate() {
+            for (i, p) in col.iter().enumerate() {
+                for (k, &c) in p.iter().enumerate() {
+                    coeffs[k * b * b + i * b + j] = f.to_canonical(c);
+                }
+            }
+        }
+        Self {
+            p: f.modulus(),
+            b,
+            degree,
+            coeffs,
+        }
+    }
+
+    /// `det F`, monic, low degree first (empty if `det F = 0`; `F` must be over `f`'s prime).
+    pub fn det<F: PrimeField>(&self, f: &F) -> Vec<u64> {
+        let d = poly::monic(f, &poly::det(f, &self.to_polymat(f)));
+        d.iter().map(|&c| f.to_canonical(c)).collect()
+    }
+
+    /// `(deg det F, v_x(det F))` by column reduction (`None` if `det F = 0`).
+    pub fn det_degree_valuation<F: PrimeField>(&self, f: &F) -> Option<(u64, u64)> {
+        let m = self.to_polymat(f);
+        Some((
+            poly::det_degree(f, &m)? as u64,
+            poly::det_valuation(f, &m)? as u64,
+        ))
+    }
+
+    /// The largest invariant factor of `F` (Smith form over `F_p[x]`), monic (empty if `det F = 0`).
+    pub fn largest_invariant_factor<F: PrimeField>(&self, f: &F) -> Vec<u64> {
+        poly::largest_invariant_factor(f, &self.to_polymat(f))
+            .map(|p| p.iter().map(|&c| f.to_canonical(c)).collect())
+            .unwrap_or_default()
+    }
+
+    /// Does `F` generate the sequence (`sum_k S_{i+k} F[:, j]_k = 0` for every `i` with `i + deg_j < len`)?
+    pub fn generates<F: PrimeField>(&self, f: &F, seq: &BlockSequence) -> bool {
+        let b = self.b;
+        if seq.b_v != b {
+            return false;
+        }
+        let m = self.to_polymat(f);
+        let bu = seq.b_u;
+        let len = seq.len();
+        for col in m.iter() {
+            let dj = col
+                .iter()
+                .map(|p| p.len().saturating_sub(1))
+                .max()
+                .unwrap_or(0);
+            for i in 0..len.saturating_sub(dj) {
+                for r in 0..bu {
+                    let mut s = f.zero();
+                    for (l, p) in col.iter().enumerate() {
+                        for (k, &c) in p.iter().enumerate() {
+                            let t = f.from_u64(seq.terms[(i + k) * bu * b + r * b + l]);
+                            s = f.add(s, f.mul(t, c));
+                        }
+                    }
+                    if !f.is_zero(s) {
+                        return false;
+                    }
+                }
+            }
+        }
+        true
+    }
+}
+
+/// The result of [`block_wiedemann`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MinPolyOrRank {
+    /// The largest invariant factor of the generator: a divisor of the minimal polynomial of `B`, equal to it with
+    /// high probability. Monic, canonical coefficients, low degree first.
+    MinPoly {
+        /// the prime
+        p: u64,
+        /// the coefficients
+        coeffs: Vec<u64>,
+    },
+    /// `r = deg det F - v_x(det F)`. After a full-length run a lower bound for every `U`, `V` and preconditioner,
+    /// equal to `rank_p(A)` with probability `>= 1 - (m^2 + 2m)/|S|`. After early termination: heuristic.
+    Rank {
+        /// the prime
+        p: u64,
+        /// the rank reading
+        rank: u64,
+        /// terms of the sequence
+        steps: u64,
+    },
+}
+
+/// Timings and counts of one run (this PE).
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct WiedemannStats {
+    /// terms computed
+    pub steps: u64,
+    /// operator applications
+    pub applies: u64,
+    /// seconds in `apply_block`
+    pub t_apply: f64,
+    /// seconds in the butterflies (part of `t_apply`)
+    pub t_butterfly: f64,
+    /// seconds in the projections
+    pub t_project: f64,
+    /// seconds in the all-reduces
+    pub t_allreduce: f64,
+    /// seconds in Berlekamp-Massey (root)
+    pub t_bm: f64,
+    /// seconds in checkpoint callbacks
+    pub t_ckpt: f64,
+    /// the run stopped early (heuristic)
+    pub early: bool,
+}
+
+/// Where a sequence stands, for resume: the next term to compute is `step` (from the iterate `x = X_step`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct SequenceCursor {
+    /// terms already computed (`S_0 .. S_{step-1}`); `x` is `X_{step-1}` ... see `x_step`
+    pub step: u64,
+    /// the index of the iterate `x` (`X_{x_step}`); after a checkpoint `x_step = step - 1`
+    pub x_step: u64,
+    /// this PE's rows of the iterate, canonical residues, row-major `local_len x columns`
+    pub x: Vec<u64>,
+    /// the terms so far (root; empty elsewhere)
+    pub terms: Vec<u64>,
+}
+
+/// One step of [`sequence`], passed to the checkpoint callback after `S_step` has been computed, all-reduced and
+/// stored (M10).
+pub struct SequenceStep<'a> {
+    /// the index of the term just stored
+    pub step: u64,
+    /// the terms so far (root only; `None` elsewhere)
+    pub terms: Option<&'a [u64]>,
+    iterate: &'a dyn Fn() -> Vec<u64>,
+}
+
+impl SequenceStep<'_> {
+    /// This PE's rows of `X_step` as canonical residues (computed on demand).
+    pub fn iterate(&self) -> Vec<u64> {
+        (self.iterate)()
+    }
+}
+
+/// Mod-p sum over the PEs of canonical residues, by 32-bit limbs on the u64 all-reduce (exact for up to 2^32 PEs),
+/// with `extra` words summed alongside.
+fn allreduce_modp<C: Comm + ?Sized>(
+    comm: &mut C,
+    p: u64,
+    vals: &mut [u64],
+    extra: &mut [u64],
+) -> Result<(), crate::comm::CommError> {
+    let n = vals.len();
+    let mut buf = Vec::with_capacity(2 * n + extra.len());
+    buf.extend(vals.iter().map(|&v| v & 0xffff_ffff));
+    buf.extend(vals.iter().map(|&v| v >> 32));
+    buf.extend_from_slice(extra);
+    comm.allreduce_u64(&mut buf, ReduceOp::Sum)?;
+    for k in 0..n {
+        let t = ((buf[n + k] as u128) << 32) + buf[k] as u128;
+        vals[k] = (t % p as u128) as u64;
+    }
+    extra.copy_from_slice(&buf[2 * n..]);
+    Ok(())
+}
+
+/// `U^T X` (b_u x w, canonical) for this PE's rows.
+#[allow(clippy::too_many_arguments)]
+fn project<F: PrimeField>(
+    f: &F,
+    u: &[F::Elem],
+    x: &[F::Elem],
+    nloc: usize,
+    bu: usize,
+    w: usize,
+    left: Projection,
+    ucol: &[usize],
+) -> Vec<u64> {
+    let mut s = vec![f.zero(); bu * w];
+    match left {
+        Projection::DenseSeeded => {
+            let lazy = f.lazy_terms().max(1) as usize;
+            let mut acc = vec![f.acc_zero(); bu * w];
+            let mut r0 = 0;
+            while r0 < nloc {
+                let r1 = (r0 + lazy).min(nloc);
+                acc.fill(f.acc_zero());
+                for r in r0..r1 {
+                    for i in 0..bu {
+                        let ui = u[r * bu + i];
+                        for k in 0..w {
+                            acc[i * w + k] = f.acc_mul_add(acc[i * w + k], ui, x[r * w + k]);
+                        }
+                    }
+                }
+                for (sv, a) in s.iter_mut().zip(&acc) {
+                    *sv = f.add(*sv, f.acc_reduce(*a));
+                }
+                r0 = r1;
+            }
+        }
+        Projection::UnitSeeded => {
+            for r in 0..nloc {
+                let i = ucol[r];
+                for k in 0..w {
+                    s[i * w + k] = f.add(s[i * w + k], x[r * w + k]);
+                }
+            }
+        }
+    }
+    s.iter().map(|&v| f.to_canonical(v)).collect()
+}
+
+/// Agree a local check before any communicating call: `Ok` on every PE, or the local error / `Remote`.
+fn agree_local<E, C: Comm + ?Sized>(
+    comm: &mut C,
+    local: Result<(), ModpError<E>>,
+) -> Result<(), ModpError<E>> {
+    let any = any_failed(comm, local.is_err())?;
+    local?;
+    if any { Err(ModpError::Remote) } else { Ok(()) }
+}
+
+/// **Collective.** The sequence `S_i = U^T B^i V[:, columns]` for `i = 0..len` (`len` the full length, or fewer with
+/// early termination). Returns `Some(sequence)` on the root PE (rank 0), `None` elsewhere (M6). With
+/// `stable_steps > 0` the root runs the iterative BM online and puts its termination flag into the next step's
+/// all-reduce, so every PE stops after the same step (one extra operator application). `start` resumes from a
+/// cursor (see [`SequenceCursor`]). `ckpt` is called on every PE after each term is stored; its error is boxed (M9b)
+/// and agreed. All PEs or none.
+pub fn sequence<F, Op, C>(
+    op: &mut Op,
+    comm: &mut C,
+    opts: &WiedemannOpts,
+    columns: Range<usize>,
+    start: Option<SequenceCursor>,
+    ckpt: impl FnMut(&mut C, SequenceStep<'_>) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
+) -> Result<Option<BlockSequence>, ModpError<Op::Error>>
+where
+    F: PrimeField,
+    Op: ModpOperator<F>,
+    C: Comm,
+{
+    let mut stats = WiedemannStats::default();
+    sequence_stats(op, comm, opts, columns, start, ckpt, &mut stats)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn sequence_stats<F, Op, C>(
+    op: &mut Op,
+    comm: &mut C,
+    opts: &WiedemannOpts,
+    columns: Range<usize>,
+    start: Option<SequenceCursor>,
+    mut ckpt: impl FnMut(
+        &mut C,
+        SequenceStep<'_>,
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>>,
+    stats: &mut WiedemannStats,
+) -> Result<Option<BlockSequence>, ModpError<Op::Error>>
+where
+    F: PrimeField,
+    Op: ModpOperator<F>,
+    C: Comm,
+{
+    let f = *op.field();
+    let p = f.modulus();
+    let root = comm.rank() == 0;
+    let n = op.global_len();
+    let lr = op.local_range();
+    let nloc = (lr.end - lr.start) as usize;
+    let (bu, bv) = (opts.block_left, opts.block_right);
+    let w = columns.end.saturating_sub(columns.start);
+    let len = opts.full_length(n);
+    // local argument checks, agreed before the first communicating call
+    let local: Result<(), ModpError<Op::Error>> = (|| {
+        if bu == 0 || bv == 0 {
+            return Err(ModpError::InvalidOpts("block sizes must be >= 1"));
+        }
+        if w == 0 || columns.end > bv {
+            return Err(ModpError::InvalidOpts(
+                "columns must be a nonempty range within 0..block_right",
+            ));
+        }
+        if matches!(opts.bm, BmMethod::DivideAndConquer { .. }) {
+            return Err(ModpError::InvalidOpts(
+                "BmMethod::DivideAndConquer is not implemented in 0.1",
+            ));
+        }
+        if lr.end < lr.start || lr.end > n {
+            return Err(ModpError::InvalidOpts(
+                "operator local_range outside 0..global_len",
+            ));
+        }
+        if let Some(c) = &start {
+            if c.x.len() != nloc * w {
+                return Err(ModpError::Shape {
+                    what: "cursor iterate",
+                    expected: (nloc * w) as u64,
+                    got: c.x.len() as u64,
+                });
+            }
+            if c.x_step + 1 != c.step || (root && c.terms.len() as u64 != c.step * (bu * w) as u64)
+            {
+                return Err(ModpError::InvalidOpts("inconsistent cursor"));
+            }
+        }
+        Ok(())
+    })();
+    agree_local(comm, local)?;
+    let smp = Sampler::new(opts.seed);
+    // U (local rows x b_u) and, unless resuming, X_0 = V[:, columns]
+    let u: Vec<F::Elem> = match opts.left {
+        Projection::DenseSeeded => (0..nloc)
+            .flat_map(|r| (0..bu).map(move |i| (r, i)))
+            .map(|(r, i)| smp.nonzero_elem(&f, STREAM_U, lr.start + r as u64, i as u64))
+            .collect(),
+        Projection::UnitSeeded => Vec::new(),
+    };
+    let ucol: Vec<usize> = match opts.left {
+        Projection::UnitSeeded => (0..nloc)
+            .map(|r| (smp.raw(STREAM_U, lr.start + r as u64, 0) % bu as u64) as usize)
+            .collect(),
+        Projection::DenseSeeded => Vec::new(),
+    };
+    let (mut x, first, mut terms) = match start {
+        None => {
+            let x: Vec<F::Elem> = (0..nloc)
+                .flat_map(|r| columns.clone().map(move |j| (r, j)))
+                .map(|(r, j)| smp.nonzero_elem(&f, STREAM_V, lr.start + r as u64, j as u64))
+                .collect();
+            (x, 0u64, Vec::new())
+        }
+        Some(c) => {
+            let x: Vec<F::Elem> = c.x.iter().map(|&v| f.from_u64(v)).collect();
+            (x, c.step, c.terms)
+        }
+    };
+    let mut y = vec![f.zero(); nloc * w];
+    // resume: U^T X_{step-1} must reproduce the stored S_{step-1} (a wrong seed, operator or file is caught here)
+    if first > 0 {
+        let mut s = project(&f, &u, &x, nloc, bu, w, opts.left, &ucol);
+        allreduce_modp(comm, p, &mut s, &mut [])?;
+        let off = (first as usize - 1) * bu * w;
+        let ok = !root || terms.get(off..off + bu * w) == Some(s.as_slice());
+        agree_local(
+            comm,
+            if ok {
+                Ok(())
+            } else {
+                Err(ModpError::InvalidOpts(
+                    "the checkpointed iterate does not reproduce the stored term",
+                ))
+            },
+        )?;
+    }
+    let mut online = (opts.stable_steps > 0 && root).then(|| bm::MBasis::new(f, bu, w));
+    if let Some(o) = online.as_mut() {
+        for t in terms.chunks(bu * w) {
+            o.push(t.iter().map(|&v| f.from_u64(v)).collect());
+        }
+    }
+    let max_steps = opts.max_steps.unwrap_or(u64::MAX);
+    let mut stop_next = false;
+    let mut step = first;
+    // the iterate for `step` must be X_step: on resume we hold X_{step-1}, so apply first
+    let mut need_apply = first > 0;
+    loop {
+        if step >= len || step >= max_steps {
+            break;
+        }
+        // X_step
+        let mut op_err: Option<Op::Error> = None;
+        if need_apply {
+            let t0 = Instant::now();
+            match op.apply_block(w, &x, &mut y) {
+                Ok(()) => std::mem::swap(&mut x, &mut y),
+                Err(e) => op_err = Some(e),
+            }
+            stats.applies += 1;
+            stats.t_apply += t0.elapsed().as_secs_f64();
+        }
+        need_apply = true;
+        let t0 = Instant::now();
+        let mut s = if op_err.is_none() {
+            project(&f, &u, &x, nloc, bu, w, opts.left, &ucol)
+        } else {
+            vec![0u64; bu * w]
+        };
+        stats.t_project += t0.elapsed().as_secs_f64();
+        let t0 = Instant::now();
+        let mut extra = [u64::from(root && stop_next), u64::from(op_err.is_some())];
+        allreduce_modp(comm, p, &mut s, &mut extra)?;
+        stats.t_allreduce += t0.elapsed().as_secs_f64();
+        if let Some(e) = op_err {
+            return Err(ModpError::Operator(e));
+        }
+        if extra[1] > 0 {
+            return Err(ModpError::Remote);
+        }
+        let stop_now = extra[0] > 0;
+        if root {
+            terms.extend_from_slice(&s);
+        }
+        if let Some(o) = online.as_mut() {
+            o.push(s.iter().map(|&v| f.from_u64(v)).collect());
+            stop_next = o.stable_steps() >= opts.stable_steps;
+        }
+        stats.steps = step + 1;
+        // the checkpoint callback, after S_step is stored (M10)
+        let t0 = Instant::now();
+        let conv = || x.iter().map(|&v| f.to_canonical(v)).collect::<Vec<u64>>();
+        let r = ckpt(
+            comm,
+            SequenceStep {
+                step,
+                terms: root.then_some(terms.as_slice()),
+                iterate: &conv,
+            },
+        );
+        stats.t_ckpt += t0.elapsed().as_secs_f64();
+        let any = any_failed(comm, r.is_err())?;
+        r.map_err(ModpError::Callback)?;
+        if any {
+            return Err(ModpError::Remote);
+        }
+        step += 1;
+        if stop_now {
+            stats.early = true;
+            break;
+        }
+    }
+    if step < len && !stats.early {
+        return Err(ModpError::NotConverged { steps: step });
+    }
+    Ok(root.then_some(BlockSequence {
+        p,
+        b_u: bu,
+        b_v: w,
+        terms,
+    }))
+}
+
+/// Local (one PE): the matrix Berlekamp-Massey step. Returns a minimal right generator of the sequence (`b_v x b_v`).
+pub fn matrix_berlekamp_massey<F: PrimeField>(
+    f: &F,
+    seq: &BlockSequence,
+    method: BmMethod,
+    par: bool,
+) -> Result<MatrixGenerator, ModpError<core::convert::Infallible>> {
+    let _ = par;
+    if seq.p != f.modulus() {
+        return Err(ModpError::InvalidOpts("the sequence is over another prime"));
+    }
+    if matches!(method, BmMethod::DivideAndConquer { .. }) {
+        return Err(ModpError::InvalidOpts(
+            "BmMethod::DivideAndConquer is not implemented in 0.1",
+        ));
+    }
+    if seq.b_u == 0 || seq.b_v == 0 || !seq.terms.len().is_multiple_of(seq.b_u * seq.b_v) {
+        return Err(ModpError::InvalidOpts("malformed sequence"));
+    }
+    let mut mb = bm::MBasis::new(*f, seq.b_u, seq.b_v);
+    for t in seq.terms.chunks(seq.b_u * seq.b_v) {
+        mb.push(t.iter().map(|&v| f.from_u64(v)).collect());
+    }
+    let (g, _) = mb.generator();
+    Ok(MatrixGenerator::from_polymat(f, &g))
+}
+
+/// The reading rules of §5.3 (a singular generator reads as rank 0 / an empty polynomial; [`block_wiedemann`]
+/// reports it as `NotConverged`).
+pub fn read_result<F: PrimeField>(f: &F, gn: &MatrixGenerator, target: Target) -> MinPolyOrRank {
+    match target {
+        Target::Rank => {
+            let rank = gn.det_degree_valuation(f).map_or(0, |(d, v)| d - v);
+            MinPolyOrRank::Rank {
+                p: f.modulus(),
+                rank,
+                steps: 0,
+            }
+        }
+        Target::MinPoly => MinPolyOrRank::MinPoly {
+            p: f.modulus(),
+            coeffs: gn.largest_invariant_factor(f),
+        },
+    }
+}
+
+/// BM and reading on the root, the result broadcast to every PE (zeros from the other PEs in the u64 all-reduce).
+pub(crate) fn finish<F: PrimeField, C: Comm, E>(
+    f: &F,
+    comm: &mut C,
+    opts: &WiedemannOpts,
+    seq: Option<BlockSequence>,
+    stats: &mut WiedemannStats,
+) -> Result<MinPolyOrRank, ModpError<E>> {
+    let t0 = Instant::now();
+    let local: Option<Result<(MinPolyOrRank, u64), ModpError<E>>> = seq.map(|s| {
+        let steps = s.len() as u64;
+        let g = matrix_berlekamp_massey(f, &s, opts.bm, opts.par).map_err(|e| match e {
+            ModpError::InvalidOpts(m) => ModpError::InvalidOpts(m),
+            _ => ModpError::NotConverged { steps },
+        })?;
+        if g.det_degree_valuation(f).is_none() {
+            return Err(ModpError::NotConverged { steps });
+        }
+        Ok((read_result(f, &g, opts.target), steps))
+    });
+    stats.t_bm += t0.elapsed().as_secs_f64();
+    // broadcast: [error, kind, steps, value / len, coeffs...]
+    let (err, kind, steps, payload): (bool, u64, u64, Vec<u64>) = match &local {
+        None => (false, 0, 0, vec![]),
+        Some(Err(_)) => (true, 0, 0, vec![]),
+        Some(Ok((MinPolyOrRank::Rank { rank, .. }, st))) => (false, 1, *st, vec![*rank]),
+        Some(Ok((MinPolyOrRank::MinPoly { coeffs, .. }, st))) => (false, 2, *st, coeffs.clone()),
+    };
+    let mut head = [u64::from(err), kind, steps, payload.len() as u64];
+    comm.allreduce_u64(&mut head, ReduceOp::Sum)?;
+    if head[0] > 0 {
+        return match local {
+            Some(Err(e)) => Err(e),
+            _ => Err(ModpError::Remote),
+        };
+    }
+    let mut body = vec![0u64; head[3] as usize];
+    if comm.rank() == 0 {
+        body.copy_from_slice(&payload);
+    }
+    comm.allreduce_u64(&mut body, ReduceOp::Sum)?;
+    match head[1] {
+        1 => Ok(MinPolyOrRank::Rank {
+            p: f.modulus(),
+            rank: body.first().copied().unwrap_or(0),
+            steps: head[2],
+        }),
+        _ => Ok(MinPolyOrRank::MinPoly {
+            p: f.modulus(),
+            coeffs: body,
+        }),
+    }
+}
+
+/// **Collective.** Runs the sequence and the Berlekamp-Massey step (on the root), returns the result on every PE.
+pub fn block_wiedemann<F, Op, C>(
+    op: &mut Op,
+    comm: &mut C,
+    opts: &WiedemannOpts,
+) -> Result<(MinPolyOrRank, WiedemannStats), ModpError<Op::Error>>
+where
+    F: PrimeField,
+    Op: ModpOperator<F>,
+    C: Comm,
+{
+    let f = *op.field();
+    let mut stats = WiedemannStats::default();
+    let seq = sequence_stats(
+        op,
+        comm,
+        opts,
+        0..opts.block_right,
+        None,
+        |_, _| Ok(()),
+        &mut stats,
+    )?;
+    let r = finish(&f, comm, opts, seq, &mut stats)?;
+    Ok((r, stats))
+}
+
+pub use ckpt::block_wiedemann_resumable;
+
+#[cfg(test)]
+mod tests;

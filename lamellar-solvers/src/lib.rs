@@ -110,6 +110,9 @@ mod kernels;
 pub mod krylov;
 pub mod layout;
 pub mod linalg;
+#[cfg(feature = "modp")]
+pub mod modp;
+pub mod sparse;
 
 /// The complex scalar of the vectors: `num_complex::Complex<f64>` (the same type that faer re-exports as `c64`).
 #[allow(non_camel_case_types)]
