@@ -18,6 +18,12 @@ distributed over a Lamellar team.
   through one Lamellar array, with bounded gets; `gather_to_root`.
 - `checkpoint`: crash-safe checkpoint/restart of a distributed vector, the cursor and the statistics, with
   checksums and collective refusal of a mismatched checkpoint; `write_blocks` / `load_blocks` for other element types.
+- `modp` (feature `modp`): exact linear algebra over F_p: elimination, block Wiedemann (`block_wiedemann`) with the
+  matrix Berlekamp-Massey step either iterative (O(N^2 b) field operations) or divide and conquer
+  (`BmMethod::DivideAndConquer`, PM-basis over three-prime NTT products, O(b^w N log^2 N)), the column Popov form of a
+  generator (`MatrixGenerator::popov`), certificates (`matrix_id`, `matrix_id_dist`), CRT; resumable Wiedemann runs
+  (`WiedemannCheckpoint`) keep the sequence in an append-only, checksummed `seq.bin` and are bound to the operator's
+  identity (`ModpOperator::ident`).
 
 The scope, the numerical method and every contract are in the rustdoc (`cargo doc --open --features lamellar`).
 
@@ -27,6 +33,7 @@ The scope, the numerical method and every contract are in the rustdoc (`cargo do
 |---|---|---|
 | `rayon` | yes | thread-parallel local kernels (`KrylovOpts::par`); results do not depend on the thread count |
 | `lamellar` | no | `TeamComm`, `dist`; depends on `lamellar` 0.9.1 **without** default features |
+| `modp` | no | `modp`; adds `num-bigint`, `num-integer`, `num-traits`, `sha2` |
 
 The library never selects a Lamellar backend or launcher. The application does, through Lamellar's features
 (`enable-ucx`, `enable-libfabric`, `srun-launcher`, ...). The `dist-tests` package of this workspace is such an

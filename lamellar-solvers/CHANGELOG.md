@@ -19,3 +19,9 @@ First release.
 - `checkpoint`: two-slot and one-slot protocols, CRC-32C and lengths on every file, times and options hashes,
   `VCHUNK` in the manifest, `LATEST` written last, directory fsync, stale temporary cleanup, shared-directory check,
   collective refusal; `write_blocks` / `load_blocks` for other element types.
+- `modp` (feature `modp`): block Wiedemann with `BmMethod::Iterative` and `BmMethod::DivideAndConquer` (PM-basis with
+  schoolbook, Karatsuba and three-prime NTT polynomial-matrix products; bitwise equal to the iterative generator),
+  `MatrixGenerator::popov` (column Popov form), `matrix_id_dist` (the distributed `MatrixId`, equal to `matrix_id`
+  for every layout), `ModpOperator::ident` and `OperatorIdent`, `WiedemannCheckpoint` bound to the operator identity
+  with the sequence in an append-only `seq.bin` (CRC-32C per record, a chained CRC in the manifest, a torn tail
+  truncated on resume).
