@@ -118,11 +118,17 @@ fn time_reversal() {
 fn lucky_breakdown_is_exact() {
     // a vector in a 2-dimensional invariant subspace: |0> + |1> of a 2-site chain embedded in a diagonal operator
     struct TwoLevel;
-    impl HermitianOperator for TwoLevel {
-        type Error = std::convert::Infallible;
-        fn local_len(&self) -> usize {
+    impl DistOperator for TwoLevel {
+        fn global_len(&self) -> u64 {
             6
         }
+        fn local_range(&self) -> std::ops::Range<u64> {
+            0..self.global_len()
+        }
+    }
+
+    impl HermitianOperator for TwoLevel {
+        type Error = std::convert::Infallible;
         fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
             y[0] = x[1];
             y[1] = x[0];
@@ -212,11 +218,17 @@ fn m1_underflows_unless_exact() {
 /// H on C^3 with the Lanczos tridiagonal [[a, b, 0], [b, a, c], [0, c, d]] from e_1: with m = 2 the last
 /// coefficient is -i e^{-i a tau} sin(b tau), which vanishes at tau = pi / b although the true error does not.
 struct S4;
-impl HermitianOperator for S4 {
-    type Error = std::convert::Infallible;
-    fn local_len(&self) -> usize {
+impl DistOperator for S4 {
+    fn global_len(&self) -> u64 {
         3
     }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        0..self.global_len()
+    }
+}
+
+impl HermitianOperator for S4 {
+    type Error = std::convert::Infallible;
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
         let (a, b, c, d) = (0.2, 1.0, 0.8, -0.5);
         y[0] = x[0] * a + x[1] * b;
@@ -268,11 +280,17 @@ fn s4_coefficient_zero_guarded() {
 #[test]
 fn s5_nan_is_reported() {
     struct NanAt(usize, usize);
-    impl HermitianOperator for NanAt {
-        type Error = std::convert::Infallible;
-        fn local_len(&self) -> usize {
+    impl DistOperator for NanAt {
+        fn global_len(&self) -> u64 {
             8
         }
+        fn local_range(&self) -> std::ops::Range<u64> {
+            0..self.global_len()
+        }
+    }
+
+    impl HermitianOperator for NanAt {
+        type Error = std::convert::Infallible;
         fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
             self.1 += 1;
             for i in 0..8 {
@@ -332,11 +350,17 @@ impl std::error::Error for Boom {}
 #[test]
 fn operator_and_callback_errors() {
     struct FailAt(Chain, usize, usize);
+    impl DistOperator for FailAt {
+        fn global_len(&self) -> u64 {
+            self.0.n as u64
+        }
+        fn local_range(&self) -> std::ops::Range<u64> {
+            0..self.global_len()
+        }
+    }
+
     impl HermitianOperator for FailAt {
         type Error = Boom;
-        fn local_len(&self) -> usize {
-            self.0.n
-        }
         fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Boom> {
             self.2 += 1;
             if self.2 == self.1 {
@@ -581,11 +605,17 @@ struct BlockChain {
     reorder: bool,
 }
 
+impl DistOperator for BlockChain {
+    fn global_len(&self) -> u64 {
+        self.c.n as u64
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        0..self.global_len()
+    }
+}
+
 impl HermitianOperator for BlockChain {
     type Error = std::convert::Infallible;
-    fn local_len(&self) -> usize {
-        self.c.n
-    }
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
         self.c.apply(x, y)
     }
@@ -656,4 +686,53 @@ fn apply_block_default_override_and_check() {
         check_apply_block(&mut bad, &mut SerialComm, 2, &x),
         Err(KrylovError::Shape { .. })
     ));
+}
+
+/// A layout-only operator for the layout check.
+struct Lay {
+    r: std::ops::Range<u64>,
+    n: u64,
+}
+
+impl DistOperator for Lay {
+    fn global_len(&self) -> u64 {
+        self.n
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        self.r.clone()
+    }
+}
+
+impl HermitianOperator for Lay {
+    type Error = std::convert::Infallible;
+    fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
+        y.copy_from_slice(x);
+        Ok(())
+    }
+}
+
+#[test]
+fn layout_is_checked_at_entry() {
+    let p = check_layout::<_, _, KrylovFailure>(&Lay { r: 0..7, n: 7 }, &mut SerialComm).unwrap();
+    assert_eq!(p.offsets(), &[0, 7]);
+    for (r, n) in [(0..5, 6), (1..6, 6), (0..7, 6)] {
+        assert!(matches!(
+            check_layout::<_, _, KrylovFailure>(&Lay { r: r.clone(), n }, &mut SerialComm),
+            Err(SolverError::Shape { what: "layout", .. })
+        ));
+        // the propagator refuses it before any other collective call
+        let mut op = Lay { r: r.clone(), n };
+        let mut psi = vec![c64::new(1.0, 0.0); (r.end - r.start) as usize];
+        assert!(matches!(
+            evolve(
+                &mut op,
+                &mut SerialComm,
+                &mut psi,
+                &[1.0],
+                &KrylovOpts::new(4, 1e-10),
+                |_, _, _, _| Ok(())
+            ),
+            Err(KrylovError::Shape { what: "layout", .. })
+        ));
+    }
 }

@@ -21,7 +21,7 @@
 //! few contiguous runs. A stage whose pairs cross a PE boundary is one publish / get / release round (scheme S1 of
 //! the butterfly cost study, on the SpMV layout, no AMs); other stages are local.
 
-use super::{ModpOperator, Preconditioner, STREAM_BF, STREAM_D1, STREAM_D2};
+use super::{DistOperator, ModpOperator, Preconditioner, STREAM_BF, STREAM_D1, STREAM_D2};
 use crate::modp::field::{PrimeField, Sampler};
 use crate::modp::spmm::{ModpValue, SpmmModp};
 use crate::sparse::{CsrMatrix, SparseError};
@@ -571,6 +571,15 @@ impl<F: PrimeField> RankOperator<F> {
     }
 }
 
+impl<F: PrimeField> DistOperator for RankOperator<F> {
+    fn global_len(&self) -> u64 {
+        self.m
+    }
+    fn local_range(&self) -> Range<u64> {
+        self.range.clone()
+    }
+}
+
 impl<F: PrimeField> ModpOperator<F> for RankOperator<F> {
     type Error = OperatorError;
     /// **Collective.** The [`MatrixId`](crate::modp::cert::MatrixId) of `A` (partition-independent; field values
@@ -593,12 +602,6 @@ impl<F: PrimeField> ModpOperator<F> for RankOperator<F> {
     }
     fn field(&self) -> &F {
         &self.f
-    }
-    fn global_len(&self) -> u64 {
-        self.m
-    }
-    fn local_range(&self) -> Range<u64> {
-        self.range.clone()
     }
     /// **Collective** (distributed backend). `y = B x`, through the native block product: `x` is column 0 of a
     /// zero block of the native width (the cost of one block product; exact).

@@ -21,6 +21,7 @@ use lamellar_solvers::comm::{
 use lamellar_solvers::dist::{HaloOpts, Partition};
 use lamellar_solvers::krylov::{
     Cursor, Evolution, Evolver, KrylovCounts, KrylovError, KrylovOpts, KrylovStats, Start,
+    check_layout,
 };
 use lamellar_solvers_dist_tests::{
     Chain, Distributed, FailAt, Heat, OpError, Serial, Stencil, Xxz, digest, digest_u64, max_diff,
@@ -437,6 +438,32 @@ fn fail(cx: &mut Ctx) -> R {
         res.err().map(|e| e.to_string())
     );
     ensure!(dt < 30.0, "returned after {dt}s");
+    // a layout misfit on the last PE (its range starts one row late): Shape there, Remote elsewhere
+    struct Lay(std::ops::Range<u64>, u64);
+    impl lamellar_solvers::krylov::DistOperator for Lay {
+        fn global_len(&self) -> u64 {
+            self.1
+        }
+        fn local_range(&self) -> std::ops::Range<u64> {
+            self.0.clone()
+        }
+    }
+    let mut lr = part.range(cx.me);
+    if cx.me == pe {
+        lr.start += 1;
+    }
+    let lay = check_layout::<_, _, lamellar_solvers::KrylovFailure>(&Lay(lr, ch.n), &mut cx.comm);
+    match (&lay, cx.me == pe) {
+        (Err(KrylovError::Shape { what: "layout", .. }), true)
+        | (Err(KrylovError::Remote), false) => {}
+        _ => return Err(format!("PE {}: layout check {lay:?}", cx.me)),
+    }
+    let good = check_layout::<_, _, lamellar_solvers::KrylovFailure>(
+        &Lay(part.range(cx.me), ch.n),
+        &mut cx.comm,
+    )
+    .map_err(e2s)?;
+    ensure!(good == part, "check_layout {good:?} != {part:?}");
     // the team is still usable
     let s: Vec<c64> = (0..ch.n as usize)
         .map(|i| c64::new(1.0 / (1.0 + i as f64), 0.0))

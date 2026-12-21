@@ -12,8 +12,8 @@ use lamellar_solvers::modp::elim;
 use lamellar_solvers::modp::field::{Barrett31, Mont64, PrimeField};
 use lamellar_solvers::modp::spmm::SpmmModp;
 use lamellar_solvers::modp::wiedemann::{
-    BmMethod, MinPolyOrRank, ModpOperator, OperatorError, OperatorIdent, Preconditioner,
-    RankOperator, Target, WiedemannCheckpoint, WiedemannOpts, block_wiedemann,
+    BmMethod, DistOperator, MinPolyOrRank, ModpOperator, OperatorError, OperatorIdent,
+    Preconditioner, RankOperator, Target, WiedemannCheckpoint, WiedemannOpts, block_wiedemann,
     block_wiedemann_checkpointed, check_apply_block, matrix_berlekamp_massey, sequence,
 };
 use lamellar_solvers::modp::{ModpError, ModpFailure};
@@ -347,16 +347,19 @@ impl std::fmt::Display for FErr {
 }
 impl std::error::Error for FErr {}
 
-impl<F: PrimeField, O: ModpOperator<F, Error = OperatorError>> ModpOperator<F> for FailOp<O> {
-    type Error = FErr;
-    fn field(&self) -> &F {
-        self.inner.field()
-    }
+impl<O: DistOperator> DistOperator for FailOp<O> {
     fn global_len(&self) -> u64 {
         self.inner.global_len()
     }
     fn local_range(&self) -> std::ops::Range<u64> {
         self.inner.local_range()
+    }
+}
+
+impl<F: PrimeField, O: ModpOperator<F, Error = OperatorError>> ModpOperator<F> for FailOp<O> {
+    type Error = FErr;
+    fn field(&self) -> &F {
+        self.inner.field()
     }
     fn apply(&mut self, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), FErr> {
         self.inner.apply(x, y).map_err(FErr::Op)
@@ -507,16 +510,19 @@ struct SlowOp<O> {
     ms: u64,
 }
 
-impl<F: PrimeField, O: ModpOperator<F>> ModpOperator<F> for SlowOp<O> {
-    type Error = O::Error;
-    fn field(&self) -> &F {
-        self.inner.field()
-    }
+impl<O: DistOperator> DistOperator for SlowOp<O> {
     fn global_len(&self) -> u64 {
         self.inner.global_len()
     }
     fn local_range(&self) -> std::ops::Range<u64> {
         self.inner.local_range()
+    }
+}
+
+impl<F: PrimeField, O: ModpOperator<F>> ModpOperator<F> for SlowOp<O> {
+    type Error = O::Error;
+    fn field(&self) -> &F {
+        self.inner.field()
     }
     fn apply(&mut self, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), O::Error> {
         self.inner.apply(x, y)

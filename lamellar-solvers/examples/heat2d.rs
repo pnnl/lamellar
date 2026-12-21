@@ -10,7 +10,7 @@
 
 use lamellar_solvers::c64;
 use lamellar_solvers::comm::SerialComm;
-use lamellar_solvers::krylov::{self, Evolution, HermitianOperator, KrylovOpts};
+use lamellar_solvers::krylov::{self, DistOperator, Evolution, HermitianOperator, KrylovOpts};
 use std::convert::Infallible;
 use std::error::Error;
 use std::f64::consts::PI;
@@ -22,11 +22,17 @@ struct Heat {
     kappa: f64,
 }
 
+impl DistOperator for Heat {
+    fn global_len(&self) -> u64 {
+        (self.nx * self.ny) as u64
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        0..self.global_len()
+    }
+}
+
 impl HermitianOperator for Heat {
     type Error = Infallible;
-    fn local_len(&self) -> usize {
-        self.nx * self.ny
-    }
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Infallible> {
         let (nx, ny) = (self.nx, self.ny);
         let (cx, cy) = (

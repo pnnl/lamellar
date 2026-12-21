@@ -3,7 +3,7 @@
 
 use faer::{Mat, Side};
 use lamellar_solvers::c64;
-use lamellar_solvers::krylov::HermitianOperator;
+use lamellar_solvers::krylov::{DistOperator, HermitianOperator};
 use std::convert::Infallible;
 
 pub const Z: c64 = c64::new(0.0, 0.0);
@@ -16,11 +16,17 @@ pub struct Chain {
     pub mu: f64,
 }
 
+impl DistOperator for Chain {
+    fn global_len(&self) -> u64 {
+        self.n as u64
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        0..self.global_len()
+    }
+}
+
 impl HermitianOperator for Chain {
     type Error = Infallible;
-    fn local_len(&self) -> usize {
-        self.n
-    }
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Infallible> {
         let n = self.n;
         for i in 0..n {
@@ -68,11 +74,17 @@ pub struct Dense {
     pub a: Vec<c64>,
 }
 
+impl DistOperator for Dense {
+    fn global_len(&self) -> u64 {
+        self.n as u64
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        0..self.global_len()
+    }
+}
+
 impl HermitianOperator for Dense {
     type Error = Infallible;
-    fn local_len(&self) -> usize {
-        self.n
-    }
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Infallible> {
         for i in 0..self.n {
             let mut s = Z;

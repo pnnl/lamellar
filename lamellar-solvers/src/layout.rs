@@ -1,5 +1,6 @@
 //! How a global index range is split over the PEs: [`Partition`] (arbitrary contiguous ranges) and its common case
-//! [`BlockLayout`] (equal blocks).
+//! [`BlockLayout`] (equal blocks); and [`DistOperator`], the layout of an operator, the supertrait of both families'
+//! operator traits, with its collective check [`check_layout`].
 //!
 //! Both are plain data, replicated on every PE, and need no Lamellar; the `dist` module (feature `lamellar`) and the
 //! checkpoint module use them. A `Partition` can describe any row distribution, so later modules (load-balanced rows,
@@ -8,6 +9,8 @@
 #![forbid(unsafe_code)]
 
 use crate::comm::{Comm, CommError, ReduceOp};
+use crate::error::SolverError;
+use std::convert::Infallible;
 use std::ops::Range;
 
 /// Errors of layout construction.
@@ -210,6 +213,129 @@ impl BlockLayout {
             offsets: (0..=self.np).map(|p| self.range_of_pe(p).start).collect(),
         }
     }
+}
+
+/// An operator (or vector) distributed by contiguous rows, one block per PE, in PE order: the supertrait of
+/// [`HermitianOperator`](crate::krylov::HermitianOperator) and `modp::wiedemann::ModpOperator`.
+///
+/// Over the PEs of the team, the ranges are contiguous, in rank order, and cover `0..global_len()` (a
+/// [`Partition`]); every collective entry point checks this once ([`check_layout`], folded into its argument
+/// agreement). A serial operator owns `0..global_len()`.
+pub trait DistOperator {
+    /// The global dimension `N` (the same on every PE).
+    fn global_len(&self) -> u64;
+    /// This PE's rows, as global indices. Constant for the operator's lifetime.
+    fn local_range(&self) -> Range<u64>;
+    /// `local_range().len()` (0 for an inverted range, which [`check_layout`] reports). Provided; an override must
+    /// agree.
+    fn local_len(&self) -> usize {
+        let r = self.local_range();
+        r.end.saturating_sub(r.start) as usize
+    }
+}
+
+impl<O: DistOperator + ?Sized> DistOperator for &mut O {
+    fn global_len(&self) -> u64 {
+        (**self).global_len()
+    }
+    fn local_range(&self) -> Range<u64> {
+        (**self).local_range()
+    }
+    fn local_len(&self) -> usize {
+        (**self).local_len()
+    }
+}
+
+/// **Collective.** Check that the PEs' ranges form a partition of `0..global_len()` in rank order, with the same
+/// `global_len()` on every PE, and return it: one `allreduce_sum` of `3 P + 1` words (no `allreduce_u64`, so any
+/// [`Comm`] works). `Shape { what: "layout", .. }` on a PE whose range or length does not fit (`expected` the first
+/// row or length that would fit, `got` its own), `Remote` on the others. Values must be below `2^53` (exact in
+/// `f64`). The collective entry points run the same check inside their first argument agreement.
+pub fn check_layout<O: DistOperator + ?Sized, C: Comm + ?Sized, K>(
+    op: &O,
+    comm: &mut C,
+) -> Result<Partition, SolverError<Infallible, K>> {
+    agree_entry(comm, Ok(()), op)
+}
+
+/// The first agreement of a collective entry point (rule S3), with the layout check folded in: one all-reduce of
+/// `[flag, lo_0, hi_0, n_0, .., lo_{P-1}, hi_{P-1}, n_{P-1}]` (each PE writes its own slots; every slot has one
+/// nonzero contribution, so the sums are exact). Every PE sees every range and decides identically.
+pub(crate) fn agree_entry<E, K, C: Comm + ?Sized, O: DistOperator + ?Sized>(
+    comm: &mut C,
+    local: Result<(), SolverError<E, K>>,
+    op: &O,
+) -> Result<Partition, SolverError<E, K>> {
+    const EXACT: u64 = 1 << 53;
+    let (me, np) = (comm.rank(), comm.size());
+    let r = op.local_range();
+    let n = op.global_len();
+    let mut local = local;
+    if local.is_ok() {
+        if me >= np {
+            local = Err(SolverError::InvalidInput("communicator rank out of range"));
+        } else if let Some(&v) = [r.start, r.end, n].iter().find(|&&v| v >= EXACT) {
+            local = Err(SolverError::Shape {
+                what: "layout",
+                expected: EXACT - 1,
+                got: v,
+            });
+        }
+    }
+    let mut buf = vec![0.0f64; 1 + 3 * np];
+    buf[0] = if local.is_err() { 1.0 } else { 0.0 };
+    if local.is_ok() {
+        buf[1 + 3 * me] = r.start as f64;
+        buf[2 + 3 * me] = r.end as f64;
+        buf[3 + 3 * me] = n as f64;
+    }
+    comm.allreduce_sum(&mut buf)?;
+    if buf[0] > 0.5 {
+        local.map_err(SolverError::normalize)?;
+        return Err(SolverError::Remote);
+    }
+    let lo = |p: usize| buf[1 + 3 * p] as u64;
+    let hi = |p: usize| buf[2 + 3 * p] as u64;
+    let nn = |p: usize| buf[3 + 3 * p] as u64;
+    // the global length most PEs report (ties: the smallest), so that a single odd PE is the one blamed
+    let mut ns: Vec<u64> = (0..np).map(nn).collect();
+    ns.sort_unstable();
+    let (mut best, mut run, mut nref) = (0usize, 0usize, ns.first().copied().unwrap_or(0));
+    for (k, v) in ns.iter().enumerate() {
+        run = if k > 0 && ns[k - 1] == *v { run + 1 } else { 1 };
+        if run > best {
+            best = run;
+            nref = *v;
+        }
+    }
+    // (expected, got) of PE p's first misfit
+    let fault = |p: usize| -> Option<(u64, u64)> {
+        let want_lo = if p == 0 { 0 } else { hi(p - 1) };
+        if nn(p) != nref {
+            Some((nref, nn(p)))
+        } else if lo(p) != want_lo {
+            Some((want_lo, lo(p)))
+        } else if hi(p) < lo(p) {
+            Some((lo(p), hi(p)))
+        } else if p + 1 == np && hi(p) != nref {
+            Some((nref, hi(p)))
+        } else {
+            None
+        }
+    };
+    if (0..np).any(|p| fault(p).is_some()) {
+        return Err(match fault(me) {
+            Some((expected, got)) => SolverError::Shape {
+                what: "layout",
+                expected,
+                got,
+            },
+            None => SolverError::Remote,
+        });
+    }
+    let mut offsets: Vec<u64> = (0..np).map(lo).collect();
+    offsets.push(nref);
+    Partition::from_offsets(offsets).map_err(SolverError::from)
 }
 
 /// The default `apply_block` of both operator traits: for `j in 0..b`, gather column `j` of the row-major

@@ -3,7 +3,7 @@
 //! `ModpError<E>` (`K = ModpFailure`, feature `modp`).
 //!
 //! - `E` is the operator's error type ([`std::convert::Infallible`] for the operator-free collectives:
-//!   constructors, the layout check, checkpoint set-up). [`SolverError::widen`] turns
+//!   constructors, [`check_layout`](crate::layout::check_layout), checkpoint set-up). [`SolverError::widen`] turns
 //!   such an error into one for any `E`.
 //! - `K` holds the family's own failures (non-convergence, a step-size underflow, a field error), under
 //!   [`SolverError::Method`].
@@ -67,8 +67,9 @@ pub enum SolverError<E, K> {
 }
 
 impl<K> SolverError<Infallible, K> {
-    /// Widen an operator-free error (constructors, the layout check, checkpoint set-up) to any operator error type.
-    /// (`From` cannot be written: it would overlap the reflexive impl for `E = Infallible`.)
+    /// Widen an operator-free error (constructors, [`check_layout`](crate::layout::check_layout), checkpoint
+    /// set-up) to any operator error type. (`From` cannot be written: it would overlap the reflexive impl for
+    /// `E = Infallible`.)
     pub fn widen<E>(self) -> SolverError<E, K> {
         match self {
             SolverError::InvalidOpts(s) => SolverError::InvalidOpts(s),

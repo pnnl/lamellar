@@ -5,7 +5,7 @@
 use lamellar::LamellarTeam;
 use lamellar_solvers::c64;
 use lamellar_solvers::dist::{DistError, Halo, HaloOpts, HaloPlan, Partition, Run};
-use lamellar_solvers::krylov::HermitianOperator;
+use lamellar_solvers::krylov::{DistOperator, HermitianOperator};
 use std::fmt;
 use std::ops::Range;
 use std::sync::Arc;
@@ -172,11 +172,17 @@ impl Stencil for Heat {
 /// A [`Stencil`] on one process: the serial oracle.
 pub struct Serial<S>(pub S);
 
+impl<S: Stencil> DistOperator for Serial<S> {
+    fn global_len(&self) -> u64 {
+        self.0.n()
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        0..self.global_len()
+    }
+}
+
 impl<S: Stencil> HermitianOperator for Serial<S> {
     type Error = std::convert::Infallible;
-    fn local_len(&self) -> usize {
-        self.0.n() as usize
-    }
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
         let at = |r: u64| x[r as usize];
         for (r, yr) in y.iter_mut().enumerate() {
@@ -242,12 +248,17 @@ fn dist_apply<S: Stencil>(d: &mut Distributed<S>, x: &[c64], y: &mut [c64]) -> R
     Ok(r?)
 }
 
+impl<S: Stencil> DistOperator for Distributed<S> {
+    fn global_len(&self) -> u64 {
+        self.halo.partition().n()
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        self.halo.local_rows()
+    }
+}
+
 impl<S: Stencil> HermitianOperator for Distributed<S> {
     type Error = OpError;
-    fn local_len(&self) -> usize {
-        let r = self.halo.local_rows();
-        (r.end - r.start) as usize
-    }
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), OpError> {
         dist_apply(self, x, y)
     }
@@ -268,11 +279,17 @@ pub struct FailAt<S> {
     pub count: usize,
 }
 
+impl<S: Stencil> DistOperator for FailAt<S> {
+    fn global_len(&self) -> u64 {
+        self.inner.global_len()
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        self.inner.local_range()
+    }
+}
+
 impl<S: Stencil> HermitianOperator for FailAt<S> {
     type Error = OpError;
-    fn local_len(&self) -> usize {
-        self.inner.local_len()
-    }
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), OpError> {
         self.count += 1;
         dist_apply(&mut self.inner, x, y)?;

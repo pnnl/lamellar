@@ -73,6 +73,7 @@
 #![forbid(unsafe_code)]
 
 pub use crate::comm::{Comm, CommError, SerialComm};
+pub use crate::layout::{DistOperator, check_layout};
 pub use crate::linalg::tridiag::{ImplicitQl, SymTridiagEigen, TridiagError};
 
 use crate::comm::check_agreement;
@@ -95,13 +96,13 @@ const ZERO: c64 = c64::new(0.0, 0.0);
 ///
 /// `apply` is required; `apply_block` and `local_energy` are provided. The same pair (`apply` required,
 /// `apply_block` the column loop over it) is on `modp::wiedemann::ModpOperator` (feature `modp`).
-pub trait HermitianOperator {
+///
+/// The layout (`global_len`, `local_range`, `local_len`) comes from the supertrait [`DistOperator`]; a serial
+/// operator owns `0..N`.
+pub trait HermitianOperator: DistOperator {
     /// The operator's error. Use [`std::convert::Infallible`] for an operator that cannot fail: the library then
     /// skips the per-product error agreement (one all-reduce per product).
     type Error: std::error::Error + Send + Sync + 'static;
-
-    /// Length of this PE's block. Constant for the lifetime of the operator.
-    fn local_len(&self) -> usize;
 
     /// `y = H x` on this PE's block. **Collective.** `x.len() == y.len() == local_len()`; `y` is fully overwritten.
     /// Must be deterministic. On error it must obey the all-or-none rule (crate documentation): a failure seen on
@@ -140,9 +141,6 @@ pub trait HermitianOperator {
 
 impl<O: HermitianOperator + ?Sized> HermitianOperator for &mut O {
     type Error = O::Error;
-    fn local_len(&self) -> usize {
-        (**self).local_len()
-    }
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
         (**self).apply(x, y)
     }
@@ -732,7 +730,8 @@ impl<E: SymTridiagEigen> Evolver<E> {
             }
             Ok(())
         })();
-        agree(comm, local, false)?;
+        // the agreement also checks the operator's layout (one all-reduce in all)
+        crate::layout::agree_entry(comm, local, &*op)?;
 
         let fresh = start.is_none();
         let (mut st, mut t, mut ti) = match start {

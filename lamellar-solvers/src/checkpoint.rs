@@ -897,6 +897,20 @@ impl Checkpointer {
         Self::with_identity(comm, cfg, lo, len, n_global, entries)
     }
 
+    /// **Collective** (every PE calls it or none). [`Self::new`] with the layout taken from the operator
+    /// ([`DistOperator`](crate::layout::DistOperator): `lo = local_range().start`, `len = local_len()`,
+    /// `n_global = global_len()`).
+    pub fn for_operator<C: Comm + ?Sized, O: crate::layout::DistOperator + ?Sized>(
+        comm: &mut C,
+        cfg: CheckpointConfig,
+        op: &O,
+        opts: &KrylovOpts,
+        times: &[f64],
+    ) -> Result<Self, CkptError> {
+        let lo = op.local_range().start;
+        Self::new(comm, cfg, lo, op.local_len(), op.global_len(), opts, times)
+    }
+
     /// **Collective** (every PE calls it or none). The element-generic form for [`Self::write_blocks`]: `lo`, `len`
     /// and `n_global` count elements of the block type; `identity` holds the caller's `key = value` entries that a
     /// resumed checkpoint must match exactly (keys starting with `times_` report [`CkptError::TimesMismatch`], others

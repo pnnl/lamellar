@@ -159,16 +159,19 @@ struct DenseOp {
     b: Vec<Vec<u64>>,
 }
 
-impl ModpOperator<Mont64> for DenseOp {
-    type Error = OperatorError;
-    fn field(&self) -> &Mont64 {
-        &self.f
-    }
+impl DistOperator for DenseOp {
     fn global_len(&self) -> u64 {
         self.b.len() as u64
     }
     fn local_range(&self) -> Range<u64> {
         0..self.b.len() as u64
+    }
+}
+
+impl ModpOperator<Mont64> for DenseOp {
+    type Error = OperatorError;
+    fn field(&self) -> &Mont64 {
+        &self.f
     }
     fn apply(&mut self, x: &[u64], y: &mut [u64]) -> Result<(), OperatorError> {
         self.apply_block(1, x, y)
@@ -192,16 +195,19 @@ impl ModpOperator<Mont64> for DenseOp {
 /// [`DenseOp`] with `apply` only: the default `apply_block` (the column loop).
 struct ApplyOnly(DenseOp);
 
-impl ModpOperator<Mont64> for ApplyOnly {
-    type Error = OperatorError;
-    fn field(&self) -> &Mont64 {
-        &self.0.f
-    }
+impl DistOperator for ApplyOnly {
     fn global_len(&self) -> u64 {
         self.0.global_len()
     }
     fn local_range(&self) -> Range<u64> {
         self.0.local_range()
+    }
+}
+
+impl ModpOperator<Mont64> for ApplyOnly {
+    type Error = OperatorError;
+    fn field(&self) -> &Mont64 {
+        &self.0.f
     }
     fn apply(&mut self, x: &[u64], y: &mut [u64]) -> Result<(), OperatorError> {
         self.0.apply(x, y)
@@ -928,16 +934,19 @@ struct BadRange {
     range: Range<u64>,
 }
 
-impl ModpOperator<Mont64> for BadRange {
-    type Error = OperatorError;
-    fn field(&self) -> &Mont64 {
-        &self.f
-    }
+impl DistOperator for BadRange {
     fn global_len(&self) -> u64 {
         8
     }
     fn local_range(&self) -> Range<u64> {
         self.range.clone()
+    }
+}
+
+impl ModpOperator<Mont64> for BadRange {
+    type Error = OperatorError;
+    fn field(&self) -> &Mont64 {
+        &self.f
     }
     fn apply(&mut self, x: &[u64], y: &mut [u64]) -> Result<(), OperatorError> {
         y.copy_from_slice(x);
@@ -971,7 +980,8 @@ fn an_inverted_local_range_on_one_pe_is_reported_on_every_pe() {
                 let opts = WiedemannOpts::new(Target::Rank).with_blocks(2, 2);
                 let r = sequence(&mut op, &mut comm, &opts, 0..2, None, |_, _, _| Ok(()));
                 match (rank, r) {
-                    (1, Err(ModpError::InvalidOpts(_))) | (0, Err(ModpError::Remote)) => true,
+                    (1, Err(ModpError::Shape { what: "layout", .. }))
+                    | (0, Err(ModpError::Remote)) => true,
                     (_, r) => panic!("PE {rank}: unexpected {:?}", r.map(|_| ())),
                 }
             })

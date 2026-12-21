@@ -9,7 +9,7 @@
 
 use lamellar_solvers::c64;
 use lamellar_solvers::comm::SerialComm;
-use lamellar_solvers::krylov::{self, Evolver, HermitianOperator, KrylovOpts};
+use lamellar_solvers::krylov::{self, DistOperator, Evolver, HermitianOperator, KrylovOpts};
 use std::convert::Infallible;
 use std::error::Error;
 use std::f64::consts::PI;
@@ -21,11 +21,17 @@ struct Xxz {
     delta: f64,
 }
 
+impl DistOperator for Xxz {
+    fn global_len(&self) -> u64 {
+        1u64 << self.l
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        0..self.global_len()
+    }
+}
+
 impl HermitianOperator for Xxz {
     type Error = Infallible;
-    fn local_len(&self) -> usize {
-        1 << self.l
-    }
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Infallible> {
         for (s, ys) in y.iter_mut().enumerate() {
             let mut acc = c64::new(0.0, 0.0);

@@ -72,6 +72,7 @@ use super::field::{PrimeField, Sampler};
 use super::{ModpError, ModpFailure};
 use crate::CallbackError;
 use crate::comm::{Comm, ReduceOp, any_failed};
+pub use crate::layout::{DistOperator, check_layout};
 pub use crate::outcome::{Outcome, Start};
 use std::ops::Range;
 use std::time::Instant;
@@ -87,15 +88,14 @@ pub(crate) const STREAM_BF: u64 = 0xBF03;
 /// `field` and `apply` are required; `apply_block` (the column loop over `apply`) and `ident` are provided: the
 /// same pair as krylov's [`HermitianOperator`](crate::krylov::HermitianOperator). Elements are in the field's
 /// internal form `F::Elem` (see the element rule in the [`modp`](crate::modp) documentation).
-pub trait ModpOperator<F: PrimeField> {
+///
+/// The layout (`global_len` = `N`, `local_range` = this PE's rows, used to draw layout-independent projections)
+/// comes from the supertrait [`DistOperator`].
+pub trait ModpOperator<F: PrimeField>: DistOperator {
     /// The operator's error.
     type Error: std::error::Error + Send + Sync + 'static;
     /// The field.
     fn field(&self) -> &F;
-    /// `N`.
-    fn global_len(&self) -> u64;
-    /// This PE's rows (global indices), used to draw layout-independent projections.
-    fn local_range(&self) -> Range<u64>;
     /// `y = B x` on this PE's rows. **Collective.** `x.len() == y.len() == local_len`; `y` fully overwritten. All
     /// PEs or none: either every collective call inside completes on this PE, or none is made before returning
     /// `Err`. Required; an operator whose kernel is a fixed-width block can write it with [`apply_via_block`].
@@ -117,8 +117,7 @@ pub trait ModpOperator<F: PrimeField> {
         x: &[F::Elem],
         y: &mut [F::Elem],
     ) -> Result<(), Self::Error> {
-        let r = self.local_range();
-        let n = r.end.saturating_sub(r.start) as usize;
+        let n = self.local_len();
         let zero = self.field().zero();
         crate::layout::column_loop(n, b, zero, x, y, |xc, yc| self.apply(xc, yc))
     }
@@ -137,12 +136,6 @@ impl<F: PrimeField, O: ModpOperator<F> + ?Sized> ModpOperator<F> for &mut O {
     type Error = O::Error;
     fn field(&self) -> &F {
         (**self).field()
-    }
-    fn global_len(&self) -> u64 {
-        (**self).global_len()
-    }
-    fn local_range(&self) -> Range<u64> {
-        (**self).local_range()
     }
     fn apply(&mut self, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), Self::Error> {
         (**self).apply(x, y)
@@ -183,8 +176,7 @@ pub fn check_apply_block<F: PrimeField, Op: ModpOperator<F>, C: Comm + ?Sized>(
     b: usize,
     x: &[F::Elem],
 ) -> Result<bool, ModpError<Op::Error>> {
-    let r = op.local_range();
-    let n = r.end.saturating_sub(r.start) as usize;
+    let n = op.local_len();
     let zero = op.field().zero();
     let shape = if x.len() == n * b {
         Ok(())
@@ -800,16 +792,6 @@ fn project<F: PrimeField>(
     s.iter().map(|&v| f.to_canonical(v)).collect()
 }
 
-/// Agree a local check before any communicating call: `Ok` on every PE, or the local error / `Remote`.
-fn agree_local<E, C: Comm + ?Sized>(
-    comm: &mut C,
-    local: Result<(), ModpError<E>>,
-) -> Result<(), ModpError<E>> {
-    let any = any_failed(comm, local.is_err())?;
-    local?;
-    if any { Err(ModpError::Remote) } else { Ok(()) }
-}
-
 /// **Collective.** The sequence `S_i = U^T B^i V[:, columns]` for `i = 0..len` (`len` the full length, or fewer with
 /// early termination). Returns `Some(sequence)` on the root PE (rank 0), `None` elsewhere (M6). With
 /// `stable_steps > 0` the root runs the iterative BM online and puts its termination flag into the next step's
@@ -871,11 +853,6 @@ where
                 "columns must be a nonempty range within 0..block_right",
             ));
         }
-        if lr.end < lr.start || lr.end > n {
-            return Err(ModpError::InvalidOpts(
-                "operator local_range outside 0..global_len",
-            ));
-        }
         if let Some(Start { cursor: c, .. }) = &start {
             if c.x.len() != nloc * w {
                 return Err(ModpError::Shape {
@@ -891,7 +868,8 @@ where
         }
         Ok(())
     })();
-    agree_local(comm, local)?;
+    // the agreement also checks the operator's layout (an inverted or misplaced range is a Shape error on that PE)
+    crate::layout::agree_entry(comm, local, &*op)?;
     let smp = Sampler::new(opts.seed);
     // U (local rows x b_u) and, unless resuming, X_0 = V[:, columns]
     let u: Vec<F::Elem> = match opts.projection {
@@ -928,7 +906,7 @@ where
         allreduce_modp(comm, p, &mut s, &mut [])?;
         let off = (first as usize - 1) * bu * w;
         let ok = !root || terms.get(off..off + bu * w) == Some(s.as_slice());
-        agree_local(
+        crate::error::agree(
             comm,
             if ok {
                 Ok(())
@@ -937,6 +915,7 @@ where
                     "the checkpointed iterate does not reproduce the stored term",
                 ))
             },
+            false,
         )?;
     }
     let mut online = (opts.stable_steps > 0 && root).then(|| bm::MBasis::new(f, bu, w));

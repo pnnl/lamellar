@@ -25,17 +25,23 @@
 //! ```
 //! use lamellar_solvers::c64;
 //! use lamellar_solvers::comm::SerialComm;
-//! use lamellar_solvers::krylov::{self, HermitianOperator, KrylovOpts};
+//! use lamellar_solvers::krylov::{self, DistOperator, HermitianOperator, KrylovOpts};
 //! use std::convert::Infallible;
 //!
 //! /// The open tight-binding chain (hopping 1): one excitation of an XX spin chain.
-//! struct Chain(usize);
+//! struct Chain(u64);
+//!
+//! impl DistOperator for Chain {
+//!     fn global_len(&self) -> u64 {
+//!         self.0
+//!     }
+//!     fn local_range(&self) -> std::ops::Range<u64> {
+//!         0..self.0 // serial: this PE owns every row
+//!     }
+//! }
 //!
 //! impl HermitianOperator for Chain {
 //!     type Error = Infallible;
-//!     fn local_len(&self) -> usize {
-//!         self.0
-//!     }
 //!     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Infallible> {
 //!         for (i, yi) in y.iter_mut().enumerate() {
 //!             let left = if i > 0 { x[i - 1] } else { c64::new(0.0, 0.0) };
