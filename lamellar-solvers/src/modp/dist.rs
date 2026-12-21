@@ -366,6 +366,12 @@ where
         let (m, n) = self.spmv.matrix().shape();
         if self.on_rows { (m, n) } else { (n, m) }
     }
+    fn id_part(&self, f: &F) -> crate::modp::wiedemann::operator::IdPart {
+        let a = self.spmv.matrix();
+        let (h, nnz) = crate::modp::cert::dist_partial_id(a, |v| V::int_value(f, v));
+        let (m, n) = a.shape();
+        (h, nnz, m, n, self.on_rows)
+    }
     fn out(
         &mut self,
         _f: &F,

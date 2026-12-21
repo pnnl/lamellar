@@ -7,13 +7,15 @@ use lamellar_solvers::checkpoint::{CheckpointConfig, CheckpointPolicy};
 use lamellar_solvers::comm::{Comm, TeamComm};
 use lamellar_solvers::dist::Partition;
 use lamellar_solvers::modp::ModpError;
+use lamellar_solvers::modp::cert::{matrix_id, matrix_id_dist};
 use lamellar_solvers::modp::dist::{DistSpmv, SpmvOpts};
 use lamellar_solvers::modp::elim;
 use lamellar_solvers::modp::field::{Barrett31, Mont64, PrimeField};
 use lamellar_solvers::modp::spmm::SpmmModp;
 use lamellar_solvers::modp::wiedemann::{
-    MinPolyOrRank, ModpOperator, OperatorError, Preconditioner, RankOperator, Target,
-    WiedemannCheckpoint, WiedemannOpts, block_wiedemann, block_wiedemann_resumable, sequence,
+    BmMethod, MinPolyOrRank, ModpOperator, OperatorError, OperatorIdent, Preconditioner,
+    RankOperator, Target, WiedemannCheckpoint, WiedemannOpts, block_wiedemann,
+    block_wiedemann_resumable, matrix_berlekamp_massey, sequence,
 };
 use lamellar_solvers::sparse::CsrMatrix;
 use lamellar_solvers::sparse::dist::{DistCsr, balanced_layout, redistribute_block};
@@ -210,6 +212,13 @@ where
         .with_seed(5);
     let s = sequence(&mut op, comm, &opts, 0..b, None, |_, _| Ok(())).map_err(e2s)?;
     let (r, _) = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?;
+    // divide-and-conquer BM: the same result on every PE
+    let mut dc = opts.clone();
+    dc.bm = BmMethod::DivideAndConquer { ntt_from: 0 };
+    let (r2, _) = block_wiedemann(&mut op, comm, &dc).map_err(e2s)?;
+    ensure!(r2 == r, "D&C {r2:?} != Iterative {r:?} ({pre:?}, b = {b})");
+    // the operator identity is partition-independent: equal to the serial operator's
+    let id = op.ident(comm).map_err(e2s)?.ok_or("no identity")?;
     let mut dig = 0u64;
     if comm.rank() == 0 {
         let s = s.ok_or("no sequence on the root")?;
@@ -221,6 +230,17 @@ where
         ensure!(
             s == ss,
             "distributed sequence differs from the serial one ({pre:?}, b = {b})"
+        );
+        let sid = sop
+            .ident(&mut lamellar_solvers::comm::SerialComm)
+            .map_err(e2s)?
+            .ok_or("no serial identity")?;
+        ensure!(id == sid, "operator identity {id:?} != serial {sid:?}");
+        let g1 = matrix_berlekamp_massey(&f, &ss, BmMethod::Iterative, false).map_err(e2s)?;
+        let g2 = matrix_berlekamp_massey(&f, &ss, dc.bm, true).map_err(e2s)?;
+        ensure!(
+            g1 == g2,
+            "D&C generator differs from Iterative ({pre:?}, b = {b})"
         );
         let want = elim::rank(a, &f).map_err(e2s)?;
         match r {
@@ -240,6 +260,21 @@ pub fn wiedemann(comm: &mut TeamComm) -> Result<Vec<(String, u64)>, String> {
     let mut out = Vec::new();
     for (m, n) in [(60usize, 85usize), (90, 41)] {
         let a = matrix(m, n, 3 + n as u64);
+        // matrix_id_dist: the serial MatrixId, on every PE, for two layouts
+        let want = matrix_id(&a.to_i64());
+        let np = comm.size();
+        for rows in [
+            uneven(m as u64, np),
+            Partition::equal(m as u64, np).map_err(e2s)?,
+        ] {
+            let d = DistCsr::from_global(comm, rows, uneven(n as u64, np), &a).map_err(e2s)?;
+            let id = matrix_id_dist(comm, &d).map_err(e2s)?;
+            ensure!(id == want, "matrix_id_dist {id:?} != matrix_id {want:?}");
+        }
+        out.push((
+            format!("modp-matrix-id-{m}x{n}"),
+            u64::from_le_bytes(want.digest[..8].try_into().map_err(e2s)?),
+        ));
         for pre in [Preconditioner::Diagonal, Preconditioner::Butterfly] {
             for b in [1usize, 4] {
                 let d = seq_check(comm, Mont64::new(P_BIG).map_err(e2s)?, &a, pre, b)?;
@@ -392,15 +427,9 @@ pub fn ckpt(comm: &mut TeamComm, dir: &Path) -> Result<u64, String> {
     comm.barrier().map_err(e2s)?;
     let cfg = || CheckpointConfig::new(d.clone(), 0x6d6f_6470);
     let mut op = mk(comm)?;
-    let mut ck = WiedemannCheckpoint::new(
-        comm,
-        cfg(),
-        CheckpointPolicy::every_steps(3),
-        &op,
-        &opts,
-        "test-matrix-70x52",
-    )
-    .map_err(e2s)?;
+    let mut ck =
+        WiedemannCheckpoint::new(comm, cfg(), CheckpointPolicy::every_steps(3), &op, &opts)
+            .map_err(e2s)?;
     let mut short = opts.clone();
     short.max_steps = Some(20);
     let r = block_wiedemann_resumable(&mut op, comm, &short, &mut ck);
@@ -410,30 +439,19 @@ pub fn ckpt(comm: &mut TeamComm, dir: &Path) -> Result<u64, String> {
         r.map(|x| x.0)
     );
     let mut op = mk(comm)?;
-    let mut ck = WiedemannCheckpoint::new(
-        comm,
-        cfg(),
-        CheckpointPolicy::every_steps(3),
-        &op,
-        &opts,
-        "test-matrix-70x52",
-    )
-    .map_err(e2s)?;
+    let mut ck =
+        WiedemannCheckpoint::new(comm, cfg(), CheckpointPolicy::every_steps(3), &op, &opts)
+            .map_err(e2s)?;
     let (res, st, resumed) =
         block_wiedemann_resumable(&mut op, comm, &opts, &mut ck).map_err(e2s)?;
     ensure!(resumed, "did not resume");
     ensure!(res == full, "resumed {res:?} != uninterrupted {full:?}");
     ensure!(st.steps == opts.full_length(52), "steps {}", st.steps);
-    // a different operator description is refused
-    let op = mk(comm)?;
-    let r = WiedemannCheckpoint::new(
-        comm,
-        cfg(),
-        CheckpointPolicy::every_steps(3),
-        &op,
-        &opts,
-        "another-matrix",
-    );
+    // another operator (same matrix, another preconditioner) is refused by the identity
+    let d2 = DistCsr::from_global(comm, uneven(70, np), uneven(52, np), &a).map_err(e2s)?;
+    let sp = DistSpmv::new(comm, d2, f, SpmvOpts::new(3)).map_err(e2s)?;
+    let op = RankOperator::new(sp, Preconditioner::Diagonal, 4).map_err(e2s)?;
+    let r = WiedemannCheckpoint::new(comm, cfg(), CheckpointPolicy::every_steps(3), &op, &opts);
     let mut op = op;
     if let Ok(mut ck) = r {
         let r = block_wiedemann_resumable(&mut op, comm, &opts, &mut ck);
@@ -446,4 +464,77 @@ pub fn ckpt(comm: &mut TeamComm, dir: &Path) -> Result<u64, String> {
         MinPolyOrRank::Rank { rank, .. } => rank,
         _ => 0,
     })
+}
+
+/// An operator that sleeps after each application (so a run can be killed mid-way); forwards the identity.
+struct SlowOp<O> {
+    inner: O,
+    ms: u64,
+}
+
+impl<F: PrimeField, O: ModpOperator<F>> ModpOperator<F> for SlowOp<O> {
+    type Error = O::Error;
+    fn field(&self) -> &F {
+        self.inner.field()
+    }
+    fn global_len(&self) -> u64 {
+        self.inner.global_len()
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        self.inner.local_range()
+    }
+    fn apply_block(&mut self, b: usize, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), O::Error> {
+        let r = self.inner.apply_block(b, x, y);
+        std::thread::sleep(std::time::Duration::from_millis(self.ms));
+        r
+    }
+    fn ident(
+        &self,
+        comm: &mut dyn Comm,
+    ) -> Result<Option<OperatorIdent>, lamellar_solvers::comm::CommError> {
+        self.inner.ident(comm)
+    }
+}
+
+/// The process-kill form (the job script kills the process with SIGKILL during `run`):
+/// `full` (uninterrupted, no checkpoint), `run` (checkpoint every 2 steps, slowed down; meant to be killed),
+/// `resume` (must resume, and give the uninterrupted result). Returns the rank and `resumed`.
+pub fn kill(comm: &mut TeamComm, dir: &Path, mode: &str) -> Result<(u64, bool), String> {
+    let np = comm.size();
+    let f = Mont64::new(P_BIG).map_err(e2s)?;
+    let (m, n) = (300usize, 220usize);
+    let a = matrix(m, n, 99);
+    let d =
+        DistCsr::from_global(comm, uneven(m as u64, np), uneven(n as u64, np), &a).map_err(e2s)?;
+    let sp = DistSpmv::new(comm, d, f, SpmvOpts::new(2)).map_err(e2s)?;
+    let op = RankOperator::new(sp, Preconditioner::Diagonal, 4).map_err(e2s)?;
+    let mut opts = WiedemannOpts::new(Target::Rank)
+        .with_blocks(2, 2)
+        .with_seed(8);
+    opts.bm = BmMethod::DivideAndConquer { ntt_from: 0 };
+    let mut op = SlowOp {
+        inner: op,
+        ms: if mode == "run" { 50 } else { 0 },
+    };
+    let rank = |r: MinPolyOrRank| match r {
+        MinPolyOrRank::Rank { rank, .. } => rank,
+        _ => u64::MAX,
+    };
+    if mode == "full" {
+        let (r, _) = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?;
+        return Ok((rank(r), false));
+    }
+    let cfg = CheckpointConfig::new(dir.join("modp-kill"), 0x6b69_6c6c);
+    let mut ck = WiedemannCheckpoint::new(comm, cfg, CheckpointPolicy::every_steps(2), &op, &opts)
+        .map_err(e2s)?;
+    let (r, st, resumed) = block_wiedemann_resumable(&mut op, comm, &opts, &mut ck).map_err(e2s)?;
+    ensure!(
+        st.steps == opts.full_length(n.min(m) as u64),
+        "steps {}",
+        st.steps
+    );
+    if mode == "resume" {
+        ensure!(resumed, "did not resume");
+    }
+    Ok((rank(r), resumed))
 }

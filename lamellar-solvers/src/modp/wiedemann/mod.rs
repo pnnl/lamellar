@@ -46,12 +46,14 @@
 //!
 //! # Cost and memory (design §5.4, §9)
 //!
-//! About `2N/b` steps, each one application of `B` (`2 nnz(A) b` multiply-adds plus the diagonals; at most
-//! `b N ceil(log2 N)` switch multiplications more with `Butterfly`), a local `b_u x N` by `N x b_v` projection and
-//! one all-reduce of `2 b_u b_v + 2` words. Berlekamp-Massey: about `4 b N^2` field operations on the root. Memory
-//! per PE: the local rows of `A`, about `(2 + c) b` vectors of the operator size, the `n x b` intermediate block of
-//! the larger dimension with its halo and scatter slots; on the root, the sequence (`2 b N` residues) and the BM
-//! state.
+//! About `2N/b` steps, each one application of `B` (`2 nnz(A) b` multiply-adds plus the diagonals; at most `b N
+//! ceil(log2 N)` switch multiplications more with `Butterfly`), a local `b_u x N` by `N x b_v` projection and one
+//! all-reduce of `2 b_u b_v + 2` words. Berlekamp-Massey on the root: about `4 b N^2` field operations with
+//! [`BmMethod::Iterative`], or `O(b^(w-1) N log^2(N/b))` with [`BmMethod::DivideAndConquer`] (`w` about 3 for `b <=
+//! 32`; 16 to 18 times faster than `Iterative` at `N = 10^4`). Memory per PE: the local rows of `A`, about `(2 + c) b`
+//! vectors of the operator size, the `n x b` intermediate block of the larger dimension with its halo and scatter
+//! slots; on the root, the sequence (`2 b N` residues) and the BM state (with `DivideAndConquer`, a few times the
+//! sequence for the basis products; BM design note §8).
 
 #![forbid(unsafe_code)]
 
@@ -96,6 +98,15 @@ pub trait ModpOperator<F: PrimeField> {
         x: &[F::Elem],
         y: &mut [F::Elem],
     ) -> Result<(), Self::Error>;
+    /// **Collective** when it returns `Some` (every PE of the operator calls it). The operator's identity for
+    /// checkpoints (§19 item 7 of the design): [`RankOperator`] returns the [`MatrixId`](crate::modp::cert::MatrixId)
+    /// of its matrix and its parameters. The default returns `Ok(None)` without communicating; such an operator
+    /// cannot be checkpointed by [`block_wiedemann_resumable`] (implement this method, for example with
+    /// [`cert::matrix_id_dist`](crate::modp::cert) of the operator's matrix).
+    fn ident(&self, comm: &mut dyn Comm) -> Result<Option<OperatorIdent>, crate::comm::CommError> {
+        let _ = comm;
+        Ok(None)
+    }
 }
 
 impl<F: PrimeField, O: ModpOperator<F> + ?Sized> ModpOperator<F> for &mut O {
@@ -116,6 +127,31 @@ impl<F: PrimeField, O: ModpOperator<F> + ?Sized> ModpOperator<F> for &mut O {
         y: &mut [F::Elem],
     ) -> Result<(), Self::Error> {
         (**self).apply_block(b, x, y)
+    }
+    fn ident(&self, comm: &mut dyn Comm) -> Result<Option<OperatorIdent>, crate::comm::CommError> {
+        (**self).ident(comm)
+    }
+}
+
+/// The identity of an operator, recorded in Wiedemann checkpoints ([`WiedemannCheckpoint::new`]): the
+/// partition-independent [`MatrixId`](crate::modp::cert::MatrixId) of its matrix and a description of the other
+/// parameters (preconditioner, side, seed). A resume against another operator is refused.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OperatorIdent {
+    /// the matrix
+    pub matrix: crate::modp::cert::MatrixId,
+    /// the other parameters, one line
+    pub params: String,
+}
+
+impl OperatorIdent {
+    /// An identity from a matrix id and a parameter description (newlines are replaced by spaces).
+    pub fn new(matrix: crate::modp::cert::MatrixId, params: impl Into<String>) -> Self {
+        Self {
+            matrix,
+            params: params.into().replace(['\n', '\r'], " "),
+        }
     }
 }
 

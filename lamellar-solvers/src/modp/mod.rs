@@ -7,7 +7,8 @@
 //! - [`elim`]: dense elimination, the reference incremental echelon, structured elimination, certificates of rank
 //!   and kernels.
 //! - [`wiedemann`]: block Wiedemann with the diagonal (default) or butterfly preconditioned rank operator, the matrix
-//!   Berlekamp-Massey step and the reading rules.
+//!   Berlekamp-Massey step (iterative or divide and conquer, bitwise the same generator), the column Popov form of
+//!   the generator, the reading rules and resumable runs.
 //! - [`crt`]: CRT, symmetric lift, rational reconstruction (Wang and MQRR), vector CRT with a common denominator.
 //! - [`cert`]: certificates, verification, partition-independent digests, [`cert::RankRecord`].
 //! - [`dist`] (feature `lamellar`): the distributed product [`dist::DistSpmv`].

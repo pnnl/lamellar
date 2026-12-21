@@ -354,6 +354,9 @@ pub(crate) trait Products<F: PrimeField> {
     fn other_range(&self) -> Range<u64>;
     /// global sizes (operator side, other side)
     fn sizes(&self) -> (u64, u64);
+    /// This PE's part of the matrix identity of `A` (`cert::partial_id` of its rows), `A`'s shape, and whether the
+    /// operator is on the rows.
+    fn id_part(&self, f: &F) -> IdPart;
     /// operator side -> other side (`A^T` if the operator is on the rows)
     fn out(
         &mut self,
@@ -394,6 +397,9 @@ pub(crate) trait Products<F: PrimeField> {
     }
 }
 
+/// `(sum of row hashes, nnz, nrows, ncols, on_rows)`.
+pub(crate) type IdPart = ([u8; 32], u64, u64, u64, bool);
+
 struct SerialProducts<V> {
     a: CsrMatrix<V>,
     on_rows: bool,
@@ -410,6 +416,19 @@ impl<F: PrimeField, V: ModpValue<F>> Products<F> for SerialProducts<V> {
     fn sizes(&self) -> (u64, u64) {
         let (m, n) = (self.a.nrows as u64, self.a.ncols as u64);
         if self.on_rows { (m, n) } else { (n, m) }
+    }
+    fn id_part(&self, f: &F) -> IdPart {
+        let a = &self.a;
+        let (h, nnz) = crate::modp::cert::partial_id((0..a.nrows).map(|i| {
+            let (c, v) = a.row(i);
+            let e: Vec<(u64, i64)> = c
+                .iter()
+                .zip(v)
+                .map(|(&c, &v)| (c as u64, V::int_value(f, v)))
+                .collect();
+            (i as u64, e)
+        }));
+        (h, nnz, a.nrows as u64, a.ncols as u64, self.on_rows)
     }
     fn out(
         &mut self,
@@ -462,6 +481,7 @@ pub struct RankOperator<F: PrimeField> {
     d1: Vec<F::Elem>,
     d2: Vec<F::Elem>,
     prod: Box<dyn Products<F>>,
+    seed: u64,
     t_butterfly: f64,
 }
 
@@ -492,6 +512,7 @@ impl<F: PrimeField> RankOperator<F> {
             d1,
             d2,
             prod,
+            seed,
             t_butterfly: 0.0,
         }
     }
@@ -552,6 +573,24 @@ impl<F: PrimeField> RankOperator<F> {
 
 impl<F: PrimeField> ModpOperator<F> for RankOperator<F> {
     type Error = OperatorError;
+    /// **Collective.** The [`MatrixId`](crate::modp::cert::MatrixId) of `A` (partition-independent; field values
+    /// hash as canonical residues), with the preconditioner, the side and the operator seed as `params`.
+    fn ident(
+        &self,
+        comm: &mut dyn crate::comm::Comm,
+    ) -> Result<Option<super::OperatorIdent>, crate::comm::CommError> {
+        let (h, nnz, m, n, on_rows) = self.prod.id_part(&self.f);
+        let id = crate::modp::cert::combine_id(comm, m, n, (h, nnz))?;
+        Ok(Some(super::OperatorIdent::new(
+            id,
+            format!(
+                "RankOperator precond={:?} side={} seed={}",
+                self.precond,
+                if on_rows { "rows" } else { "cols" },
+                self.seed
+            ),
+        )))
+    }
     fn field(&self) -> &F {
         &self.f
     }

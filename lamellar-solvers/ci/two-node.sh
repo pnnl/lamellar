@@ -40,4 +40,31 @@ else
   echo "FAIL kill/resume np=2: full=$a resumed=$b killed-rc=$die_rc"; fail=1
 fi
 echo "DIGEST np=2 ckpt-final-killed $b" >> "$WORK/digests-$BE-np2.txt"
+# modp block Wiedemann (divide-and-conquer BM) killed by SIGKILL on both nodes after at least 10 logged terms, then
+# resumed from seq.bin and the checkpoint: the resumed run must report `resumed true` and the uninterrupted rank
+mk="$WORK/mk-$BE"
+rm -rf "$mk" "$mk-full"
+launch 2 1 modp-kill "$mk-full" full > "$WORK/modp-kill-$BE-full.log" 2>&1
+launch 2 1 modp-kill "$mk" run > "$WORK/modp-kill-$BE-run.log" 2>&1 &
+lp=$!
+slog="$mk/modp-kill/seq.bin"
+for _ in $(seq 1 600); do # 40-byte header, 44-byte records at b = 2
+  sz=$(stat -c %s "$slog" 2> /dev/null || echo 0)
+  [ "$sz" -ge $((40 + 44 * 10)) ] && break
+  kill -0 $lp 2> /dev/null || break
+  sleep 0.1
+done
+# the bracket keeps the pattern from matching this srun's own command line
+srun --overlap -N2 --ntasks-per-node=1 pkill -KILL -f "modp-kil[l] $mk run" > /dev/null 2>&1
+wait $lp
+run_rc=$?
+launch 2 1 modp-kill "$mk" resume > "$WORK/modp-kill-$BE-resume.log" 2>&1
+res_rc=$?
+a=$(grep -o 'modp-kill full: rank [0-9]*' "$WORK/modp-kill-$BE-full.log" | awk '{print $NF}')
+b=$(grep -o 'modp-kill resume: rank [0-9]* resumed true' "$WORK/modp-kill-$BE-resume.log" | awk '{print $4}')
+if [ -n "$a" ] && [ "$a" = "$b" ] && [ $run_rc -ne 0 ] && [ $res_rc -eq 0 ]; then
+  echo "PASS modp kill/resume np=2: SIGKILL at $sz bytes of seq.bin, resumed rank $b, killed run exited $run_rc"
+else
+  echo "FAIL modp kill/resume np=2: full=$a resumed=$b killed-rc=$run_rc resume-rc=$res_rc"; fail=1
+fi
 exit $fail

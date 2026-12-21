@@ -127,6 +127,86 @@ pub fn matrix_id(a: &CsrMatrix<i64>) -> MatrixId {
     finish_id(a.nrows as u64, a.ncols as u64, a.nnz(), &h)
 }
 
+/// One PE's part of a [`MatrixId`]: the sum mod `2^256` of the row hashes of its rows and its `nnz`. Rows are
+/// `(global row index, sorted (global col, value) pairs)`.
+pub(crate) fn partial_id<I, R>(rows: I) -> ([u8; 32], u64)
+where
+    I: IntoIterator<Item = (u64, R)>,
+    R: IntoIterator<Item = (u64, i64)>,
+{
+    let mut h = [0u8; 32];
+    let mut nnz = 0u64;
+    for (i, row) in rows {
+        let mut e: Vec<(u64, i64)> = row.into_iter().collect();
+        e.sort_unstable_by_key(|x| x.0);
+        nnz += e.len() as u64;
+        add256(&mut h, &row_hash(i, e.into_iter()));
+    }
+    (h, nnz)
+}
+
+/// **Collective.** Combine the PEs' [`partial_id`]s into the [`MatrixId`]: the 256-bit sums travel as eight 32-bit
+/// limbs in the u64 all-reduce (exact for up to `2^32` PEs), the carries are propagated afterwards (addition mod
+/// `2^256`), and `nnz` is summed alongside. Equal on every PE, and equal to [`matrix_id`] of the whole matrix.
+pub(crate) fn combine_id<C: crate::comm::Comm + ?Sized>(
+    comm: &mut C,
+    nrows: u64,
+    ncols: u64,
+    part: ([u8; 32], u64),
+) -> Result<MatrixId, crate::comm::CommError> {
+    let (h, nnz) = part;
+    let mut buf = [0u64; 9];
+    for (k, b) in buf.iter_mut().take(8).enumerate() {
+        *b = u32::from_le_bytes([h[4 * k], h[4 * k + 1], h[4 * k + 2], h[4 * k + 3]]) as u64;
+    }
+    buf[8] = nnz;
+    comm.allreduce_u64(&mut buf, crate::comm::ReduceOp::Sum)?;
+    let mut out = [0u8; 32];
+    let mut carry = 0u64;
+    for k in 0..8 {
+        let v = buf[k] + carry; // < 2^32 * 2^32 + carry: fits
+        out[4 * k..4 * k + 4].copy_from_slice(&(v as u32).to_le_bytes());
+        carry = v >> 32;
+    }
+    Ok(finish_id(nrows, ncols, buf[8], &out))
+}
+
+/// **Collective.** The [`MatrixId`] of a row-distributed integer matrix: the same value as [`matrix_id`] of the
+/// whole matrix, on every PE, for every PE count and layout (each PE hashes its rows with their global indices and
+/// global, sorted columns; the hashes are added mod `2^256`, design §4.8). All PEs or none.
+#[cfg(feature = "lamellar")]
+pub fn matrix_id_dist<C, V>(
+    comm: &mut C,
+    a: &crate::sparse::dist::DistCsr<V>,
+) -> Result<MatrixId, CertError>
+where
+    C: crate::comm::Comm + ?Sized,
+    V: crate::sparse::SparseValue + crate::dist::HaloElem + Into<i64>,
+{
+    let part = dist_partial_id(a, |v: V| v.into());
+    let (m, n) = a.shape();
+    combine_id(comm, m, n, part).map_err(|_| CertError::Remote)
+}
+
+/// This PE's part of the identity of a distributed matrix, with `val` mapping a stored value to its integer.
+#[cfg(feature = "lamellar")]
+pub(crate) fn dist_partial_id<V: crate::sparse::SparseValue + crate::dist::HaloElem>(
+    a: &crate::sparse::dist::DistCsr<V>,
+    val: impl Fn(V) -> i64,
+) -> ([u8; 32], u64) {
+    let r0 = a.rows().range(a.me()).start;
+    let l = a.local();
+    partial_id((0..l.nrows).map(|i| {
+        let (c, v) = l.row(i);
+        let e: Vec<(u64, i64)> = c
+            .iter()
+            .zip(v)
+            .map(|(&c, &v)| (a.global_col(c), val(v)))
+            .collect();
+        (r0 + i as u64, e)
+    }))
+}
+
 /// SHA-256 over the canonical CSR in row order ("lamellar-solvers/serial-digest/v1", shape, then per row its length
 /// and (col, val) pairs, u64/i64 LE): a commitment, for verifiers that need one (one node).
 pub fn serial_digest(a: &CsrMatrix<i64>) -> [u8; 32] {
@@ -906,6 +986,33 @@ impl RankRecord {
 mod tests {
     use super::*;
     use crate::modp::elim::tests::{boundary, planted, rp2, subsets};
+
+    #[test]
+    fn partial_ids_combine_to_the_serial_id() {
+        let a = CsrMatrix::from_dense(
+            &[vec![1, 0, -3], vec![0, 0, 0], vec![7, 2, 0], vec![0, -1, 5]],
+            3,
+        );
+        let want = matrix_id(&a);
+        let row = |i: usize| -> (u64, Vec<(u64, i64)>) {
+            let (c, v) = a.row(i);
+            // unsorted on purpose: partial_id sorts
+            let mut e: Vec<(u64, i64)> = c.iter().zip(v).map(|(&c, &v)| (c as u64, v)).collect();
+            e.reverse();
+            (i as u64, e)
+        };
+        // split the rows into parts and add them up by hand, as the all-reduce does
+        for split in 0..=4 {
+            let p1 = partial_id((0..split).map(row));
+            let p2 = partial_id((split..4).map(row));
+            let mut h = p1.0;
+            add256(&mut h, &p2.0);
+            assert_eq!(finish_id(4, 3, p1.1 + p2.1, &h), want);
+        }
+        let all = partial_id((0..4).map(row));
+        let id = combine_id(&mut crate::comm::SerialComm, 4, 3, all).unwrap();
+        assert_eq!(id, want);
+    }
 
     #[test]
     fn digest_is_layout_independent() {

@@ -4,7 +4,7 @@
 //!
 //! ```text
 //! solvers-dist [all | fold | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
-//!               | ckpt DIR full|die:K|resume | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR]
+//!               | ckpt DIR full|die:K|resume | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR | modp-kill DIR full|run|resume]
 //!               -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
@@ -659,6 +659,21 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
             Ok(())
         }
         "modp-fail" => modp_tests::fail(&mut cx.comm),
+        "modp-kill" => {
+            let mode = rest.get(1).map(String::as_str).unwrap_or("full");
+            let (r, resumed) = modp_tests::kill(&mut cx.comm, &dir()?, mode)?;
+            if cx.me == 0 {
+                println!("  modp-kill {mode}: rank {r} resumed {resumed}");
+            }
+            cx.digest(
+                &format!(
+                    "modp-kill-rank-{}",
+                    if mode == "full" { "full" } else { "run" }
+                ),
+                r,
+            );
+            Ok(())
+        }
         "modp-ckpt" => {
             let r = modp_tests::ckpt(&mut cx.comm, &dir()?)?;
             cx.digest("modp-ckpt-rank", r);
