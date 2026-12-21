@@ -11,8 +11,11 @@
 use super::pmat::{MulCfg, PMat, mul_range};
 use crate::modp::field::PrimeField;
 
-/// Order steps at or below which the leaf runs (measured, design §3.4).
-pub(crate) const LEAF: usize = 32;
+/// Order steps at or below which the leaf runs, for a basis of size `n = b_u + b_v` (measured on one node,
+/// 20 Dec 2026, design §8.1: 32 is best at `n = 16`, 8-16 at `n = 64`).
+pub(crate) fn leaf_size(n: usize) -> usize {
+    (512 / n.max(1)).clamp(8, 64)
+}
 
 /// The leaf: `d` iterative order steps on `G` (`b_u x n`, coefficients `0 .. d` used), shifts `s` updated.
 /// Returns `P` (`n x n`).
@@ -72,18 +75,20 @@ pub(crate) fn leaf<F: PrimeField>(
                     *x = f.sub(*x, f.mul(fct, *y));
                 }
                 // col j -= fct col pj, in P (all coefficients) and E (coefficients >= k; below k both are zero)
-                let (src_p, src_e) = (pc[pj].clone(), ec[pj].clone());
-                for (x, y) in pc[j].iter_mut().zip(&src_p) {
-                    if !f.is_zero(*y) {
-                        *x = f.sub(*x, f.mul(fct, *y));
+                {
+                    let (dst, src) = two_mut(&mut pc, j, pj);
+                    for (x, y) in dst.iter_mut().zip(src.iter()) {
+                        if !f.is_zero(*y) {
+                            *x = f.sub(*x, f.mul(fct, *y));
+                        }
                     }
                 }
+                let (dst, src) = two_mut(&mut ec, j, pj);
                 for i in 0..bu {
-                    for t in k..d {
-                        let y = src_e[i * d + t];
-                        if !f.is_zero(y) {
-                            let x = &mut ec[j][i * d + t];
-                            *x = f.sub(*x, f.mul(fct, y));
+                    let r = i * d + k..(i + 1) * d;
+                    for (x, y) in dst[r.clone()].iter_mut().zip(&src[r]) {
+                        if !f.is_zero(*y) {
+                            *x = f.sub(*x, f.mul(fct, *y));
                         }
                     }
                 }
@@ -113,6 +118,18 @@ pub(crate) fn leaf<F: PrimeField>(
     }
     p.trim(f.zero());
     p
+}
+
+/// `(&mut v[a], &v[b])` for `a != b`.
+fn two_mut<T>(v: &mut [T], a: usize, b: usize) -> (&mut T, &T) {
+    debug_assert_ne!(a, b);
+    if a < b {
+        let (lo, hi) = v.split_at_mut(b);
+        (&mut lo[a], &hi[0])
+    } else {
+        let (lo, hi) = v.split_at_mut(a);
+        (&mut hi[0], &lo[b])
+    }
 }
 
 /// The order-`d` basis of `G` (`b_u x n`) for the shifts `s` (updated to the output's shifted degrees).

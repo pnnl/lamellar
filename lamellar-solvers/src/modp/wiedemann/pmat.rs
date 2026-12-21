@@ -5,15 +5,30 @@
 use super::ntt::{self, Crt, Plan};
 use crate::modp::field::PrimeField;
 
-/// Schoolbook below this shorter-input length, Karatsuba from it (measured, design §3.4).
-pub(crate) const KARA_FROM: usize = 32;
-/// The NTT from this shorter-input length when `BmMethod::DivideAndConquer { ntt_from: 0 }` (measured, §3.4).
-pub(crate) const NTT_FROM_DEFAULT: usize = 128;
+/// Schoolbook below this shorter-input length, Karatsuba from it (measured on one 64-core node, 20 Dec 2026, design
+/// §8.1: Karatsuba gains at most ~25% over the lazy schoolbook, from about 192 coefficients).
+pub(crate) const KARA_FROM: usize = 160;
+/// The default NTT threshold (`BmMethod::DivideAndConquer { ntt_from: 0 }`), by inner dimension `K` of the product
+/// (measured, design §8.1): the NTT wins from about 96 coefficients at `K = 64` (`b = 32`) and from about 512 at
+/// `K = 16` (`b = 8`).
+pub(crate) fn ntt_from_default(k_inner: usize) -> usize {
+    if k_inner >= 48 {
+        80
+    } else if k_inner >= 24 {
+        192
+    } else {
+        448
+    }
+}
+
+/// Below this much work (`rows K cols T`) the NTT path runs serially (rayon overhead).
+const PAR_MIN_WORK: usize = 1 << 18;
 
 /// Which product to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct MulCfg {
     pub(crate) kara_from: usize,
+    /// 0 = by the inner dimension ([`ntt_from_default`])
     pub(crate) ntt_from: usize,
     pub(crate) par: bool,
 }
@@ -22,11 +37,7 @@ impl MulCfg {
     pub(crate) fn new(ntt_from: usize, par: bool) -> Self {
         Self {
             kara_from: KARA_FROM,
-            ntt_from: if ntt_from == 0 {
-                NTT_FROM_DEFAULT
-            } else {
-                ntt_from
-            },
+            ntt_from,
             par,
         }
     }
@@ -228,8 +239,13 @@ pub(crate) enum Path {
     Ntt,
 }
 
-pub(crate) fn path_for(cfg: &MulCfg, short: usize) -> Path {
-    if short >= cfg.ntt_from {
+pub(crate) fn path_for(cfg: &MulCfg, short: usize, k_inner: usize) -> Path {
+    let nf = if cfg.ntt_from == 0 {
+        ntt_from_default(k_inner)
+    } else {
+        cfg.ntt_from
+    };
+    if short >= nf {
         Path::Ntt
     } else if short >= cfg.kara_from {
         Path::Kara
@@ -249,7 +265,7 @@ pub(crate) fn mul_range<F: PrimeField>(
 ) -> PMat<F::Elem> {
     assert_eq!(a.cols, b.rows);
     let short = a.len.min(b.len);
-    match path_for(cfg, short) {
+    match path_for(cfg, short, a.cols) {
         Path::Ntt => mul_range_ntt(f, a, b, lo, hi, cfg.par),
         p => mul_range_poly(f, a, b, lo, hi, p == Path::Kara, cfg),
     }
@@ -267,7 +283,8 @@ pub(crate) fn mul_range_poly<F: PrimeField>(
 ) -> PMat<F::Elem> {
     let (r, kk, c) = (a.rows, a.cols, b.cols);
     let n = hi.saturating_sub(lo);
-    let ents = par_map(cfg.par, r * c, |e| {
+    let par = cfg.par && r * kk * c * a.len.min(b.len) * a.len.max(b.len) >= PAR_MIN_WORK;
+    let ents = par_map(par, r * c, |e| {
         let (i, j) = (e / c, e % c);
         let mut out = vec![f.zero(); n];
         for l in 0..kk {
@@ -341,6 +358,7 @@ pub(crate) fn mul_range_ntt<F: PrimeField>(
     }
     let crt = Crt::new(k, p);
     let total = r * c * n;
+    let par = par && r * kk * c * tlen >= PAR_MIN_WORK;
     let data = par_map(par, total.div_ceil(4096), |blk| {
         let s = blk * 4096;
         let e = (s + 4096).min(total);
@@ -385,18 +403,36 @@ fn ntt_one<F: PrimeField>(
         pl.forward(&mut v);
         v
     };
+    let work = r * kk * c * t;
+    let par = par && work >= PAR_MIN_WORK;
     let ta = par_map(par, r * kk, |e| fwd(a, e));
     let tb = par_map(par, kk * c, |e| fwd(b, e));
-    let out = par_map(par, r * c, |e| {
+    // pointwise products by blocks of points: per point a small dense r x K by K x c product with u128 lazy
+    // accumulation (16 products of plain values < q^2 < 2^124 per reduction)
+    // pointwise sums over the inner index per output entry, u128 lazy (15 products of plain values < q^2 < 2^124
+    // per reduction), then the inverse transform
+    let res = par_map(par, r * c, |e| {
         let (i, j) = (e / c, e % c);
-        let mut acc = vec![0u64; t];
+        let mut acc = vec![0u128; t];
+        let mut cnt = 0;
         for l in 0..kk {
-            pl.mul_acc(&mut acc, &ta[i * kk + l], &tb[l * c + j]);
+            let (x, y) = (&ta[i * kk + l], &tb[l * c + j]);
+            for ((z, &u), &v) in acc.iter_mut().zip(x).zip(y) {
+                *z += u as u128 * v as u128;
+            }
+            cnt += 1;
+            if cnt == 15 && l + 1 < kk {
+                for z in acc.iter_mut() {
+                    *z = pl.reduce128(*z) as u128;
+                }
+                cnt = 0;
+            }
         }
-        pl.inverse(&mut acc);
-        (0..n).map(|s| acc[(lo + s) % t]).collect::<Vec<u64>>()
+        let mut v: Vec<u64> = acc.iter().map(|&z| pl.reduce128(z)).collect();
+        pl.inverse_plain(&mut v);
+        (0..n).map(|s| v[(lo + s) % t]).collect::<Vec<u64>>()
     });
-    out.concat()
+    res.concat()
 }
 
 #[cfg(test)]

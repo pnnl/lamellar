@@ -655,3 +655,100 @@ fn dc_after_early_termination_and_end_to_end() {
         assert_eq!(r1, r2, "b = {bs}");
     }
 }
+
+/// Benchmarks (not run by default): `BM_BENCH=thresholds` times the product paths; `BM_BENCH=bm` times Iterative vs
+/// divide and conquer on random sequences of length `2N/b + 2` (`BM_N`, `BM_B`: comma lists; `BM_IT_MAX`: the
+/// largest `N` for the iterative method; `BM_LEAF`: leaf sizes to compare). Run with
+/// `cargo test --profile release-dev --features modp --lib -- --ignored --nocapture bench_bm`.
+#[test]
+#[ignore]
+fn bench_bm() {
+    use std::time::Instant;
+    let f = crate::modp::field::Mersenne61;
+    let p = (1u64 << 61) - 1;
+    let env_list = |k: &str, d: &str| -> Vec<usize> {
+        std::env::var(k)
+            .unwrap_or_else(|_| d.to_string())
+            .split(',')
+            .filter_map(|x| x.trim().parse::<f64>().ok())
+            .map(|x| x as usize)
+            .collect()
+    };
+    let mode = std::env::var("BM_BENCH").unwrap_or_default();
+    if mode == "thresholds" {
+        for b in env_list("BM_B", "8,32") {
+            let n = 2 * b;
+            for len in [8usize, 16, 24, 32, 48, 64, 96, 128, 192, 256, 512, 1024] {
+                let mut s = len as u64 + 1;
+                let mut mk = |r: usize, c: usize| {
+                    let mut m = pmat::PMat::zeros(r, c, len, f.zero());
+                    for x in m.data.iter_mut() {
+                        *x = f.from_u64(xs(&mut s));
+                    }
+                    m
+                };
+                let (a, bm) = (mk(n, n), mk(n, n));
+                let mut line = format!("THRESH b={b} len={len}");
+                for (name, kf, nf) in [
+                    ("school", usize::MAX, usize::MAX),
+                    ("kara", 16, usize::MAX),
+                    ("ntt", usize::MAX, 1),
+                ] {
+                    if name == "school" && len > 512 {
+                        continue;
+                    }
+                    let cfg = pmat::MulCfg {
+                        kara_from: kf,
+                        ntt_from: nf,
+                        par: true,
+                    };
+                    let reps = (2048 / len).max(1);
+                    let t0 = Instant::now();
+                    for _ in 0..reps {
+                        std::hint::black_box(pmat::mul_range(&f, &a, &bm, 0, 2 * len - 1, &cfg));
+                    }
+                    line += &format!(" {name}={:.3e}", t0.elapsed().as_secs_f64() / reps as f64);
+                }
+                println!("{line}");
+            }
+        }
+        return;
+    }
+    if mode != "bm" {
+        return;
+    }
+    let it_max = env_list("BM_IT_MAX", "30000")[0];
+    let leaves = env_list("BM_LEAF", "32");
+    let ntt_from = env_list("BM_NTT_FROM", "0")[0];
+    for b in env_list("BM_B", "8,32") {
+        for nn in env_list("BM_N", "1e3,1e4") {
+            let len = 2 * nn / b + 2;
+            let seq = random_sequence(p, b, b, len, nn as u64 ^ b as u64);
+            let mut want = None;
+            for &leaf in &leaves {
+                let cfg = pmat::MulCfg::new(ntt_from, true);
+                let t0 = Instant::now();
+                let (g, _) = divide_and_conquer(&f, &seq, &cfg, leaf);
+                let t = t0.elapsed().as_secs_f64();
+                let mg = MatrixGenerator::from_polymat(&f, &g);
+                println!(
+                    "BENCH dc N={nn} b={b} L={len} leaf={leaf} ntt_from={} secs={t:.3}",
+                    cfg.ntt_from
+                );
+                if let Some(w) = &want {
+                    assert_eq!(&mg, w);
+                }
+                want = Some(mg);
+            }
+            if nn <= it_max {
+                let t0 = Instant::now();
+                let it = matrix_berlekamp_massey(&f, &seq, BmMethod::Iterative, false).unwrap();
+                let t = t0.elapsed().as_secs_f64();
+                println!(
+                    "BENCH it N={nn} b={b} L={len} secs={t:.3} equal={}",
+                    Some(&it) == want.as_ref()
+                );
+            }
+        }
+    }
+}

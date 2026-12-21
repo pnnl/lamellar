@@ -111,7 +111,10 @@ pub(crate) struct Plan {
     iv: Vec<u64>,
     /// Montgomery form of `T^{-1} R`: `mmul(x, scale) = x T^{-1} R`, which undoes the inverse's factor `T` and
     /// one pointwise `R^{-1}`.
+    #[cfg_attr(not(test), allow(dead_code))]
     scale: u64,
+    /// Montgomery form of `T^{-1}`: `mmul(x, scale_plain) = x T^{-1}` (for plain pointwise sums).
+    scale_plain: u64,
 }
 
 impl Plan {
@@ -138,12 +141,14 @@ impl Plan {
         let tinv = m.inv(len as u64 % q);
         let r = ((1u128 << 64) % q as u128) as u64;
         let scale = m.mont(m.mul(tinv, r));
+        let scale_plain = m.mont(tinv);
         Self {
             m,
             len,
             fw,
             iv,
             scale,
+            scale_plain,
         }
     }
 
@@ -175,7 +180,12 @@ impl Plan {
     }
 
     /// Inverse transform in place (bit-reversed in, natural out), with the final scale (see `scale`).
+    #[cfg(test)]
     pub(crate) fn inverse(&self, a: &mut [u64]) {
+        self.inverse_with(a, self.scale);
+    }
+
+    fn inverse_with(&self, a: &mut [u64], scale: u64) {
         let m = &self.m;
         let n = self.len;
         debug_assert_eq!(a.len(), n);
@@ -194,12 +204,26 @@ impl Plan {
             h *= 2;
         }
         for x in a.iter_mut() {
-            *x = m.mmul(*x, self.scale);
+            *x = m.mmul(*x, scale);
         }
     }
 
+    /// [`Self::inverse`] for plain pointwise products (no `R^{-1}` to undo): scales by `T^{-1}` only.
+    pub(crate) fn inverse_plain(&self, a: &mut [u64]) {
+        self.inverse_with(a, self.scale_plain);
+    }
+
+    /// `t mod q` for any `t < 2^128` (plain).
+    #[inline(always)]
+    pub(crate) fn reduce128(&self, t: u128) -> u64 {
+        let m = &self.m;
+        let (hi, lo) = ((t >> 64) as u64 % m.q, t as u64 % m.q);
+        // hi 2^64 = mmul(hi, R^2) (mod q)
+        m.add(m.mmul(hi, m.r2), lo)
+    }
+
     /// `acc += a * b` pointwise (transform domain; the `R^{-1}` is removed by the inverse's scale).
-    #[inline]
+    #[cfg(test)]
     pub(crate) fn mul_acc(&self, acc: &mut [u64], a: &[u64], b: &[u64]) {
         let m = &self.m;
         for ((c, &x), &y) in acc.iter_mut().zip(a).zip(b) {

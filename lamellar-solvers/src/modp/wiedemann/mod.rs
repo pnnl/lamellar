@@ -809,14 +809,14 @@ pub fn matrix_berlekamp_massey<F: PrimeField>(
         }
         BmMethod::DivideAndConquer { ntt_from } => {
             let cfg = pmat::MulCfg::new(ntt_from, par);
-            divide_and_conquer(f, seq, &cfg, pmbasis::LEAF)
+            divide_and_conquer(f, seq, &cfg, 0)
         }
     };
     Ok(MatrixGenerator::from_polymat(f, &g))
 }
 
 /// The PM-basis route: the order-`L` basis of `[S(x) | -I]` with shifts `(0^{b_v}, 1^{b_u})`, then the `b_v`
-/// columns of smallest shifted degree (as [`bm::MBasis::generator`]).
+/// columns of smallest shifted degree (as [`bm::MBasis::generator`]). `leaf = 0`: the measured default.
 fn divide_and_conquer<F: PrimeField>(
     f: &F,
     seq: &BlockSequence,
@@ -838,6 +838,11 @@ fn divide_and_conquer<F: PrimeField>(
         g.entry_mut(i, bv + i)[0] = f.neg(f.one());
     }
     let mut s: Vec<usize> = (0..n).map(|j| usize::from(j >= bv)).collect();
+    let leaf = if leaf == 0 {
+        pmbasis::leaf_size(n)
+    } else {
+        leaf
+    };
     let p = pmbasis::pmbasis(f, &g, len, &mut s, cfg, leaf);
     let cols: Vec<Vec<poly::Poly<F::Elem>>> = (0..n)
         .map(|j| {
