@@ -212,6 +212,75 @@ impl BlockLayout {
     }
 }
 
+/// The default `apply_block` of both operator traits: for `j in 0..b`, gather column `j` of the row-major
+/// `n x b` block `x`, apply, scatter into column `j` of `y`.
+///
+/// All or none: every column is applied even after an error, so every PE makes `b` sets of `apply`'s collective
+/// calls; the first error is returned after the loop. Wrong lengths are padded with `zero` (reads past `x`) and
+/// truncated (writes past `y`), so that the collective calls still match; the library checks the lengths before it
+/// calls, and debug builds assert them.
+pub(crate) fn column_loop<T: Copy, E>(
+    n: usize,
+    b: usize,
+    zero: T,
+    x: &[T],
+    y: &mut [T],
+    mut apply: impl FnMut(&[T], &mut [T]) -> Result<(), E>,
+) -> Result<(), E> {
+    debug_assert!(
+        x.len() == n * b && y.len() == n * b,
+        "apply_block: blocks of {} and {} elements, expected local_len * b = {}",
+        x.len(),
+        y.len(),
+        n * b
+    );
+    let (mut xc, mut yc) = (vec![zero; n], vec![zero; n]);
+    let mut first = None;
+    for j in 0..b {
+        for (i, v) in xc.iter_mut().enumerate() {
+            *v = x.get(i * b + j).copied().unwrap_or(zero);
+        }
+        match apply(&xc, &mut yc) {
+            Ok(()) => {
+                for (i, v) in yc.iter().enumerate() {
+                    if let Some(o) = y.get_mut(i * b + j) {
+                        *o = *v;
+                    }
+                }
+            }
+            Err(e) => {
+                first.get_or_insert(e);
+            }
+        }
+    }
+    first.map_or(Ok(()), Err)
+}
+
+/// `y = B x` through a block product of width `w`: `x` becomes column 0 of an otherwise zero `n x w` block
+/// (`n = x.len()`), `apply_block(w, X, Y)` runs once, and column 0 of `Y` is copied into `y`. For an operator whose
+/// natural kernel has a fixed block width; exact for a linear operator, and it costs one product of width `w`
+/// (`w` times a single product). The families' `apply_via_block` functions call it with the operator's
+/// `apply_block`, which must then be overridden (the default `apply_block` calls `apply`).
+pub(crate) fn embed_column<T: Copy, E>(
+    w: usize,
+    zero: T,
+    x: &[T],
+    y: &mut [T],
+    apply_block: impl FnOnce(usize, &[T], &mut [T]) -> Result<(), E>,
+) -> Result<(), E> {
+    let (n, w) = (x.len(), w.max(1));
+    let mut xb = vec![zero; n * w];
+    for (i, v) in x.iter().enumerate() {
+        xb[i * w] = *v;
+    }
+    let mut yb = vec![zero; n * w];
+    apply_block(w, &xb, &mut yb)?;
+    for (i, o) in y.iter_mut().enumerate().take(n) {
+        *o = yb[i * w];
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

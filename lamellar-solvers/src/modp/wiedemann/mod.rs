@@ -83,6 +83,10 @@ pub(crate) const STREAM_D2: u64 = 0xD202;
 pub(crate) const STREAM_BF: u64 = 0xBF03;
 
 /// A square black-box operator `B` (`N x N`) over `F`, distributed by rows (one contiguous block per PE).
+///
+/// `field` and `apply` are required; `apply_block` (the column loop over `apply`) and `ident` are provided: the
+/// same pair as krylov's [`HermitianOperator`](crate::krylov::HermitianOperator). Elements are in the field's
+/// internal form `F::Elem` (see the element rule in the [`modp`](crate::modp) documentation).
 pub trait ModpOperator<F: PrimeField> {
     /// The operator's error.
     type Error: std::error::Error + Send + Sync + 'static;
@@ -92,14 +96,32 @@ pub trait ModpOperator<F: PrimeField> {
     fn global_len(&self) -> u64;
     /// This PE's rows (global indices), used to draw layout-independent projections.
     fn local_range(&self) -> Range<u64>;
-    /// **Collective.** `Y = B X` for a block of `b` vectors, row-major `local_len x b`. All PEs or none: either every
-    /// collective call inside completes on this PE, or none is made before returning `Err`.
+    /// `y = B x` on this PE's rows. **Collective.** `x.len() == y.len() == local_len`; `y` fully overwritten. All
+    /// PEs or none: either every collective call inside completes on this PE, or none is made before returning
+    /// `Err`. Required; an operator whose kernel is a fixed-width block can write it with [`apply_via_block`].
+    fn apply(&mut self, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), Self::Error>;
+    /// `Y = B X` for a block of `b` vectors, row-major `local_len x b` (`x[i * b + j]`). **Collective.**
+    ///
+    /// Provided: the column loop over [`apply`](Self::apply), `b` sets of `apply`'s collective calls in column
+    /// order, every column applied even after one fails, the first error returned (all or none); two scratch
+    /// vectors of `local_len` elements per call. With lengths other than `local_len * b` the result in `y` is
+    /// unspecified (the default pads and truncates so that the collective calls still match; debug builds assert);
+    /// the library checks the lengths before it calls. Every PE passes the same `b`.
+    ///
+    /// An override (one halo exchange of width `b`) must give the same result as the column loop; with exact
+    /// arithmetic every correct override does. [`check_apply_block`] tests it. The Wiedemann sequence calls
+    /// `apply_block` with `b = ` the number of columns.
     fn apply_block(
         &mut self,
         b: usize,
         x: &[F::Elem],
         y: &mut [F::Elem],
-    ) -> Result<(), Self::Error>;
+    ) -> Result<(), Self::Error> {
+        let r = self.local_range();
+        let n = r.end.saturating_sub(r.start) as usize;
+        let zero = self.field().zero();
+        crate::layout::column_loop(n, b, zero, x, y, |xc, yc| self.apply(xc, yc))
+    }
     /// **Collective** when it returns `Some` (every PE of the operator calls it). The operator's identity for
     /// checkpoints (§19 item 7 of the design): [`RankOperator`] returns the [`MatrixId`](crate::modp::cert::MatrixId)
     /// of its matrix and its parameters. The default returns `Ok(None)` without communicating; such an operator
@@ -122,6 +144,9 @@ impl<F: PrimeField, O: ModpOperator<F> + ?Sized> ModpOperator<F> for &mut O {
     fn local_range(&self) -> Range<u64> {
         (**self).local_range()
     }
+    fn apply(&mut self, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), Self::Error> {
+        (**self).apply(x, y)
+    }
     fn apply_block(
         &mut self,
         b: usize,
@@ -133,6 +158,51 @@ impl<F: PrimeField, O: ModpOperator<F> + ?Sized> ModpOperator<F> for &mut O {
     fn ident(&self, comm: &mut dyn Comm) -> Result<Option<OperatorIdent>, crate::comm::CommError> {
         (**self).ident(comm)
     }
+}
+
+/// `y = B x` through `op.apply_block(w, ..)`: `x` as column 0 of an otherwise zero `local_len x w` block (the cost
+/// of one width-`w` product, `w` single products). For an operator whose natural kernel is a fixed-width block:
+/// write `apply` with this and override `apply_block` (the default `apply_block` calls `apply`, so calling this
+/// from `apply` without the override recurses). Exact for a linear operator. **Collective**, like `apply_block`.
+pub fn apply_via_block<F: PrimeField, Op: ModpOperator<F> + ?Sized>(
+    op: &mut Op,
+    w: usize,
+    x: &[F::Elem],
+    y: &mut [F::Elem],
+) -> Result<(), Op::Error> {
+    let zero = op.field().zero();
+    crate::layout::embed_column(w, zero, x, y, |w, xb, yb| op.apply_block(w, xb, yb))
+}
+
+/// **Collective.** Whether `op.apply_block(b, x, ..)` equals the column loop over `op.apply` (the definition of
+/// `apply_block`), on every PE: `Ok(true)` on every PE if so. `x` is this PE's row-major `local_len x b` block in
+/// the field's internal form (`Shape` otherwise, agreed). For an application's test suite.
+pub fn check_apply_block<F: PrimeField, Op: ModpOperator<F>, C: Comm + ?Sized>(
+    op: &mut Op,
+    comm: &mut C,
+    b: usize,
+    x: &[F::Elem],
+) -> Result<bool, ModpError<Op::Error>> {
+    let r = op.local_range();
+    let n = r.end.saturating_sub(r.start) as usize;
+    let zero = op.field().zero();
+    let shape = if x.len() == n * b {
+        Ok(())
+    } else {
+        Err(ModpError::Shape {
+            what: "x block",
+            expected: (n * b) as u64,
+            got: x.len() as u64,
+        })
+    };
+    crate::error::agree(comm, shape, false)?;
+    let mut y1 = vec![zero; n * b];
+    let r = op.apply_block(b, x, &mut y1);
+    crate::error::agree(comm, r.map_err(ModpError::Operator), false)?;
+    let mut y2 = vec![zero; n * b];
+    let r = crate::layout::column_loop(n, b, zero, x, &mut y2, |xc, yc| op.apply(xc, yc));
+    crate::error::agree(comm, r.map_err(ModpError::Operator), false)?;
+    Ok(!any_failed(comm, y1 != y2)?)
 }
 
 /// The identity of an operator, recorded in Wiedemann checkpoints ([`WiedemannCheckpoint::new`]): the

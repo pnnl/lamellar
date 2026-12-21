@@ -14,7 +14,7 @@ use lamellar_solvers::modp::spmm::SpmmModp;
 use lamellar_solvers::modp::wiedemann::{
     BmMethod, MinPolyOrRank, ModpOperator, OperatorError, OperatorIdent, Preconditioner,
     RankOperator, Target, WiedemannCheckpoint, WiedemannOpts, block_wiedemann,
-    block_wiedemann_checkpointed, matrix_berlekamp_massey, sequence,
+    block_wiedemann_checkpointed, check_apply_block, matrix_berlekamp_massey, sequence,
 };
 use lamellar_solvers::modp::{ModpError, ModpFailure};
 use lamellar_solvers::sparse::CsrMatrix;
@@ -223,6 +223,20 @@ where
     );
     let r2 = block_wiedemann(&mut op, comm, &dc).map_err(e2s)?.result;
     ensure!(r2 == r, "D&C {r2:?} != Iterative {r:?} ({pre:?}, b = {b})");
+    // apply_block equals the column loop over apply (any b, the native width is b)
+    {
+        let r = op.local_range();
+        let nl = (r.end - r.start) as usize;
+        for bb in [1usize, b + 1] {
+            let x: Vec<F::Elem> = (0..nl * bb)
+                .map(|i| f.from_u64((r.start * bb as u64 + i as u64).wrapping_mul(0x9e37) % 65_521))
+                .collect();
+            ensure!(
+                check_apply_block(&mut op, comm, bb, &x).map_err(e2s)?,
+                "apply_block != column loop ({pre:?}, width {b}, b = {bb})"
+            );
+        }
+    }
     // the operator identity is partition-independent: equal to the serial operator's
     let id = op.ident(comm).map_err(e2s)?.ok_or("no identity")?;
     let mut dig = 0u64;
@@ -343,6 +357,9 @@ impl<F: PrimeField, O: ModpOperator<F, Error = OperatorError>> ModpOperator<F> f
     }
     fn local_range(&self) -> std::ops::Range<u64> {
         self.inner.local_range()
+    }
+    fn apply(&mut self, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), FErr> {
+        self.inner.apply(x, y).map_err(FErr::Op)
     }
     fn apply_block(&mut self, b: usize, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), FErr> {
         self.calls += 1;
@@ -500,6 +517,9 @@ impl<F: PrimeField, O: ModpOperator<F>> ModpOperator<F> for SlowOp<O> {
     }
     fn local_range(&self) -> std::ops::Range<u64> {
         self.inner.local_range()
+    }
+    fn apply(&mut self, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), O::Error> {
+        self.inner.apply(x, y)
     }
     fn apply_block(&mut self, b: usize, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), O::Error> {
         let r = self.inner.apply_block(b, x, y);

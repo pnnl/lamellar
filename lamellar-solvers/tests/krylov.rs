@@ -573,3 +573,87 @@ fn energy_and_norm() {
     assert_eq!((e, n2), (0.5, 1.0));
     assert_eq!(norm2(&mut SerialComm, &x, false).unwrap(), 1.0);
 }
+
+/// The chain with a native block kernel: each column accumulated in `apply`'s order (bitwise equal), or, with
+/// `reorder`, in another order (not bitwise equal in general).
+struct BlockChain {
+    c: Chain,
+    reorder: bool,
+}
+
+impl HermitianOperator for BlockChain {
+    type Error = std::convert::Infallible;
+    fn local_len(&self) -> usize {
+        self.c.n
+    }
+    fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
+        self.c.apply(x, y)
+    }
+    fn apply_block(&mut self, b: usize, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
+        let (n, j, mu) = (self.c.n, self.c.j, self.c.mu);
+        for i in 0..n {
+            for k in 0..b {
+                let at = |r: usize| x[r * b + k];
+                y[i * b + k] = if self.reorder {
+                    let mut s = c64::new(0.0, 0.0);
+                    if i + 1 < n {
+                        s += at(i + 1) * j;
+                    }
+                    if i > 0 {
+                        s += at(i - 1) * j;
+                    }
+                    s + at(i) * mu
+                } else {
+                    let mut s = at(i) * mu;
+                    if i > 0 {
+                        s += at(i - 1) * j;
+                    }
+                    if i + 1 < n {
+                        s += at(i + 1) * j;
+                    }
+                    s
+                };
+            }
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn apply_block_default_override_and_check() {
+    let mut r = Rng(9);
+    let n = 37;
+    for b in [1usize, 2, 5] {
+        let x: Vec<c64> = (0..n * b).map(|_| r.c()).collect();
+        // the default (column loop) and a bitwise-equal override
+        let mut d = Chain { n, j: 0.7, mu: 0.3 };
+        assert!(check_apply_block(&mut d, &mut SerialComm, b, &x).unwrap());
+        let mut o = BlockChain {
+            c: Chain { n, j: 0.7, mu: 0.3 },
+            reorder: false,
+        };
+        assert!(check_apply_block(&mut o, &mut SerialComm, b, &x).unwrap());
+        let (mut y1, mut y2) = (vec![Z; n * b], vec![Z; n * b]);
+        d.apply_block(b, &x, &mut y1).unwrap();
+        o.apply_block(b, &x, &mut y2).unwrap();
+        assert_eq!(bits(&y1), bits(&y2));
+        // apply through a block of width b, and the &mut forwarding impl
+        let mut y3 = vec![Z; n];
+        apply_via_block(&mut &mut o, b, &x[..n], &mut y3).unwrap();
+        let mut y4 = vec![Z; n];
+        d.apply(&x[..n], &mut y4).unwrap();
+        assert_eq!(bits(&y3), bits(&y4));
+    }
+    // an override that sums in another order is caught (random data: some column differs in the last bit)
+    let x: Vec<c64> = (0..n * 4).map(|_| r.c()).collect();
+    let mut bad = BlockChain {
+        c: Chain { n, j: 0.7, mu: 0.3 },
+        reorder: true,
+    };
+    assert!(!check_apply_block(&mut bad, &mut SerialComm, 4, &x).unwrap());
+    // a wrong length is a Shape error
+    assert!(matches!(
+        check_apply_block(&mut bad, &mut SerialComm, 2, &x),
+        Err(KrylovError::Shape { .. })
+    ));
+}

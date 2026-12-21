@@ -28,7 +28,7 @@ use crate::sparse::{CsrMatrix, SparseError};
 use std::fmt;
 use std::ops::Range;
 
-/// Errors of [`RankOperator::apply_block`].
+/// Errors of [`RankOperator`]'s products.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum OperatorError {
@@ -48,13 +48,6 @@ pub enum OperatorError {
     },
     /// An internal invariant failed (a bug; reported instead of a panic).
     Internal(&'static str),
-    /// The block width differs from the one the operator was built for.
-    Width {
-        /// the operator's width
-        expected: usize,
-        /// given
-        got: usize,
-    },
 }
 
 impl fmt::Display for OperatorError {
@@ -69,10 +62,6 @@ impl fmt::Display for OperatorError {
                 got,
             } => write!(f, "{what}: length {got}, expected {expected}"),
             OperatorError::Internal(s) => write!(f, "internal error: {s}"),
-            OperatorError::Width { expected, got } => write!(
-                f,
-                "block width {got}, the operator was built for {expected}"
-            ),
         }
     }
 }
@@ -480,6 +469,7 @@ pub struct RankOperator<F: PrimeField> {
     smp: Sampler,
     m: u64,
     range: Range<u64>,
+    /// the native block width (`0`: any width natively)
     width: usize,
     d1: Vec<F::Elem>,
     d2: Vec<F::Elem>,
@@ -511,7 +501,7 @@ impl<F: PrimeField> RankOperator<F> {
             smp,
             m: prod.sizes().0,
             range: prod.op_range(),
-            width: width.max(1),
+            width,
             d1,
             d2,
             prod,
@@ -520,8 +510,9 @@ impl<F: PrimeField> RankOperator<F> {
         }
     }
 
-    /// A serial operator (one process) for the matrix `a`, for blocks of width `width`. `par`: rayon in the products
-    /// (results identical).
+    /// A serial operator (one process) for the matrix `a`. `width`: the native block width (a performance choice:
+    /// [`apply_block`](ModpOperator::apply_block) accepts any `b`, in chunks of `width` columns; `0` = any width
+    /// natively). `par`: rayon in the products (results identical).
     pub fn serial<V: ModpValue<F> + 'static>(
         a: CsrMatrix<V>,
         f: F,
@@ -551,7 +542,12 @@ impl<F: PrimeField> RankOperator<F> {
         self.t_butterfly
     }
 
-    fn network(&mut self, transpose: bool, x: &mut Vec<F::Elem>) -> Result<(), OperatorError> {
+    fn network(
+        &mut self,
+        transpose: bool,
+        w: usize,
+        x: &mut Vec<F::Elem>,
+    ) -> Result<(), OperatorError> {
         let t0 = std::time::Instant::now();
         let bl = blocks(self.m);
         let mut st = stages(self.m);
@@ -562,9 +558,10 @@ impl<F: PrimeField> RankOperator<F> {
         let mut err = None;
         for s in st {
             // every stage runs on every path: a distributed stage is collective
-            if let Err(e) = self.prod.stage(
-                &self.f, &self.smp, &bl, s, transpose, self.width, x, &mut out,
-            ) {
+            if let Err(e) = self
+                .prod
+                .stage(&self.f, &self.smp, &bl, s, transpose, w, x, &mut out)
+            {
                 err.get_or_insert(e);
             }
             std::mem::swap(x, &mut out);
@@ -603,24 +600,24 @@ impl<F: PrimeField> ModpOperator<F> for RankOperator<F> {
     fn local_range(&self) -> Range<u64> {
         self.range.clone()
     }
-    /// **Collective** (distributed backend). A wrong `b` is refused on every PE before any collective call (every PE
-    /// passes the same `b`); a block of the wrong length is replaced by zeros so that every collective call is still
-    /// made, and the error is returned afterwards.
+    /// **Collective** (distributed backend). `y = B x`, through the native block product: `x` is column 0 of a
+    /// zero block of the native width (the cost of one block product; exact).
+    fn apply(&mut self, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), OperatorError> {
+        self.apply_block(1, x, y)
+    }
+    /// **Collective** (distributed backend). Any `b`: in chunks of the native width (`b` smaller than it is padded
+    /// with zero columns, `b` larger takes `ceil(b / width)` products in column order); the same result as the
+    /// column loop, as the arithmetic is exact. A block of the wrong length is replaced by zeros so that every
+    /// collective call is still made, and the `Shape` error is returned afterwards.
     fn apply_block(
         &mut self,
         b: usize,
         x: &[F::Elem],
         y: &mut [F::Elem],
     ) -> Result<(), OperatorError> {
-        if b != self.width {
-            return Err(OperatorError::Width {
-                expected: self.width,
-                got: b,
-            });
-        }
         let f = self.f;
-        let w = b;
-        let nl = (self.range.end - self.range.start) as usize * w;
+        let nr = (self.range.end - self.range.start) as usize;
+        let nl = nr * b;
         let mut first: Option<OperatorError> = None;
         if x.len() != nl || y.len() != nl {
             first = Some(OperatorError::Shape {
@@ -629,13 +626,64 @@ impl<F: PrimeField> ModpOperator<F> for RankOperator<F> {
                 got: if x.len() != nl { x.len() } else { y.len() } as u64,
             });
         }
-        let mut v = if x.len() == nl {
-            x.to_vec()
-        } else {
-            vec![f.zero(); nl]
-        };
+        if b == 0 {
+            return first.map_or(Ok(()), Err);
+        }
+        let w = if self.width == 0 { b } else { self.width };
+        if w == b {
+            let v = if x.len() == nl {
+                x.to_vec()
+            } else {
+                vec![f.zero(); nl]
+            };
+            let r = self.native(w, v);
+            return match (first, r) {
+                (Some(e), _) | (None, Err(e)) => Err(e),
+                (None, Ok(yy)) => {
+                    y.copy_from_slice(&yy);
+                    Ok(())
+                }
+            };
+        }
+        let mut out = vec![f.zero(); nl];
+        let mut c0 = 0;
+        while c0 < b {
+            let c1 = (c0 + w).min(b);
+            let mut v = vec![f.zero(); nr * w];
+            if x.len() == nl {
+                for i in 0..nr {
+                    v[i * w..i * w + (c1 - c0)].copy_from_slice(&x[i * b + c0..i * b + c1]);
+                }
+            }
+            match self.native(w, v) {
+                Ok(yy) => {
+                    for i in 0..nr {
+                        out[i * b + c0..i * b + c1].copy_from_slice(&yy[i * w..i * w + (c1 - c0)]);
+                    }
+                }
+                Err(e) => {
+                    first.get_or_insert(e);
+                }
+            }
+            c0 = c1;
+        }
+        if let Some(e) = first {
+            return Err(e);
+        }
+        y.copy_from_slice(&out);
+        Ok(())
+    }
+}
+
+impl<F: PrimeField> RankOperator<F> {
+    /// One native product of width `w` (the native width, or any `w` when it is 0) on a block of the right length.
+    /// Every stage runs on every path (a distributed stage is collective); the first error is returned after.
+    fn native(&mut self, w: usize, mut v: Vec<F::Elem>) -> Result<Vec<F::Elem>, OperatorError> {
+        let f = self.f;
+        let nl = v.len();
+        let mut first: Option<OperatorError> = None;
         let bfly = self.precond == Preconditioner::Butterfly;
-        if bfly && let Err(e) = self.network(true, &mut v) {
+        if bfly && let Err(e) = self.network(true, w, &mut v) {
             first.get_or_insert(e);
         }
         let mut t = vec![f.zero(); self.d2.len() * w];
@@ -647,14 +695,10 @@ impl<F: PrimeField> ModpOperator<F> for RankOperator<F> {
         if let Err(e) = self.prod.back(&f, w, &t, &mut yy) {
             first.get_or_insert(e);
         }
-        if bfly && let Err(e) = self.network(false, &mut yy) {
+        if bfly && let Err(e) = self.network(false, w, &mut yy) {
             first.get_or_insert(e);
         }
         scale_rows(&f, &self.d1, w, &mut yy);
-        if let Some(e) = first {
-            return Err(e);
-        }
-        y.copy_from_slice(&yy);
-        Ok(())
+        first.map_or(Ok(yy), Err)
     }
 }

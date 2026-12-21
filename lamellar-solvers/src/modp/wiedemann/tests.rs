@@ -170,6 +170,9 @@ impl ModpOperator<Mont64> for DenseOp {
     fn local_range(&self) -> Range<u64> {
         0..self.b.len() as u64
     }
+    fn apply(&mut self, x: &[u64], y: &mut [u64]) -> Result<(), OperatorError> {
+        self.apply_block(1, x, y)
+    }
     fn apply_block(&mut self, w: usize, x: &[u64], y: &mut [u64]) -> Result<(), OperatorError> {
         let f = self.f;
         let n = self.b.len();
@@ -184,6 +187,69 @@ impl ModpOperator<Mont64> for DenseOp {
         }
         Ok(())
     }
+}
+
+/// [`DenseOp`] with `apply` only: the default `apply_block` (the column loop).
+struct ApplyOnly(DenseOp);
+
+impl ModpOperator<Mont64> for ApplyOnly {
+    type Error = OperatorError;
+    fn field(&self) -> &Mont64 {
+        &self.0.f
+    }
+    fn global_len(&self) -> u64 {
+        self.0.global_len()
+    }
+    fn local_range(&self) -> Range<u64> {
+        self.0.local_range()
+    }
+    fn apply(&mut self, x: &[u64], y: &mut [u64]) -> Result<(), OperatorError> {
+        self.0.apply(x, y)
+    }
+}
+
+#[test]
+fn apply_block_default_override_and_apply_via_block_agree() {
+    let f = Mont64::new(P_BIG).unwrap();
+    let b = companion(&[5, 2, 0, 7], P_BIG);
+    let n = b.len();
+    let a = planted(9, 13, 5, 3, &[], 30);
+    for w in [1usize, 2, 3, 5] {
+        let x: Vec<u64> = (0..n * w).map(|i| f.from_u64(i as u64 * 977 + 3)).collect();
+        // an override (DenseOp) and the default column loop (ApplyOnly): the same result
+        let mut d = DenseOp { f, b: b.clone() };
+        assert!(check_apply_block(&mut d, &mut SerialComm, w, &x).unwrap());
+        let mut y1 = vec![f.zero(); n * w];
+        let mut y2 = vec![f.zero(); n * w];
+        d.apply_block(w, &x, &mut y1).unwrap();
+        let mut ao = ApplyOnly(DenseOp { f, b: b.clone() });
+        ao.apply_block(w, &x, &mut y2).unwrap();
+        assert_eq!(y1, y2, "w = {w}");
+        // apply through a block of width w
+        let mut y3 = vec![f.zero(); n];
+        apply_via_block(&mut d, w, &x[..n], &mut y3).unwrap();
+        let mut y4 = vec![f.zero(); n];
+        d.apply(&x[..n], &mut y4).unwrap();
+        assert_eq!(y3, y4);
+        // RankOperator: any b, for every width it was built for
+        for width in [1usize, 2, 4] {
+            for pre in [Preconditioner::Diagonal, Preconditioner::Butterfly] {
+                let mut op = RankOperator::serial(sm(&a), f, pre, 3, width, false).unwrap();
+                let m = op.global_len() as usize;
+                let xr: Vec<u64> = (0..m * w).map(|i| f.from_u64(i as u64 * 31 + 1)).collect();
+                assert!(
+                    check_apply_block(&mut op, &mut SerialComm, w, &xr).unwrap(),
+                    "RankOperator width {width}, b = {w}, {pre:?}"
+                );
+            }
+        }
+    }
+    // a wrong length is a Shape error (agreed), not a panic
+    let mut d = DenseOp { f, b };
+    assert!(matches!(
+        check_apply_block(&mut d, &mut SerialComm, 2, &[0u64; 3]),
+        Err(ModpError::Shape { .. })
+    ));
 }
 
 fn companion(c: &[u64], p: u64) -> Vec<Vec<u64>> {
@@ -338,7 +404,7 @@ fn callback_and_operator_errors() {
         }
     });
     assert!(matches!(r, Err(ModpError::Callback(_))));
-    // the operator built for width 2, driven with width 1
+    // the operator built for width 2, driven with width 1: any width is accepted (zero-padded columns)
     let mut op = RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 0, 2, false).unwrap();
     let r = sequence(
         &mut op,
@@ -348,10 +414,11 @@ fn callback_and_operator_errors() {
         None,
         |_, _, _| Ok(()),
     );
-    assert!(matches!(
-        r,
-        Err(ModpError::Operator(OperatorError::Width { .. }))
-    ));
+    let mut op1 = RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 0, 1, false).unwrap();
+    let r1 = sequence(&mut op1, &mut SerialComm, &opts, 0..1, None, |_, _, _| {
+        Ok(())
+    });
+    assert_eq!(r.unwrap().result, r1.unwrap().result);
     let opts = WiedemannOpts::new(Target::Rank).with_blocks(0, 2);
     let mut op = RankOperator::serial(
         sm(&planted(3, 3, 1, 1, &[], 2)),
@@ -872,7 +939,7 @@ impl ModpOperator<Mont64> for BadRange {
     fn local_range(&self) -> Range<u64> {
         self.range.clone()
     }
-    fn apply_block(&mut self, _w: usize, x: &[u64], y: &mut [u64]) -> Result<(), OperatorError> {
+    fn apply(&mut self, x: &[u64], y: &mut [u64]) -> Result<(), OperatorError> {
         y.copy_from_slice(x);
         Ok(())
     }

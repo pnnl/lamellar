@@ -90,8 +90,11 @@ const ZERO: c64 = c64::new(0.0, 0.0);
 ///
 /// Invariants the library cannot check (the tests of an application should): `H` is Hermitian on the global vector;
 /// `apply` reads `x` only (any halo exchange happens inside it); the number and order of collective calls inside
-/// `apply` and `local_energy` are the same on every PE; the accumulation order inside `apply` does not depend on how
-/// the PE's rows are cut into parts or on the thread schedule.
+/// `apply`, `apply_block` and `local_energy` are the same on every PE; the accumulation order inside `apply` does
+/// not depend on how the PE's rows are cut into parts or on the thread schedule.
+///
+/// `apply` is required; `apply_block` and `local_energy` are provided. The same pair (`apply` required,
+/// `apply_block` the column loop over it) is on `modp::wiedemann::ModpOperator` (feature `modp`).
 pub trait HermitianOperator {
     /// The operator's error. Use [`std::convert::Infallible`] for an operator that cannot fail: the library then
     /// skips the per-product error agreement (one all-reduce per product).
@@ -103,8 +106,27 @@ pub trait HermitianOperator {
     /// `y = H x` on this PE's block. **Collective.** `x.len() == y.len() == local_len()`; `y` is fully overwritten.
     /// Must be deterministic. On error it must obey the all-or-none rule (crate documentation): a failure seen on
     /// this PE only is returned after every collective call a successful `apply` makes (for a `dist::Halo`: after
-    /// `with_published` returns); making none is only allowed when every PE fails identically.
+    /// `with_published` returns); making none is only allowed when every PE fails identically. Required.
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error>;
+
+    /// `Y = H X` for `b` vectors, row-major `local_len x b` (`x[i * b + j]` is row `i` of column `j`).
+    /// **Collective.**
+    ///
+    /// Provided: the column loop over [`apply`](Self::apply), which makes `b` sets of `apply`'s collective calls in
+    /// column order, applies every column even after one fails, and returns the first error (all or none). It
+    /// allocates two vectors of `local_len()` elements per call. Lengths: `x.len() == y.len() == local_len() * b`;
+    /// with other lengths the result in `y` is unspecified (the default pads and truncates so that the collective
+    /// calls still match, and debug builds assert); the library checks the lengths before it calls. Every PE passes
+    /// the same `b`; `b == 0` makes no call in the default (the library never passes it).
+    ///
+    /// Override it with a native block kernel (one halo exchange of width `b`, for example). An override must give
+    /// **the same bits** as the column loop (each column accumulated in `apply`'s order) and make the same
+    /// collective calls on every PE for the same `b`; [`check_apply_block`] tests that. The Lanczos propagator
+    /// itself calls `apply` (one product per iteration).
+    fn apply_block(&mut self, b: usize, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
+        let n = self.local_len();
+        crate::layout::column_loop(n, b, ZERO, x, y, |xc, yc| self.apply(xc, yc))
+    }
 
     /// This PE's part of `Re <x, H x>`. **Collective**, like [`apply`](Self::apply). The default applies `H` into a
     /// scratch vector (one more vector of the local length) and sums in [`VCHUNK`](crate::VCHUNK) chunks; operators
@@ -114,6 +136,69 @@ pub trait HermitianOperator {
         self.apply(x, &mut y)?;
         Ok(kernels::local_re_dot(x, &y))
     }
+}
+
+impl<O: HermitianOperator + ?Sized> HermitianOperator for &mut O {
+    type Error = O::Error;
+    fn local_len(&self) -> usize {
+        (**self).local_len()
+    }
+    fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
+        (**self).apply(x, y)
+    }
+    fn apply_block(&mut self, b: usize, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
+        (**self).apply_block(b, x, y)
+    }
+    fn local_energy(&mut self, x: &[c64]) -> Result<f64, Self::Error> {
+        (**self).local_energy(x)
+    }
+}
+
+/// `y = H x` through `op.apply_block(w, ..)`: `x` as column 0 of an otherwise zero `local_len x w` block (`w`
+/// products' worth of work). For an operator whose natural kernel is a fixed-width block: write `apply` with this
+/// and override `apply_block` (the default `apply_block` calls `apply`, so calling this from `apply` without the
+/// override recurses). **Collective**, like `apply_block`.
+pub fn apply_via_block<Op: HermitianOperator + ?Sized>(
+    op: &mut Op,
+    w: usize,
+    x: &[c64],
+    y: &mut [c64],
+) -> Result<(), Op::Error> {
+    crate::layout::embed_column(w, ZERO, x, y, |w, xb, yb| op.apply_block(w, xb, yb))
+}
+
+/// **Collective.** Whether `op.apply_block(b, x, ..)` gives the same bits as the column loop over `op.apply` (the
+/// definition of `apply_block`), on every PE: `Ok(true)` on every PE if so. `x` is this PE's row-major
+/// `local_len x b` block (`Shape` otherwise, agreed). For an application's test suite: it makes the collective calls
+/// of one `apply_block(b)` and of `b` `apply`s.
+pub fn check_apply_block<Op: HermitianOperator, C: Comm + ?Sized>(
+    op: &mut Op,
+    comm: &mut C,
+    b: usize,
+    x: &[c64],
+) -> Result<bool, KrylovError<Op::Error>> {
+    let n = op.local_len();
+    let shape = if x.len() == n * b {
+        Ok(())
+    } else {
+        Err(KrylovError::Shape {
+            what: "x block",
+            expected: (n * b) as u64,
+            got: x.len() as u64,
+        })
+    };
+    agree(comm, shape, false)?;
+    let mut y1 = vec![ZERO; n * b];
+    let r = op.apply_block(b, x, &mut y1);
+    agree(comm, r.map_err(KrylovError::Operator), false)?;
+    let mut y2 = vec![ZERO; n * b];
+    let r = crate::layout::column_loop(n, b, ZERO, x, &mut y2, |xc, yc| op.apply(xc, yc));
+    agree(comm, r.map_err(KrylovError::Operator), false)?;
+    let same = y1
+        .iter()
+        .zip(&y2)
+        .all(|(a, c)| a.re.to_bits() == c.re.to_bits() && a.im.to_bits() == c.im.to_bits());
+    Ok(!crate::comm::any_failed(comm, !same)?)
 }
 
 /// Which exponential.
