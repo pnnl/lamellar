@@ -1087,6 +1087,8 @@ impl LamellarWorldBuilder {
         if let Some(name) = libfabric_family_backend(&self.primary_lamellae) {
             crate::lamellae::comm::ofi_mr_cache::check_ucx_hooks_before_start(name);
         }
+        // the launcher's binding, before placement changes it (the launcher-binding warning compares with it)
+        let _ = crate::scheduler::placement::launcher_allowed_cores();
         if !single_node {
             // ask the process manager which PEs share this node, once, for every network backend: the executor threads of
             // co-located PEs must not all pin to the same cores, and no backend should have to remember to say so
@@ -1165,7 +1167,17 @@ impl LamellarWorldBuilder {
             crate::scheduler::placement::ShareSource::Placement => share.0,
             _ => crate::scheduler::placement::allowed_core_count(),
         };
-        if first_on_node && cores > 0 && max_num_threads > cores {
+        // A launcher binding that other PEs of the node share, or that is smaller than the thread count (PLACE-BIND1), gets its own
+        // warning instead: fewer threads is the wrong advice there. Only the node's first PE looks (it reads the node's process
+        // table), and only when the layout warnings are on.
+        let binding_problem = if first_on_node && crate::warnings::layout_warning_enabled() {
+            crate::scheduler::placement::launcher_binding_problem(my_pe, max_num_threads)
+        } else {
+            None
+        };
+        if let Some(problem) = &binding_problem {
+            RuntimeWarning::LauncherBinding(problem).print();
+        } else if first_on_node && cores > 0 && max_num_threads > cores {
             RuntimeWarning::Oversubscribed(max_num_threads, cores).print();
         }
         // println!("{:?}: init_fabric", timer.elapsed());

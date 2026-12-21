@@ -18,43 +18,8 @@ use tracing::{error, trace};
 /// What ROFI's calls return once its wait deadline has run out on this PE (`-FI_ETIMEDOUT`; see ROFI.md, "Wait deadline").
 const ROFI_ETIMEDOUT: i32 = -110;
 
-/// ROFI's opt-in wait deadline, `ROFI_WAIT_TIMEOUT_MS`, parsed as `rofi_init` parses it (`rofi_transport_parse_wait_timeout`):
-/// unset, empty, 0 or not a plain decimal number of milliseconds means no deadline. ROFI warns about a bad value itself.
-pub(crate) fn rofi_wait_timeout_ms() -> Option<u64> {
-    parse_wait_timeout_ms(std::env::var("ROFI_WAIT_TIMEOUT_MS").ok().as_deref())
-}
-
-fn parse_wait_timeout_ms(v: Option<&str>) -> Option<u64> {
-    let v = v?;
-    // strtoull skips leading white space; ROFI rejects a sign (it checks the first byte), trailing bytes and overflow
-    let digits = v.trim_start_matches([' ', '\t', '\n', '\x0b', '\x0c', '\r']);
-    if v.starts_with(['-', '+']) || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit())
-    {
-        return None;
-    }
-    let ms = digits.parse::<u64>().ok()?;
-    (ms != 0).then_some(ms)
-}
-
-#[cfg(test)]
-mod wait_timeout_tests {
-    use super::parse_wait_timeout_ms as p;
-
-    #[test]
-    fn parses_like_rofi() {
-        assert_eq!(p(None), None);
-        assert_eq!(p(Some("")), None);
-        assert_eq!(p(Some("0")), None);
-        assert_eq!(p(Some("5000")), Some(5000));
-        assert_eq!(p(Some(" 5000")), Some(5000));
-        assert_eq!(p(Some("5000ms")), None);
-        assert_eq!(p(Some("5000 ")), None);
-        assert_eq!(p(Some("-5")), None);
-        assert_eq!(p(Some("+5")), None);
-        assert_eq!(p(Some("abc")), None);
-        assert_eq!(p(Some("99999999999999999999999")), None); // ERANGE in strtoull: ROFI ignores it
-    }
-}
+// ROFI's opt-in wait deadline: parsed in `lamellae::comm`, shared with the libfabric backend (T-10)
+pub(crate) use crate::lamellae::comm::rofi_wait_timeout_ms;
 
 #[derive(Debug)]
 pub(crate) struct RofiC {
@@ -736,16 +701,18 @@ impl RofiCAlloc {
         Ok(())
     }
 
-    // KNOWN LIMITATION: this ticket scheme lets many gets be issued concurrently
-    // at the Rust level, but it's neutralized by rofi-sys/rofi/src/transport.c:
-    // rofi_transport_get_small/_large and rofi_transport_wait_on_cntr all lock
-    // the SAME global `rofi->lock`, and wait_on_cntr holds it across the entire
-    // blocking fi_cntr_wait(...,-1) call (not just the counter check). So while
-    // one thread is inside rofi_c_wait(), every other thread's get *issue* also
-    // blocks on that mutex — issue and wait fully serialize process-wide,
-    // independent of executor thread count (confirmed: 4->16 threads, no change).
-    // Real fix is in the vendored rofi C lib: shrink rofi_transport_wait_on_cntr's
-    // critical section so rofi->lock isn't held across the blocking wait.
+    // KNOWN LIMITATION (revised for the bundled ROFI's R18/R19 waits): this ticket scheme lets many gets be issued
+    // concurrently at the Rust level, but in rofi-sys/rofi/src/transport.c the get issue paths
+    // (rofi_transport_get_small/_large) and the counter wait (rofi_transport_wait_on_cntr) take the same `rofi->lock`,
+    // and a wait holds it until the counts it waits for are reached (ROFI-LOCK1, kept on purpose: nothing can be
+    // posted during a wait, so its entry-time target stays correct). So while one thread is inside rofi_c_wait(),
+    // other threads' get issue still waits for that mutex. What changed: the wait no longer sleeps in
+    // fi_cntr_wait(..., -1); on verbs and other non-CXI providers it polls fi_cntr_read/fi_cntr_readerr and the CQ
+    // under the lock (R18; CXI keeps a bounded 10 ms fi_cntr_wait), so a waiter busy-polls until the operations
+    // counted when it started have completed, and a wait with nothing outstanding returns without taking the lock
+    // (R19). A ROFI built
+    // from crates.io rofisys 0.5.2 (or an older ROFI_DIR) still has the old sleeping wait. Releasing the lock between
+    // polls is a C ROFI concurrency change (ROFI-LOCK1, not merged); a trylock in rofi_flush is ROFI-FLUSH1.
     pub(crate) fn try_wait(&self, my_cnt_val: &mut Option<usize>) {
         let my_cnt = match my_cnt_val {
             Some(cnt) => *cnt,

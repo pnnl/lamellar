@@ -92,6 +92,35 @@ pub(crate) mod handle;
 #[cfg(test)]
 mod auto_trait_bounds_test;
 
+#[cfg(test)]
+mod stall_warning_test {
+    use super::{DarcMode, darc_stall_warning};
+
+    /// DARC-REVIEW1 C4: the drop and conversion waits only warn; the warning names the Darc, this PE, the state and
+    /// the PEs that have not reached it.
+    #[test]
+    fn stall_warning_names_the_lagging_pes() {
+        let modes = [
+            Ok(DarcMode::Dropped),
+            Ok(DarcMode::Dropping),
+            Ok(DarcMode::Dropped),
+            Err(99),
+        ];
+        let w = darc_stall_warning((7, 3), 2, DarcMode::Dropped, &modes, 301.0);
+        assert!(w.contains("Darc (7, 3) on PE 2"), "{w}");
+        assert!(w.contains("state Dropped"), "{w}");
+        assert!(w.contains("(team ranks): [1, 3]"), "{w}");
+        assert!(w.contains("waited 301 s"), "{w}");
+        assert!(w.contains("Still waiting"), "{w}");
+    }
+
+    /// The RestartDrop state is gone: no mode word value decodes to anything outside the states a PE writes.
+    #[test]
+    fn no_restart_state() {
+        assert_eq!(DarcMode::from_word(DarcMode::Dropped as u64 + 1), Err(13));
+    }
+}
+
 static DARC_ID: AtomicUsize = AtomicUsize::new(0);
 
 // next Darc creation sequence number, per team (keyed by team hash); see `DarcInner::uid`
@@ -210,16 +239,12 @@ pub(crate) enum DarcMode {
     WorldTeam,
     Dropping,
     Dropped,
-    RestartDrop,
 }
 
 #[lamellar_prof::prof]
 impl DarcMode {
     fn drop_am_launched(&self) -> bool {
-        matches!(
-            self,
-            DarcMode::Dropping | DarcMode::Dropped | DarcMode::RestartDrop
-        )
+        matches!(self, DarcMode::Dropping | DarcMode::Dropped)
     }
 }
 
@@ -246,7 +271,6 @@ impl DarcMode {
             x if x == DarcMode::GlobalLockArray as u64 => DarcMode::GlobalLockArray,
             x if x == DarcMode::Dropping as u64 => DarcMode::Dropping,
             x if x == DarcMode::Dropped as u64 => DarcMode::Dropped,
-            x if x == DarcMode::RestartDrop as u64 => DarcMode::RestartDrop,
             x if x == DarcMode::WorldTeam as u64 => DarcMode::WorldTeam,
             other => return Err(other),
         })
@@ -518,7 +542,9 @@ unsafe impl<T: Sync> Sync for WeakDarc<T> {}
 impl<T> WeakDarc<T> {
     /// Attempts to upgrade the `WeakDarc` to a [Darc], if the inner value has not been dropped.
     ///
-    /// Returns `None` if the value has been dropped.
+    /// Returns `None` if the value has been dropped, and once the drop of the Darc has started on this PE, that is,
+    /// once the last [Darc] handle on this PE has been dropped and the distributed drop is under way, even if a Darc
+    /// that an active message brought back to this PE is still alive (DARC-UPG2).
     ///
     /// Also returns `None` once the item this handle was created for has been converted: a `WeakDarc` taken
     /// before or during a collective conversion ([`Darc::into_localrw`], [`Darc::into_globalrw`],
@@ -546,7 +572,10 @@ impl<T> WeakDarc<T> {
         // Fast path, before touching the count: once a conversion has started, stale handles fail here without
         // raising `local_cnt`, so threads retrying `upgrade` in a loop cannot keep the conversion's wait for the
         // count from finishing. It is not sufficient on its own: the conversion may start right after it.
-        if self.generation & 1 == 1 || inner.generation.load(Ordering::SeqCst) != self.generation {
+        if self.generation & 1 == 1
+            || inner.generation.load(Ordering::SeqCst) != self.generation
+            || inner.drop_started()
+        {
             return None;
         }
         // The check that makes it sound: the count is raised, then `generation` is read again; a conversion bumps
@@ -556,10 +585,18 @@ impl<T> WeakDarc<T> {
         // the item; or this load sees the bump and the upgrade fails. Acquire/Release would not do: each side is a
         // store followed by a load of the other location (Dekker), which needs SeqCst to forbid both loads reading
         // the old values.
+        //
+        // The drop check (DARC-UPG2) is the same pattern: `set_dropping` stores Dropping in this PE's mode slot and the
+        // drop AM then reads `local_cnt`; here the count is raised and then the slot is read. So either the drop AM
+        // sees this Darc and waits for it, or this load sees Dropping and the upgrade fails. Without it an upgrade
+        // after the drop AM's last count wait made a Darc the drop consensus never saw (found by the protocol model,
+        // VERIFY-DARC1): sent to a PE that had freed its copy it was a use after free, and it could leave a PE's
+        // final wait without returning a credit, so the sender's drop hung.
         inner.local_cnt.fetch_add(1, Ordering::SeqCst);
         let id = inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
         if inner.valid.load(Ordering::SeqCst)
             && inner.generation.load(Ordering::SeqCst) == self.generation
+            && !inner.drop_started()
         {
             Some(Darc {
                 inner: self.inner.clone(),
@@ -570,6 +607,16 @@ impl<T> WeakDarc<T> {
             let cnt = inner.local_cnt.fetch_sub(1, Ordering::SeqCst);
             if cnt == 0 {
                 panic!("darc dropped too many times");
+            }
+            // The increment above may have kept a Darc that arrived from another PE from being the last local
+            // reference when it was dropped, so its remote reference was not reported finished then; report it now,
+            // as `Drop for Darc` does for the last local reference (DARC-UPG2). The allocation is still mapped: this
+            // WeakDarc keeps it (`weak_local_cnt`), and after the free every count is zero, so nothing is sent.
+            if cnt == 1
+                && (0..inner.ref_cnt_slice.len())
+                    .any(|pe| inner.ref_cnt_slice.atomic_load_usize(pe, Ordering::SeqCst) > 0)
+            {
+                inner.send_finished();
             }
             None
         }
@@ -624,6 +671,36 @@ impl<T> crate::active_messaging::DarcSerde for Darc<T> {
     }
 }
 
+/// The first line of the warning `wait_on_state` prints while it waits: the Darc, this PE, the state waited for, and
+/// the PEs whose mode word has not reached it yet (team ranks).
+fn darc_stall_warning(
+    uid: (u64, u64),
+    my_pe: usize,
+    state: DarcMode,
+    modes: &[Result<DarcMode, u64>],
+    waited_s: f64,
+) -> String {
+    let lagging: Vec<usize> = modes
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| **m != Ok(state))
+        .map(|(pe, _)| pe)
+        .collect();
+    format!(
+        "[{my_pe}][WARNING] -- Potential deadlock detected: Darc {uid:?} on PE {my_pe} has waited {waited_s:.0} s for \
+         every PE to reach state {state:?}; PEs not there yet (team ranks): {lagging:?}, states by PE: {modes:?}. Still \
+         waiting: the runtime is waiting for all remaining references to this distributed object to be dropped."
+    )
+}
+
+/// The current values of a Darc counter array (`ref_cnt_slice` and the like), read atomically: other threads of this PE
+/// update them atomically, and peers put into some of them (DARC-REVIEW1 C6; a plain read is a data race).
+fn load_counts(slice: &CommSlice<usize>) -> Vec<usize> {
+    (0..slice.len())
+        .map(|pe| slice.atomic_load_usize(pe, Ordering::SeqCst))
+        .collect()
+}
+
 #[lamellar_prof::prof]
 impl<T: 'static> DarcInner<T> {
     /// `block_on_outstanding` for the `into_darc` / `into_localrw` / `into_globalrw` conversions: first marks the
@@ -640,7 +717,8 @@ impl<T: 'static> DarcInner<T> {
     /// but the weak handles taken before it stay invalid: conservative, and only after a cancelled collective.
     pub(crate) async fn block_on_conversion(inner: DarcCommPtr<T>, state: DarcMode) {
         inner.generation.fetch_or(1, Ordering::SeqCst);
-        DarcInner::block_on_outstanding(inner, state, 0).await;
+        // the one remaining local reference is the converting handle
+        DarcInner::block_on_outstanding(inner, state, 1).await;
     }
 
     /// `block_on_conversion` without its closing team barrier, for a conversion whose new item other PEs reach
@@ -650,7 +728,7 @@ impl<T: 'static> DarcInner<T> {
     /// barrier count is the same as for the other conversions: the one skipped here is the one awaited after.
     pub(crate) async fn block_on_conversion_unreleased(inner: DarcCommPtr<T>, state: DarcMode) {
         inner.generation.fetch_or(1, Ordering::SeqCst);
-        DarcInner::block_on_outstanding_inner(inner, state, 0, false).await;
+        DarcInner::block_on_outstanding_inner(inner, state, 1, false).await;
     }
 
     /// The closing team barrier of `block_on_outstanding`, or of a conversion begun with
@@ -726,6 +804,15 @@ impl<T: 'static> DarcInner<T> {
         // pointer comes from the allocation's address, not from a reference, and this PE's threads only access the
         // slot atomically.
         unsafe { AtomicU64::from_ptr(p) }.store(state as u64, Ordering::SeqCst);
+    }
+
+    /// Whether the drop of this Darc has started on this PE: its own mode slot is Dropping or Dropped. Only this PE
+    /// writes that slot (atomically, `set_dropping` and the drop AM), and it never leaves those two states (C4).
+    fn drop_started(&self) -> bool {
+        matches!(
+            self.mode_slice.load_mode(self.my_pe),
+            DarcMode::Dropping | DarcMode::Dropped
+        )
     }
 
     fn set_dropping(&self) -> DarcMode {
@@ -815,75 +902,61 @@ impl<T: 'static> DarcInner<T> {
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
+    /// Waits until every PE's mode word is `state`. Meanwhile, whenever exactly `local_refs` local references are left
+    /// (the same count `block_on_outstanding` waits for, see there), reports the references received from other PEs
+    /// as finished: none of them is alive on this PE any more.
+    ///
+    /// It only ever waits: if the wait lasts `warn_after` seconds it prints a warning naming the PEs that have not
+    /// reached `state`, again every `warn_after` seconds while it lasts. (It used to give up after half the deadlock
+    /// timeout and start a RestartDrop round, which each PE decided on its own, so a PE that had already finished
+    /// could be left out of the restarted barriers: DARC-REVIEW1 C4.)
     async fn wait_on_state(
         // inner: WrappedInner<T>,
         inner: DarcCommPtr<T>,
         state: DarcMode,
-        extra_cnt: usize,
-        reset: bool,
-    ) -> bool {
+        local_refs: usize,
+        warn_after: f64,
+    ) {
         let team = inner.rt_team();
         let rdma = team.lamellae.comm();
         rdma.thread_flush();
+        let start = std::time::Instant::now();
+        let mut last_warning = start;
         // Each PE's mode word is written by that PE over the network; poll it atomically (CORE-9 / H-15), never
         // through a plain reference that the compiler may read once and hoist out of the loop.
         for pe in 0..inner.mode_slice.len() {
-            let mut timer = std::time::Instant::now();
             while inner.mode_slice.load_mode(pe) != state {
-                if inner.local_cnt.load(Ordering::SeqCst) == 1 + extra_cnt {
+                if inner.local_cnt.load(Ordering::SeqCst) == local_refs {
                     join_all(inner.send_finished()).await;
                 }
-                if !reset && timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
+                if last_warning.elapsed().as_secs_f64() > warn_after {
                     println!(
-                        "[{:?}][{:?}][WARNING] -- Potential deadlock detected.\n\
-                        The runtime is currently waiting for all remaining references to this distributed object to be dropped.\n\
-                        The object is likely a {:?} with {:?} remaining local references and {:?} remaining remote references, ref cnts by pe {:?}\n\
+                        "{}\n\
+                        This PE has {:?} local references and {:?} references held by other PEs, received references by \
+                        PE {:?}.\n\
                         An example where this can occur can be found at https://docs.rs/lamellar/latest/lamellar/array/struct.ReadOnlyArray.html#method.into_local_lock\n\
                         The deadlock timeout can be set via the LAMELLAR_DEADLOCK_WARNING_TIMEOUT environment variable, the current timeout is {} seconds\n\
                         To view backtrace set RUST_LIB_BACKTRACE=1\n\
                         {}",
-                        inner.my_pe,
-                        std::thread::current().id(),
-                        inner.mode_slice.load_modes(),
+                        darc_stall_warning(
+                            inner.uid,
+                            inner.my_pe,
+                            state,
+                            &inner.mode_slice.load_modes(),
+                            start.elapsed().as_secs_f64()
+                        ),
                         inner.local_cnt.load(Ordering::SeqCst),
                         inner.dist_cnt.load(Ordering::SeqCst),
-                        inner.ref_cnt_slice,
+                        load_counts(&inner.ref_cnt_slice),
                         config().deadlock_warning_timeout,
                         std::backtrace::Backtrace::capture()
                     );
-                    timer = std::time::Instant::now();
-                }
-                if reset && timer.elapsed().as_secs_f64() > config().deadlock_warning_timeout / 2.0
-                {
-                    println!(
-                        "[{:?}][{:?}][WARNING] -- Sending RestartDrop.\n\
-                        The runtime is currently waiting for all remaining references to this distributed object to be dropped. The object is likely a {:?}\n\
-                         with {:?} remaining local references and {:?} remaining remote references, ref cnts by pe {:?}\n\
-                        To view backtrace set RUST_LIB_BACKTRACE=1\n\
-                        {}",
-                        inner.my_pe,
-                        std::thread::current().id(),
-                        inner.mode_slice.load_modes(),
-                        inner.local_cnt.load(Ordering::SeqCst),
-                        inner.dist_cnt.load(Ordering::SeqCst),
-                        inner.ref_cnt_slice,
-                        std::backtrace::Backtrace::capture()
-                    );
-                    return false;
-                }
-                if reset
-                    && inner
-                        .mode_slice
-                        .load_modes()
-                        .contains(&Ok(DarcMode::RestartDrop))
-                {
-                    return false;
+                    last_warning = std::time::Instant::now();
                 }
                 rdma.thread_flush();
                 crate::utils::yield_now().await;
             }
         }
-        true
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
@@ -920,8 +993,16 @@ impl<T: 'static> DarcInner<T> {
     }
 
     //#[tracing::instrument(skip_all, level = "debug")]
-    async fn block_on_outstanding(inner: DarcCommPtr<T>, state: DarcMode, extra_cnt: usize) {
-        DarcInner::block_on_outstanding_inner(inner, state, extra_cnt, true).await;
+    /// Waits, collectively, until no reference to this Darc is left anywhere except the `local_refs` local ones the
+    /// caller accounts for on each PE, and then puts every PE in `state`.
+    ///
+    /// `local_refs` is the exact number of local `Darc`s that legitimately outlive the wait on this PE: 1 for a
+    /// conversion (the converting handle), 0 for the drop of an ordinary Darc (the drop AM holds none), and for a team
+    /// Darc, which points to itself, also the `team` clone this function holds (DARC-REVIEW1 C1). Any other live local
+    /// Darc, e.g. one held by a running AM that may still send it to another PE, keeps every PE waiting: the
+    /// consensus loop below only starts an iteration once this PE is down to `local_refs`.
+    async fn block_on_outstanding(inner: DarcCommPtr<T>, state: DarcMode, local_refs: usize) {
+        DarcInner::block_on_outstanding_inner(inner, state, local_refs, true).await;
     }
 
     /// `block_on_outstanding`; with `last_barrier` false it returns before its closing team barrier, which the
@@ -929,7 +1010,7 @@ impl<T: 'static> DarcInner<T> {
     async fn block_on_outstanding_inner(
         inner: DarcCommPtr<T>,
         state: DarcMode,
-        extra_cnt: usize,
+        local_refs: usize,
         last_barrier: bool,
     ) {
         trace!(
@@ -951,7 +1032,7 @@ impl<T: 'static> DarcInner<T> {
                 inner.as_ptr(),
                 inner.mode_slice.as_ptr(),
             );
-            while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
+            while inner.local_cnt.load(Ordering::SeqCst) > local_refs {
                 crate::utils::yield_now().await;
             }
             // SAFETY: `index_addr` bounds-checks `my_pe` and yields the address of this PE's mode slot inside the Darc's registered allocation, which is aligned and live; `DarcMode` is `repr(u64)`, so the slot is a `u64`; the pointer comes from the allocation's address, not from a reference, and the slot is only accessed atomically.
@@ -978,10 +1059,10 @@ impl<T: 'static> DarcInner<T> {
                 barrier_id,
                 inner.as_ref(),
                 inner.local_cnt.load(Ordering::SeqCst),
-                extra_cnt
+                local_refs
             );
 
-            while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
+            while inner.local_cnt.load(Ordering::SeqCst) > local_refs {
                 crate::utils::yield_now().await;
             }
             trace!(
@@ -990,7 +1071,7 @@ impl<T: 'static> DarcInner<T> {
                 barrier_id,
                 inner.as_ref(),
                 inner.local_cnt.load(Ordering::SeqCst),
-                extra_cnt + 1
+                local_refs
             );
             join_all(inner.send_finished()).await;
 
@@ -999,9 +1080,13 @@ impl<T: 'static> DarcInner<T> {
                 std::thread::current().id(),
                 inner.as_ref()
             );
-            if !Self::wait_on_state(inner.clone(), orig_state, extra_cnt, false).await {
-                panic!("deadlock waiting for original state");
-            }
+            Self::wait_on_state(
+                inner.clone(),
+                orig_state,
+                local_refs,
+                config().deadlock_warning_timeout,
+            )
+            .await;
             // SAFETY: `inner.barrier` points to a live barrier created at Darc construction and kept until the Darc is freed.
             let barrier_fut = unsafe { inner.barrier.as_ref().unwrap().async_barrier() };
             barrier_fut.await;
@@ -1012,32 +1097,6 @@ impl<T: 'static> DarcInner<T> {
             );
 
             while outstanding_refs {
-                if inner
-                    .mode_slice
-                    .load_modes()
-                    .contains(&Ok(DarcMode::RestartDrop))
-                {
-                    Self::broadcast_state(inner.clone(), team.clone(), DarcMode::RestartDrop).await;
-                    if !(Self::wait_on_state(
-                        inner.clone(),
-                        DarcMode::RestartDrop,
-                        extra_cnt,
-                        false,
-                    )
-                    .await)
-                    {
-                        panic!("deadlock");
-                    }
-                    Self::broadcast_state(inner.clone(), team.clone(), orig_state).await;
-                    Box::pin(DarcInner::block_on_outstanding_inner(
-                        inner.clone(),
-                        state,
-                        extra_cnt,
-                        last_barrier,
-                    ))
-                    .await;
-                    return;
-                }
                 trace!(
                     "[{:?}] starting block_on loop iteration barrier_id: {:?} {:?}",
                     std::thread::current().id(),
@@ -1054,7 +1113,7 @@ impl<T: 'static> DarcInner<T> {
                         .atomic_store_usize(pe, 0, Ordering::SeqCst);
                 }
                 let old_barrier_id = barrier_id; //we potentially will set barrier_id to 0 but want to maintiain the previously highest value
-                while inner.local_cnt.load(Ordering::SeqCst) > 1 + extra_cnt {
+                while inner.local_cnt.load(Ordering::SeqCst) > local_refs {
                     crate::utils::yield_now().await;
                 }
                 join_all(inner.send_finished()).await;
@@ -1067,7 +1126,7 @@ impl<T: 'static> DarcInner<T> {
                     inner.as_ref()
                 );
 
-                let old_ref_cnts = inner.total_ref_cnt_slice.to_vec();
+                let old_ref_cnts = load_counts(&inner.total_ref_cnt_slice);
                 let old_local_cnt = inner.total_local_cnt.load(Ordering::SeqCst);
                 let old_dist_cnt = inner.total_dist_cnt.load(Ordering::SeqCst);
 
@@ -1118,9 +1177,15 @@ impl<T: 'static> DarcInner<T> {
                 outstanding_refs |= old_dist_cnt != inner.total_dist_cnt.load(Ordering::SeqCst);
 
                 let mut barrier_sum = 0;
-                for pe in 0..inner.num_pes {
-                    outstanding_refs |= old_ref_cnts[pe] != inner.total_ref_cnt_slice[pe];
-                    barrier_sum += inner.mode_ref_cnt_slice[pe];
+                for (pe, old_ref_cnt) in old_ref_cnts.iter().enumerate() {
+                    outstanding_refs |= *old_ref_cnt
+                        != inner
+                            .total_ref_cnt_slice
+                            .atomic_load_usize(pe, Ordering::SeqCst);
+                    // written by peers' puts, completed before the barrier above
+                    barrier_sum += inner
+                        .mode_ref_cnt_slice
+                        .atomic_load_usize(pe, Ordering::SeqCst);
                 }
                 outstanding_refs |= barrier_sum != old_dist_cnt;
 
@@ -1211,23 +1276,15 @@ impl<T: 'static> DarcInner<T> {
                 std::thread::current().id(),
                 inner.mode_slice.load_modes()
             );
-            if !Self::wait_on_state(inner.clone(), state, extra_cnt, true).await {
-                Self::broadcast_state(inner.clone(), team.clone(), DarcMode::RestartDrop).await;
-                if !(Self::wait_on_state(inner.clone(), DarcMode::RestartDrop, extra_cnt, false)
-                    .await)
-                {
-                    panic!("deadlock");
-                }
-                Self::broadcast_state(inner.clone(), team.clone(), orig_state).await;
-                Box::pin(DarcInner::block_on_outstanding_inner(
-                    inner.clone(),
-                    state,
-                    extra_cnt,
-                    last_barrier,
-                ))
-                .await;
-                return;
-            }
+            // every PE has put `state` (or is about to): waits only for the puts to land; a stall here is a lost or
+            // stuck put, reported at half the deadlock timeout (where this used to start a RestartDrop round)
+            Self::wait_on_state(
+                inner.clone(),
+                state,
+                local_refs,
+                config().deadlock_warning_timeout / 2.0,
+            )
+            .await;
 
             if last_barrier {
                 Self::conversion_barrier(inner).await;
@@ -1304,7 +1361,7 @@ impl<T: 'static> fmt::Debug for DarcInner<T> {
         // raw count: the WeakDarcs plus 1 until the drop AM has freed the item
         write!(f, "wc: {:?} ", self.weak_local_cnt.load(Ordering::SeqCst))?;
         write!(f, "gen: {:?} ", self.generation.load(Ordering::SeqCst))?;
-        write!(f, "ref_cnt: {:?} ", self.ref_cnt_slice.as_slice())?;
+        write!(f, "ref_cnt: {:?} ", load_counts(&self.ref_cnt_slice))?;
         write!(
             f,
             "am_cnt ({:?},{:?}) ",
@@ -1483,12 +1540,9 @@ impl<T> Darc<T> {
 
     #[lamellar_prof::prof]
     pub(crate) async fn into_inner(self) -> T {
-        DarcInner::block_on_outstanding(
-            self.inner.clone(),
-            DarcMode::Dropped,
-            1, //extra cnt
-        )
-        .await;
+        // two local references remain: this handle, and the clone of the team Darc that `block_on_outstanding` holds,
+        // which is this same Darc (the only caller is world teardown, on the world team's Darc)
+        DarcInner::block_on_outstanding(self.inner.clone(), DarcMode::Dropped, 2).await;
         trace!("into_inner after block on outstanding {:?}", self.id);
         let this = std::mem::ManuallyDrop::new(self);
         // SAFETY: `item` came from `Box::into_raw` and this consumes the Darc (ManuallyDrop) so ownership is reclaimed exactly once.
@@ -1867,8 +1921,9 @@ impl<T: Send + Sync> Darc<T> {
         Ok(d)
     }
 
+    /// `DarcInner::block_on_outstanding` for this handle plus `extra_cnt` other local references the caller holds.
     pub(crate) async fn block_on_outstanding(self, state: DarcMode, extra_cnt: usize) {
-        DarcInner::block_on_outstanding(self.inner.clone(), state, extra_cnt).await;
+        DarcInner::block_on_outstanding(self.inner.clone(), state, 1 + extra_cnt).await;
     }
 
     #[doc(alias = "Collective")]
@@ -2024,7 +2079,7 @@ macro_rules! launch_drop {
     ($mode:ty, $inner:ident, $inner_ptr:expr) => {{
         trace!("launching drop task as {}", stringify!($mode));
         let team = $inner.darc_rt_team();
-        // let rdma = team.lamellae.comm();
+        let rdma = team.lamellae.comm();
         for pe in team.arch.team_iter() {
             if pe == team.world_pe {
                 // `set_dropping` already stored Dropping in this PE's own slot, atomically (another thread may update
@@ -2044,6 +2099,12 @@ macro_rules! launch_drop {
             // so element `my_pe` (this PE's team rank) is in range and aligned, and the target PE comes from the team's
             // arch. Each element has one writer PE (its rank), whose own threads write it atomically; put by value.
             unsafe { $inner.mode_slice.put_unmanaged::<DarcMode>(dropping, pe, $inner.my_pe) };
+        }
+        // Complete the puts on this thread, as `broadcast_state` does (DARC-REVIEW1 C7): on a backend whose
+        // completions are per thread they were otherwise only completed whenever this thread next made progress,
+        // which a user thread may never do, while the other PEs' drop AMs wait for this mode word.
+        if $inner.num_pes > 1 {
+            rdma.thread_wait();
         }
         team.team_counters.inc_outstanding(1);
         team.world_counters.inc_outstanding(1); //ensure we don't trigger any warnings in wait all
@@ -2077,7 +2138,9 @@ impl<T: 'static> Drop for Darc<T> {
         if cnt == 1 {
             trace!("last local darc ref dropped on pe {:?}", inner.my_pe);
             //we are currently the last local ref, if it increases again it must mean someone else has come in and we can probably let them worry about cleaning up...
-            if self.inner().ref_cnt_slice.iter().any(|&x| x > 0) {
+            if (0..inner.ref_cnt_slice.len())
+                .any(|pe| inner.ref_cnt_slice.atomic_load_usize(pe, Ordering::SeqCst) > 0)
+            {
                 //if we have received and accesses from remote pes, send we are finished
                 trace!(
                     "last local darc ref dropped on pe {:?} need to send finished.",
@@ -2365,9 +2428,14 @@ impl LamellarAM for DroppedWaitAM {
         //if we are the world team we need to account for the extra refs for the world and team darcs available in the am
         //as well as the refs stored in the underlying am handles
         let extra_cnt = if is_world_team { 6 } else { 0 };
+        // The local references that remain during the consensus: none for an ordinary Darc (this AM holds only the
+        // erased pointer), and for a team Darc, which points to itself, the ones above plus the `team` clone that
+        // `block_on_outstanding` holds (DARC-REVIEW1 C1: this used to be `1 + extra_cnt` for every Darc, so a PE whose
+        // last reference was inside a running AM agreed the Darc was unused, and the others freed it under that AM).
+        let local_refs = if is_world_team { extra_cnt + 1 } else { 0 };
 
         let block_on_fut =
-            { DarcInner::block_on_outstanding(self.inner.clone(), DarcMode::Dropped, extra_cnt) };
+            { DarcInner::block_on_outstanding(self.inner.clone(), DarcMode::Dropped, local_refs) };
         block_on_fut.await;
 
         trace!(
@@ -2395,8 +2463,8 @@ impl LamellarAM for DroppedWaitAM {
                         std::thread::current().id(),
                         self.inner.mode_slice.load_modes(),
                         self.inner.local_cnt.load(Ordering::SeqCst),
-                        self.inner.ref_cnt_slice.as_slice(),
                         self.inner.dist_cnt.load(Ordering::SeqCst),
+                        load_counts(&self.inner.ref_cnt_slice),
                         config().deadlock_warning_timeout,
                         std::backtrace::Backtrace::capture()
                     );
@@ -2423,8 +2491,8 @@ impl LamellarAM for DroppedWaitAM {
                     std::thread::current().id(),
                     self.inner.mode_slice.load_modes(),
                     self.inner.local_cnt.load(Ordering::SeqCst),
-                    self.inner.ref_cnt_slice.as_slice(),
                     self.inner.dist_cnt.load(Ordering::SeqCst),
+                    load_counts(&self.inner.ref_cnt_slice),
                     config().deadlock_warning_timeout,
                     std::backtrace::Backtrace::capture()
                 );
@@ -2565,11 +2633,31 @@ impl<T> From<__NetworkDarc> for Darc<T> {
     }
 }
 
-impl Darc<()> {
-    /// Resolves a received handle only to update the Darc's reference counts, without the item-type check: the
-    /// runtime's result paths do this for every Darc in a returned value, whatever its item type.
-    pub(crate) fn from_network_darc_untyped(ndarc: __NetworkDarc) -> Self {
-        Darc::from_network_darc(ndarc, false).unwrap_or_else(|e| darc_type_mismatch(e))
+impl __NetworkDarc {
+    /// Accounts for a Darc handle in an AM result that the runtime discards without decoding (the request's handle
+    /// was dropped before the result arrived): the reference the sender counted for it is recorded as received from
+    /// the sender and released at once, as if a Darc had been decoded from it and dropped.
+    ///
+    /// Done on the counts directly (DARC-REVIEW1 C3): this used to decode the handle as a `Darc<()>` and drop it, and
+    /// that drop, when it was the last local reference, could win the race with a concurrent drop of the real Darc
+    /// and launch the drop AM with the item operations of `()` (the item then leaked without its destructor).
+    ///
+    /// The remote reference goes in before the local count is read, and `Drop for Darc` takes the local count down
+    /// before reading the remote ones (all SeqCst), so either this sees no local Darc and reports the reference
+    /// finished here, or the drop of the last local Darc (or the drop AM's waits) reports it.
+    pub(crate) fn release_unclaimed(self) {
+        let inner: DarcCommPtr<()> = DarcCommPtr {
+            alloc: Darc::<()>::network_darc_alloc(&self, false)
+                .unwrap_or_else(|e| darc_type_mismatch(e)),
+            _phantom: PhantomData,
+        };
+        // a change the drop consensus must see, as for a decoded Darc
+        inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
+        inner.inc_pe_ref_count(self.orig_team_pe, 1);
+        if inner.local_cnt.load(Ordering::SeqCst) == 0 {
+            // `DarcInner<()>` view of the header: `send_finished` reads only `T`-independent fields (see `DroppedWaitAM`)
+            inner.send_finished();
+        }
     }
 }
 
@@ -2581,10 +2669,39 @@ impl<T> Darc<T> {
         ndarc: __NetworkDarc,
         check_type: bool,
     ) -> Result<Self, DarcTypeMismatch> {
+        let alloc = Self::network_darc_alloc(&ndarc, check_type)?;
+        trace!("found alloc: {:?}", alloc);
+        let inner = DarcCommPtr {
+            alloc,
+            _phantom: PhantomData,
+        };
+        trace!("inner: {:?}", inner.as_ref());
+        // The local count before the remote reference (DARC-REVIEW1 C1). This is the second half of the C1 fix and
+        // is needed on its own, besides the exact count in `block_on_outstanding`: with the remote reference first,
+        // a drop-consensus iteration can see it, repeat, and report it finished (`send_finished` sees no local
+        // Darc) while the `local_cnt` increment lands after the next count wait but before the snapshot, so the
+        // consensus ends with this Darc alive and it can later be sent to a PE that has freed it.
+        inner.local_cnt.fetch_add(1, Ordering::SeqCst);
+        let id = inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
+        inner.inc_pe_ref_count(ndarc.orig_team_pe, 1);
+        trace!(target:"darc_clone","darc from network darc id: {} {:?}", id, inner.as_ref());
+
+        Ok(Darc {
+            inner,
+            src_pe: ndarc.orig_team_pe,
+            id,
+        })
+    }
+
+    /// The local allocation of the Darc a received handle refers to. With `check_type` it fails when the Darc's item
+    /// type on this PE is not `T`. Touches no count.
+    fn network_darc_alloc(
+        ndarc: &__NetworkDarc,
+        check_type: bool,
+    ) -> Result<CommAlloc, DarcTypeMismatch> {
         if let Some(lamellae) = LAMELLAES.read().get(&ndarc.backend) {
             trace!(target: "lamellae_debug", "creating darc from network darc lamellae cnt: {:?} ", Arc::strong_count(lamellae));
-            // resolve by identity: the sender's address alone can match a stale table entry (see `LIVE_DARCS`);
-            // fall back to the address translation for a Darc that is not registered here
+            // resolve by identity: the sender's address alone can match a stale table entry (see `LIVE_DARCS`)
             let live = {
                 let live_darcs = LIVE_DARCS.read();
                 match live_darcs.get(&ndarc.uid) {
@@ -2604,33 +2721,25 @@ impl<T> Darc<T> {
                     None => None,
                 }
             };
+            // Every Darc, team Darcs included, is registered on every member PE before `Darc::new` returns on any of
+            // them (its closing barrier), and stays registered until it is freed on this PE, which every PE agrees to
+            // only when no reference is left anywhere. So a handle that is not registered here refers to a Darc this
+            // PE has already freed (a protocol bug), or to none at all. This used to fall back to translating the
+            // sender's address, which resolved such a handle to whatever now lives at that address (DARC-REVIEW1 C2).
             let local_addr = match live {
                 Some(addr) => CommAllocAddr(addr),
-                None => lamellae
-                    .comm()
-                    .local_addr(ndarc.orig_world_pe, ndarc.inner_addr.0),
+                None => panic!(
+                    "a Darc handle (uid {:?}) sent by PE {} arrived on PE {} after that Darc was freed here, or it was \
+                     never a Darc of this world; this is a bug in the Darc reference counting, please report it",
+                    ndarc.uid,
+                    ndarc.orig_world_pe,
+                    lamellae.comm().my_pe()
+                ),
             };
-            let alloc = lamellae
+            Ok(lamellae
                 .comm()
                 .get_alloc_cloned(local_addr)
-                .expect("alloc should be valid on remote PE");
-
-            trace!("found alloc: {:?}", alloc);
-            let inner = DarcCommPtr {
-                alloc,
-                _phantom: PhantomData,
-            };
-            trace!("inner: {:?}", inner.as_ref());
-            inner.inc_pe_ref_count(ndarc.orig_team_pe, 1);
-            inner.local_cnt.fetch_add(1, Ordering::SeqCst);
-            let id = inner.total_local_cnt.fetch_add(1, Ordering::SeqCst);
-            trace!(target:"darc_clone","darc from network darc id: {} {:?}", id, inner.as_ref());
-
-            Ok(Darc {
-                inner,
-                src_pe: ndarc.orig_team_pe,
-                id,
-            })
+                .expect("alloc should be valid on remote PE"))
         } else {
             println!(
                 "ndarc: 0x{:x} {:?} {:?} {:?} ",

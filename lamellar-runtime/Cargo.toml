@@ -544,6 +544,30 @@ name = "globalrw_conversion_lock_test"
 path = "tests/darc/globalrw_conversion_lock_test.rs"
 
 [[example]]
+name = "globalrw_into_after_guard_test"
+path = "tests/darc/globalrw_into_after_guard_test.rs"
+
+[[example]]
+name = "global_lock_spawn_ops_test"
+path = "tests/array/global_lock_spawn_ops_test.rs"
+
+[[example]]
+name = "darc_drop_inflight_test"
+path = "tests/darc/darc_drop_inflight_test.rs"
+
+[[example]]
+name = "darc_am_return_test"
+path = "tests/darc/darc_am_return_test.rs"
+
+[[example]]
+name = "darc_drop_stall_test"
+path = "tests/darc/darc_drop_stall_test.rs"
+
+[[example]]
+name = "darc_upgrade_drop_test"
+path = "tests/darc/darc_upgrade_drop_test.rs"
+
+[[example]]
 name = "add_test"
 path = "tests/array/arithmetic_ops/add_test.rs"
 
@@ -931,6 +955,14 @@ name = "put_latency"
 path = "examples/bandwidths/put_latency.rs"
 
 [[example]]
+name = "rdma_op_latency"
+path = "examples/bandwidths/rdma_op_latency.rs"
+
+[[example]]
+name = "issue_gate_bench"
+path = "examples/bandwidths/issue_gate_bench.rs"
+
+[[example]]
 name = "am_bw"
 path = "examples/bandwidths/am_bw.rs"
 
@@ -1228,6 +1260,14 @@ path = "examples/rdma_examples/get_staging_check.rs"
 [[example]]
 name = "get_drop_in_flight"
 path = "examples/rdma_examples/get_drop_in_flight.rs"
+
+[[example]]
+name = "wait_starvation_check"
+path = "examples/rdma_examples/wait_starvation_check.rs"
+
+[[example]]
+name = "drop_dead_peer_check"
+path = "examples/rdma_examples/drop_dead_peer_check.rs"
 
 [[example]]
 name = "rdma_am"

@@ -1,5 +1,5 @@
 //! Harness for `tests/darc/globalrw_conversion_lock_test.rs` (GRWD-DROP1). Builds and runs the example on 1, 2 and 4
-//! PEs at 2 and 4 threads per PE (not 1: GRWD-T1, see the example). Before the fix a lock AM sent right after
+//! PEs at 1, 2 and 4 threads per PE (1 since the GRWD-T1 fix). Before the fix a lock AM sent right after
 //! `into_globalrw` could reach the lock-owner PE before that PE had put its `DistRwLock` in place, and read the old
 //! item as the lock.
 
@@ -40,7 +40,7 @@ fn run(pes: usize, threads: usize) {
 #[test]
 #[serial]
 fn globalrw_lock_right_after_conversion_1pe() {
-    for threads in [2, 4] {
+    for threads in [1, 2, 4] {
         run(1, threads);
     }
 }
@@ -48,7 +48,7 @@ fn globalrw_lock_right_after_conversion_1pe() {
 #[test]
 #[serial]
 fn globalrw_lock_right_after_conversion_2pe() {
-    for threads in [2, 4] {
+    for threads in [1, 2, 4] {
         run(2, threads);
     }
 }
@@ -56,7 +56,7 @@ fn globalrw_lock_right_after_conversion_2pe() {
 #[test]
 #[serial]
 fn globalrw_lock_right_after_conversion_4pe() {
-    for threads in [2, 4] {
+    for threads in [1, 2, 4] {
         run(4, threads);
     }
 }

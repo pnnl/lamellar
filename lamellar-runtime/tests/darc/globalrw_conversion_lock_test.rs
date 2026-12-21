@@ -10,8 +10,8 @@
 //! GlobalRwDarc and at once takes a read, write or collective write lock, checks the value, drops everything, then
 //! `wait_all` and `barrier`. `GRWD_ITERS` sets the number of rounds (default 30, 6 conversions each).
 //!
-//! Needs at least 2 threads per PE: at one thread a PE can hang in `into_darc` or `wait_all` right after a write
-//! guard's drop, before or after this fix (a separate bug, GRWD-T1).
+//! Runs at any thread count. (At one thread per PE it used to hang in `into_darc` or `wait_all` right after a write
+//! guard's drop, a separate bug, GRWD-T1, now fixed and checked by globalrw_into_after_guard_test.rs.)
 //!
 //! Run with e.g. `./globalrw_conversion_lock_test -- --pes 4 --threads-per-pe 4`.
 

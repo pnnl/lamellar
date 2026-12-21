@@ -8,6 +8,7 @@ pub(crate) mod command_queues_put_eager;
 pub(crate) mod command_queues_put_slots;
 pub(crate) mod fi_provider;
 pub(crate) mod local_lamellae;
+pub(crate) mod shm_job_token;
 pub(crate) mod shm_sweep;
 pub(crate) mod shmem_dist_emu_lamellae;
 pub(crate) mod shmem_lamellae;

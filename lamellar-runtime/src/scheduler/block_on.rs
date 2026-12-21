@@ -25,7 +25,9 @@
 //!   still be used on any thread (an active message completing on a worker wakes the future, and with
 //!   `ROFI_WAIT_TIMEOUT_MS` the peer watchdog thread wakes the waker that `PeerWatched` registered, see
 //!   `lamellae::comm`); they only store into the slot. The wait loop on the calling thread takes the `Runnable` from the slot and runs it, and otherwise helps
-//!   the executor (`exec_task`, which also drives network progress), as before. A one-entry slot is enough because
+//!   the executor (`exec_task`, which also drives network progress), as before. It also helps once after a run in
+//!   which the future woke itself (a yield), so a future that waits by yielding cannot keep the thread from the work
+//!   it waits for (GRWD-T1: on the single-thread executor nothing else would run it). A one-entry slot is enough because
 //!   async_task never has more than one `Runnable` per task; a `Runnable` holds no reference to the future's
 //!   contents, so moving it into the slot from a waking thread is not "using" it.
 //! - **An end-the-process guard.** If a panic unwinds out of `block_on` while the task is still live (neither
@@ -134,13 +136,23 @@ pub(crate) fn block_on_local<F: Future>(
     let waker = runnable.waker();
     {
         let _guard = EndProcessIfLive(&task);
-        runnable.run();
+        // `run` returns true when the future woke itself while it ran (it yielded, e.g. `yield_now` in a wait
+        // loop): its Runnable is back in the slot at once, so help once before running it again. Otherwise a
+        // future that waits by yielding never lets the wait loop help, and on the single-thread executor (one
+        // thread per PE) the work it waits for (an unlock AM, network progress) never runs (GRWD-T1).
+        let mut yielded = runnable.run();
         while !task.is_finished() {
+            if yielded {
+                help();
+            }
             match slot.take() {
                 Some(runnable) => {
-                    runnable.run();
+                    yielded = runnable.run();
                 }
-                None => help(),
+                None => {
+                    yielded = false;
+                    help();
+                }
             }
         }
     }

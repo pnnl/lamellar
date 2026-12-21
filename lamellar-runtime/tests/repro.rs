@@ -355,6 +355,54 @@ fn core2_darc_deserialize_as_different_type_is_rejected() {
     );
 }
 
+/// DARC-REVIEW1 C2: a Darc handle that arrives after its Darc was freed on the receiving PE must be refused with a
+/// clear error. The handle used to be resolved by translating the sender's address when the Darc's identity was no
+/// longer registered, which panicked with "alloc should be valid" if nothing lived at that address any more and
+/// silently returned whatever Darc did (here the newer one, allocated after the first was freed) otherwise. Bytes of a
+/// dropped Darc stand in for such a late handle (the serde impls do no reference counting).
+#[test]
+fn darc_review1_c2_stale_darc_handle_is_rejected() {
+    let finished = finishes_within(Duration::from_secs(30), || {
+        let world = local_world();
+        let old = Darc::new(world, 11usize).block().expect("Darc::new");
+        let bytes =
+            bincode::serde::encode_to_vec(&old, bincode::config::legacy()).expect("serialize");
+        drop(old);
+        world.wait_all(); // the drop AM has freed the first Darc
+        // a same-sized Darc, which may well get the freed address
+        let newer = Darc::new(world, 22usize).block().expect("Darc::new");
+        let decoded = std::panic::catch_unwind(|| {
+            let d: Result<(Darc<usize>, usize), _> =
+                bincode::serde::decode_from_slice(&bytes, bincode::config::legacy());
+            d.map(|(d, _)| {
+                let v = *d;
+                std::mem::forget(d); // whatever it resolved to, do not let a drop touch its counts
+                v
+            })
+        });
+        match decoded {
+            Ok(Ok(v)) => panic!("a handle to a freed Darc resolved to a live Darc with item {v}"),
+            Ok(Err(e)) => {
+                panic!("a handle to a freed Darc was refused, but not as a stale handle: {e}")
+            }
+            Err(payload) => {
+                let msg = panic_text(payload);
+                assert!(
+                    msg.contains("after that Darc was freed here"),
+                    "a handle to a freed Darc panicked with an unclear message: {msg}"
+                );
+            }
+        }
+        assert_eq!(*newer, 22);
+        drop(newer);
+        world.wait_all();
+    });
+    assert!(
+        finished,
+        "the stale-handle check did not complete within 30 s"
+    );
+}
+
 /// ARR-1 (reproduced) and LCH-6 (reproduced, FIXED by H-20) are properties of what compiles, so they are
 /// trybuild cases.
 ///

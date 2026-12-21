@@ -43,6 +43,25 @@ use std::task::{Context, Poll};
 ///
 /// Generally any operation on this array type will be performed via an internal runtime Active Message.
 /// Direct RDMA operations can occur if the appropriate lock is held.
+///
+/// # Performance of element-wise operations
+///
+/// Every single-element operation (`load`, `store`, `add`, `fetch_add`, `compare_exchange`, ... and their
+/// `spawn`ed forms) takes the array's global **write** lock while it runs on the target PE, even a `load`, and even
+/// on different elements. So element operations from all PEs run one at a time across the whole job, and each one
+/// first asks the lock-owner PE (team rank 0) for the lock and then tells it when it is done. Waiting requests are
+/// granted in arrival order, but with many operations in flight the total time grows with their number times this
+/// lock round trip, and every PE's operations queue behind each other's.
+///
+/// For fine-grained updates of individual elements, prefer:
+/// - an [AtomicArray][crate::array::AtomicArray] (each element updated atomically, no lock), or a
+///   [LocalLockArray][crate::array::LocalLockArray] (one lock per PE, so operations on different PEs do not wait
+///   for each other);
+/// - or the batch operations (`batch_add`, `batch_load`, ...), which take the lock once per batched message to a PE
+///   rather than once per element.
+///
+/// Use a `GlobalLockArray` where whole-array exclusive or shared access (the read and write guards) is what is
+/// needed.
 // #[lamellar_impl::AmDataRT(Clone, Debug)]
 #[derive(crate::Deserialize, crate::Serialize, Clone, Debug)]
 #[serde(bound = "T: Dist")]

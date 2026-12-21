@@ -50,7 +50,11 @@ impl ShmemDistEmuComm {
 
         #[cfg(feature = "pmi")]
         let (num_pes, my_pe, job_id) = if let Some(ref pmi) = pmi_info {
-            (pmi.ranks().len(), pmi.rank(), pmi.job_id())
+            (
+                pmi.ranks().len(),
+                pmi.rank(),
+                crate::lamellae::shm_job_token::shm_job_token_pmi(pmi),
+            )
         } else {
             Self::pe_info_from_env()
         };
@@ -113,10 +117,8 @@ impl ShmemDistEmuComm {
             Ok(val) => val.parse::<usize>().unwrap(),
             Err(_) => 0,
         };
-        let job_id = match env::var("LAMELLAR_JOB_ID") {
-            Ok(val) => val.parse::<usize>().unwrap(),
-            Err(_) => 0,
-        };
+        // T-22: the segment-name token (LAMELLAR_JOB_ID, set by oshrun, is one of its parts; no PMI session here)
+        let job_id = crate::lamellae::shm_job_token::shm_job_token("", num_pes, None);
         (num_pes, my_pe, job_id)
     }
 }

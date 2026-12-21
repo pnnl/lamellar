@@ -132,9 +132,10 @@ impl<T: AmDist> TaskGroupAmHandle<T> {
                 if let Ok(result) = decoded {
                     for darc in darcs {
                         match darc {
-                            RemotePtr::NetworkDarc(darc) => {
-                                let temp = Darc::<()>::from_network_darc_untyped(darc);
-                                temp.inc_local_cnt(1);
+                            RemotePtr::NetworkDarc(_darc) => {
+                                // The decode above counted it: `Darc`'s Deserialize takes the local and the
+                                // remote reference, one per handle, as the sender counted (DARC-REVIEW1 C3: an
+                                // extra `Darc<()>` made here counted every returned Darc twice).
                             }
                             RemotePtr::NetMemRegionHandle(_mr) => {
                                 // let temp: Arc<MemRegionHandleInner> = mr.into();
@@ -440,9 +441,10 @@ impl<T: AmDist> TaskGroupMultiAmHandle<T> {
                 if let Ok(result) = decoded {
                     for darc in darcs {
                         match darc {
-                            RemotePtr::NetworkDarc(darc) => {
-                                let temp = Darc::<()>::from_network_darc_untyped(darc);
-                                temp.inc_local_cnt(1);
+                            RemotePtr::NetworkDarc(_darc) => {
+                                // The decode above counted it: `Darc`'s Deserialize takes the local and the
+                                // remote reference, one per handle, as the sender counted (DARC-REVIEW1 C3: an
+                                // extra `Darc<()>` made here counted every returned Darc twice).
                             }
                             RemotePtr::NetMemRegionHandle(_mr) => {
                                 // let temp: Arc<MemRegionHandleInner> = mr.into();

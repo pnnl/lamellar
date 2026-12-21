@@ -59,8 +59,13 @@
 //!       connection management, the shmem xpmem free thread) sleep nearly all the time. Measured on 2 nodes with 1 and 8
 //!       PEs per node during `am_latency`: the UCX `async` thread and the `async-io` reactor 0.0-0.7% CPU each, ROFI's and
 //!       PMIx's threads 0.0%, against about 100% for each executor thread
-//!     - `LAMELLAR_LAYOUT_WARNING` - set to 0 to silence the warning, printed once per node, that a PE runs more threads than
-//!       the cores of its share. Default: on
+//!     - A PE the launcher bound keeps its binding, so a binding to fewer cores than the threads, or one that other PEs of the
+//!       node share, makes the threads compete (barriers and gets 4-1000x slower in our tests). Launch `prterun` with
+//!       `--bind-to none` (`srun --cpu-bind=none`) and let placement split the node, or bind each PE to as many cores as its
+//!       threads: `--map-by ppr:N:node:PE=<threads> --bind-to core`. On SMT machines count physical cores
+//!     - `LAMELLAR_LAYOUT_WARNING` - set to 0 to silence the layout warnings, printed once per node: that a PE runs more
+//!       threads than the cores of its share, or (instead, when it applies) that the launcher bound a PE to cores another PE of
+//!       the node shares or to fewer cores than its threads. Default: on
 //! - `LAMELLAR_HEAP_SIZE` - Specify the initial size of the Runtime "RDMAable" memory pool, in bytes or with a `K`/`M`/`G`/`T` suffix (`512M`, `4G`). Defaults to 4GB
 //!     - Internally, Lamellar utilizes memory pools of RDMAable memory for Runtime data structures (e.g. [Darcs][crate::Darc],
 //!       [OneSidedMemoryRegion][crate::memregion::OneSidedMemoryRegion],etc), aggregation buffers, and message queues.

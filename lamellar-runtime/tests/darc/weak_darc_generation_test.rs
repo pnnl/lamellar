@@ -52,9 +52,9 @@ fn main() {
         weak.upgrade().is_none(),
         "weak from before into_globalrw upgraded"
     );
-    // the value is checked through `into_darc` alone: at one thread per PE, `into_darc` right after a lock guard's
-    // drop hangs (GRWD-T1, a separate bug). (The lock-AM crash right after `into_globalrw`, GRWD-DROP1, is fixed and
-    // has its own test, globalrw_conversion_lock_test.rs.)
+    // through the lock, then `into_darc` right after the guard's drop (that hung at one thread per PE before the
+    // GRWD-T1 fix; it has its own test, globalrw_into_after_guard_test.rs)
+    assert_eq!(*grw.read().block(), val);
     assert_eq!(*grw.into_darc().block(), val);
     let weak2 = weak.clone();
     drop(weak);
