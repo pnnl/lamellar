@@ -13,12 +13,9 @@ all-features = true
 # is listed below with a reason. Re-examine each exception when the dependency is next upgraded.
 yanked = "deny"
 ignore = [
-    # Unmaintained, no known vulnerability. Used by the runtime's internal macros; a drop-in fork
-    # (`pastey`) exists. Replacing it is a dependency change, so it needs benchmarks before and after.
-    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained (archived), not vulnerable; replacement tracked separately" },
-    # Unmaintained, no known vulnerability. bincode 2 is the active-message wire format, so changing
-    # it is a protocol decision (and relates to the Darc serde finding CORE-2).
-    { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained, not vulnerable; wire-format change needs a design decision" },
+    # Empty: cargo-deny 0.22.3 against the 20 Dec 2026 advisory database reports no advisory for this crate's
+    # dependency graph. The runtime keeps its own exceptions (paste RUSTSEC-2024-0436, bincode
+    # RUSTSEC-2025-0141) in lamellar-runtime/deny.toml; add an entry here only if one is encountered.
 ]
 
 [licenses]
