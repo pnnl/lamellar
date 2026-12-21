@@ -18,6 +18,8 @@
 # run the script directly in the batch script (not under a single-task `srun`).
 set -u
 
+# the script's own path, absolute, before the cd below (`--help` reads its header; a relative $0 stops resolving)
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" || exit 2
 cd "$(dirname "$0")/.." || exit 2   # lamellar-runtime/
 
 # name  group  command (run with bash -e from lamellar-runtime/)
@@ -42,7 +44,7 @@ STEPS=(
   "deny-advisories|deny|cargo deny --all-features check advisories"
 )
 
-usage() { sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,16p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 ONLY=() SKIP=()
 while [ $# -gt 0 ]; do

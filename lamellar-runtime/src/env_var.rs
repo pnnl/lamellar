@@ -457,7 +457,17 @@ fn default_rofi_domain() -> String {
 }
 
 /// Whether `LAMELLAR_ON_NODE_SHM_BACKING=off` turned the same-node shared-memory fast path of the UCX/libfabric backends off.
-#[cfg(feature = "enable-on-node-shmem")]
+/// Only those backends read it, so it exists only when one of them is compiled in (LI-02: dead code otherwise).
+#[cfg(all(
+    feature = "enable-on-node-shmem",
+    any(
+        feature = "enable-ucx",
+        feature = "enable-ucx-basic",
+        feature = "enable-libfabric",
+        feature = "enable-libfabric-basic",
+        feature = "enable-libfabric-safe-basic"
+    )
+))]
 pub(crate) fn on_node_shmem_disabled() -> bool {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *OFF.get_or_init(|| {

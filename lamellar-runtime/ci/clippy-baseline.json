@@ -131,6 +131,5 @@
  "clippy::wrong_self_convention|src/array/operations": 2,
  "clippy::wrong_self_convention|src/lamellae/shmem_dist_emu_lamellae": 1,
  "clippy::wrong_self_convention|src/lamellae/shmem_lamellae": 1,
- "clippy::wrong_self_convention|src/memregion": 2,
- "dead_code|src/env_var": 1
+ "clippy::wrong_self_convention|src/memregion": 2
 }
