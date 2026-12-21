@@ -276,8 +276,35 @@ impl Ticket {
 /// a second panic would abort anyway, without the message.
 const POST_RETRY_WHAT: &str = "posting a libfabric operation (the provider keeps returning EAGAIN)";
 
+/// LF-BW1 study diagnostics: process-wide counts printed at teardown when `LAMELLAR_LF_DIAG` is set (one relaxed
+/// increment each; never read on a hot path).
+pub(crate) mod lf_diag {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    /// EAGAIN retries of a post, plus the spins of blocking collective waits that share `post_retry_tick`.
+    pub(crate) static EAGAIN: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static GATE_CLOSES: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static GATE_WAITS: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static GATE_WAIT_NS: AtomicU64 = AtomicU64::new(0);
+    pub(crate) static CQ_ENTRIES: AtomicU64 = AtomicU64::new(0);
+    pub(crate) fn report(pe: usize) {
+        if std::env::var_os("LAMELLAR_LF_DIAG").is_none() {
+            return;
+        }
+        let r = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        eprintln!(
+            "LF_DIAG pe={pe} post_retries={} gate_closes={} gate_waits={} gate_wait_us={} cq_entries={}",
+            r(&EAGAIN),
+            r(&GATE_CLOSES),
+            r(&GATE_WAITS),
+            r(&GATE_WAIT_NS) / 1000,
+            r(&CQ_ENTRIES)
+        );
+    }
+}
+
 #[cold]
 fn post_retry_tick(watch: &mut Option<crate::lamellae::comm::PeerWatch>, what: &str) {
+    lf_diag::EAGAIN.fetch_add(1, Ordering::Relaxed);
     if let Err(msg) = watch
         .get_or_insert_with(crate::lamellae::comm::PeerWatch::new)
         .try_tick(what)
@@ -561,15 +588,18 @@ impl IssueGate {
             return;
         }
         let t0 = std::time::Instant::now();
+        lf_diag::GATE_WAITS.fetch_add(1, Ordering::Relaxed);
         while self.is_closed() && t0.elapsed() < GATE_MAX_WAIT {
             if let Some(_lock) = cg.lock.try_lock() {
                 cg.progress();
             }
             std::thread::yield_now();
         }
+        lf_diag::GATE_WAIT_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
 
     fn close(&self) -> GateHold<'_> {
+        lf_diag::GATE_CLOSES.fetch_add(1, Ordering::Relaxed);
         self.closed.fetch_add(1, Ordering::SeqCst);
         GATE_HELD.with(|c| c.set(c.get() + 1));
         GateHold(self)
@@ -927,6 +957,7 @@ impl CommGroup {
         };
 
         if ret >= 0 {
+            lf_diag::CQ_ENTRIES.fetch_add(1, Ordering::Relaxed);
             let entry = unsafe { cq_entry.assume_init() };
             if entry.op_context.is_null() {
                 self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
@@ -3729,6 +3760,7 @@ impl OptOfi {
             return;
         }
         trace!(target: "drop", "tearing down libfabric-sys OptOfi");
+        lf_diag::report(self.my_pe);
         // Drain first (local, no cross-rank dependency).
         self.comm_group.wait_all();
 

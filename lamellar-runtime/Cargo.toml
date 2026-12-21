@@ -963,6 +963,10 @@ name = "issue_gate_bench"
 path = "examples/bandwidths/issue_gate_bench.rs"
 
 [[example]]
+name = "lfbw_get"
+path = "examples/bandwidths/lfbw_get.rs"
+
+[[example]]
 name = "am_bw"
 path = "examples/bandwidths/am_bw.rs"
 
