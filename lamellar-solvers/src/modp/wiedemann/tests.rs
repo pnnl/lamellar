@@ -454,3 +454,204 @@ fn partner_runs_and_crossing_cover_the_remote_partners() {
         }
     }
 }
+
+// ------------------------------------------------------------------------------------- divide and conquer
+
+fn xs(s: &mut u64) -> u64 {
+    *s ^= *s << 13;
+    *s ^= *s >> 7;
+    *s ^= *s << 17;
+    *s
+}
+
+fn random_sequence(p: u64, bu: usize, bv: usize, len: usize, seed: u64) -> BlockSequence {
+    let mut s = seed | 1;
+    BlockSequence {
+        p,
+        b_u: bu,
+        b_v: bv,
+        terms: (0..len * bu * bv).map(|_| xs(&mut s) % p).collect(),
+    }
+}
+
+/// Iterative vs every D&C configuration (leaf sizes, Karatsuba / NTT thresholds, par): bitwise, raw and in Popov
+/// form.
+fn dc_agrees<F: PrimeField>(f: &F, seq: &BlockSequence, popov_too: bool) {
+    let it = matrix_berlekamp_massey(f, seq, BmMethod::Iterative, false).unwrap();
+    for ntt in [0usize, 1, 3, usize::MAX] {
+        for par in [false, true] {
+            let dc =
+                matrix_berlekamp_massey(f, seq, BmMethod::DivideAndConquer { ntt_from: ntt }, par)
+                    .unwrap();
+            assert_eq!(
+                dc,
+                it,
+                "ntt_from {ntt} par {par} b_u {} b_v {} len {}",
+                seq.b_u,
+                seq.b_v,
+                seq.len()
+            );
+        }
+    }
+    for leaf in [1usize, 2, 5, 32] {
+        for (kf, nf) in [(2usize, usize::MAX), (usize::MAX, 2), (4, 8)] {
+            let cfg = pmat::MulCfg {
+                kara_from: kf,
+                ntt_from: nf,
+                par: false,
+            };
+            let (g, _) = divide_and_conquer(f, seq, &cfg, leaf);
+            assert_eq!(
+                MatrixGenerator::from_polymat(f, &g),
+                it,
+                "leaf {leaf} kf {kf} nf {nf}"
+            );
+        }
+    }
+    if popov_too {
+        let pi = it.popov(f);
+        let dc = matrix_berlekamp_massey(f, seq, BmMethod::DivideAndConquer { ntt_from: 1 }, true)
+            .unwrap();
+        assert_eq!(dc.popov(f), pi);
+        if let Some(pp) = &pi {
+            // the Popov form has the same determinant degree
+            assert_eq!(
+                pp.det_degree_valuation(f).map(|x| x.0),
+                it.det_degree_valuation(f).map(|x| x.0)
+            );
+        }
+    }
+}
+
+#[test]
+fn dc_equals_iterative_on_random_sequences() {
+    let fb = Mont64::new(P_BIG).unwrap();
+    let f31 = Barrett31::new(2_147_483_647).unwrap();
+    let f61 = crate::modp::field::Mersenne61;
+    let f3 = Barrett31::new(3).unwrap();
+    let mut seed = 1u64;
+    for &(bu, bv) in &[(1, 1), (2, 2), (1, 3), (3, 1), (2, 3), (3, 2), (8, 8)] {
+        for len in [0usize, 1, 2, 7, 31, 32, 33, 64, 65, 97] {
+            if bu * bv * len > 4000 {
+                continue;
+            }
+            seed += 1;
+            dc_agrees(&fb, &random_sequence(P_BIG, bu, bv, len, seed), len < 40);
+            dc_agrees(
+                &f31,
+                &random_sequence(2_147_483_647, bu, bv, len, seed),
+                false,
+            );
+            dc_agrees(
+                &f61,
+                &random_sequence((1 << 61) - 1, bu, bv, len, seed),
+                false,
+            );
+            dc_agrees(&f3, &random_sequence(3, bu, bv, len, seed), len < 40);
+        }
+    }
+}
+
+fn op_sequence<F: PrimeField>(
+    f: F,
+    a: &CsrMatrix<i64>,
+    pre: Preconditioner,
+    b: usize,
+    stable: usize,
+) -> BlockSequence {
+    let mut op = RankOperator::serial(sm(a), f, pre, 7, b, false).unwrap();
+    let opts = WiedemannOpts::new(Target::Rank)
+        .with_blocks(b, b)
+        .with_seed(11)
+        .with_stable_steps(stable);
+    sequence(&mut op, &mut SerialComm, &opts, 0..b, None, |_, _| Ok(()))
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn dc_equals_iterative_on_operator_sequences() {
+    let f = Mont64::new(P_BIG).unwrap();
+    // (m, n, r): rank 0, full rank, b not dividing N, generic
+    for (k, &(m, n, r)) in [
+        (10, 14, 0),
+        (12, 12, 12),
+        (13, 20, 9),
+        (30, 22, 17),
+        (5, 9, 5),
+    ]
+    .iter()
+    .enumerate()
+    {
+        let a = planted(m, n, r, 500 + k as u64, &[], 3 * (m + n));
+        for pre in [Preconditioner::Diagonal, Preconditioner::Butterfly] {
+            for b in [1usize, 2, 3, 4] {
+                let seq = op_sequence(f, &a, pre, b, 0);
+                dc_agrees(&f, &seq, m <= 13);
+                // the same rank reading
+                let it = matrix_berlekamp_massey(&f, &seq, BmMethod::Iterative, false).unwrap();
+                let dc = matrix_berlekamp_massey(
+                    &f,
+                    &seq,
+                    BmMethod::DivideAndConquer { ntt_from: 0 },
+                    true,
+                )
+                .unwrap();
+                assert_eq!(
+                    read_result(&f, &it, Target::Rank),
+                    read_result(&f, &dc, Target::Rank)
+                );
+                if let MinPolyOrRank::Rank { rank, .. } = read_result(&f, &dc, Target::Rank) {
+                    assert_eq!(rank, r as u64, "m {m} n {n} b {b} {pre:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dc_after_early_termination_and_end_to_end() {
+    let f = Mont64::new(P_BIG).unwrap();
+    let a = planted(40, 60, 9, 42, &[], 300);
+    // early termination: the truncated sequence gives the same generator either way
+    let seq = op_sequence(f, &a, Preconditioner::Diagonal, 4, 4);
+    assert!(
+        (seq.len() as u64)
+            < WiedemannOpts::new(Target::Rank)
+                .with_blocks(4, 4)
+                .full_length(40)
+    );
+    dc_agrees(&f, &seq, false);
+    // block_wiedemann end to end: rank and minimal polynomial identical with both methods
+    for stable in [0usize, 4] {
+        let mut op =
+            RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 1, 4, false).unwrap();
+        let mut opts = WiedemannOpts::new(Target::Rank)
+            .with_blocks(4, 4)
+            .with_stable_steps(stable);
+        let (r1, _) = block_wiedemann(&mut op, &mut SerialComm, &opts).unwrap();
+        opts.bm = BmMethod::DivideAndConquer { ntt_from: 0 };
+        let mut op =
+            RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 1, 4, false).unwrap();
+        let (r2, _) = block_wiedemann(&mut op, &mut SerialComm, &opts).unwrap();
+        assert_eq!(r1, r2);
+        assert!(matches!(r2, MinPolyOrRank::Rank { rank: 9, .. }));
+    }
+    let p = P_BIG;
+    let b = block_diag(&[
+        companion(&[5, 2, 0], p),
+        companion(&[1, p - 2], p),
+        vec![vec![0]],
+    ]);
+    for bs in [1usize, 2, 3] {
+        let mut opts = WiedemannOpts::new(Target::MinPoly)
+            .with_blocks(bs, bs)
+            .with_seed(3);
+        let mut op = DenseOp { f, b: b.clone() };
+        let (r1, _) = block_wiedemann(&mut op, &mut SerialComm, &opts).unwrap();
+        opts.bm = BmMethod::DivideAndConquer { ntt_from: 1 };
+        let mut op = DenseOp { f, b: b.clone() };
+        let (r2, _) = block_wiedemann(&mut op, &mut SerialComm, &opts).unwrap();
+        assert_eq!(r1, r2, "b = {bs}");
+    }
+}

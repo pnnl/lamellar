@@ -171,28 +171,39 @@ impl<F: PrimeField> MBasis<F> {
     /// The matrix generator: the b_v columns of smallest shifted degree, reversed at their degree. Returns the
     /// column-major polynomial matrix and the nominal column degrees.
     pub(crate) fn generator(&self) -> (PolyMat<F::Elem>, Vec<usize>) {
-        let f = &self.f;
-        let order = self.order();
-        let mut cols = Vec::with_capacity(self.bv);
-        let mut degs = Vec::with_capacity(self.bv);
-        for &j in order.iter().take(self.bv) {
-            let d = self.s[j];
-            let col: Vec<Poly<F::Elem>> = (0..self.bv)
-                .map(|i| {
-                    let pt = &self.cols[j][i];
-                    let mut r = vec![f.zero(); d + 1];
-                    for (t, &c) in pt.iter().enumerate() {
-                        if t <= d {
-                            r[d - t] = c;
-                        }
-                    }
-                    trim(f, &mut r);
-                    r
-                })
-                .collect();
-            cols.push(col);
-            degs.push(d);
-        }
-        (cols, degs)
+        generator_from(&self.f, &self.cols, &self.s, self.bv)
     }
+}
+
+/// The generator of an order basis given by columns (`cols[j][row]`, rows `0..b_v` the `p~` part) and shifted
+/// degrees `s`: the `b_v` columns of smallest `(s_j, j)`, each `p~` reversed at `s_j`.
+pub(crate) fn generator_from<F: PrimeField>(
+    f: &F,
+    cols: &[Vec<Poly<F::Elem>>],
+    s: &[usize],
+    bv: usize,
+) -> (PolyMat<F::Elem>, Vec<usize>) {
+    let mut order: Vec<usize> = (0..cols.len()).collect();
+    order.sort_by_key(|&j| (s[j], j));
+    let mut out = Vec::with_capacity(bv);
+    let mut degs = Vec::with_capacity(bv);
+    for &j in order.iter().take(bv) {
+        let d = s[j];
+        let col: Vec<Poly<F::Elem>> = (0..bv)
+            .map(|i| {
+                let pt = &cols[j][i];
+                let mut r = vec![f.zero(); d + 1];
+                for (t, &c) in pt.iter().enumerate() {
+                    if t <= d {
+                        r[d - t] = c;
+                    }
+                }
+                trim(f, &mut r);
+                r
+            })
+            .collect();
+        out.push(col);
+        degs.push(d);
+    }
+    (out, degs)
 }

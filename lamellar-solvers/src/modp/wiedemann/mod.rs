@@ -57,11 +57,10 @@
 
 mod bm;
 mod ckpt;
-#[allow(dead_code)] // used by the divide-and-conquer BM (next commit)
 mod ntt;
 pub(crate) mod operator;
-#[allow(dead_code)] // used by the divide-and-conquer BM (next commit)
 mod pmat;
+mod pmbasis;
 mod poly;
 
 pub use ckpt::WiedemannCheckpoint;
@@ -149,9 +148,14 @@ pub enum Target {
 pub enum BmMethod {
     /// Iterative (an online order basis, Coppersmith / Thomé), about `4 b N^2` field operations. Default.
     Iterative,
-    /// Divide and conquer (PM-basis). **Not implemented in 0.1**: refused with `InvalidOpts` on every PE.
+    /// Divide and conquer (PM-basis: Giorgi-Jeannerod-Villard 2003; Beckermann-Labahn 1994; Thomé 2002), quasi-linear
+    /// in the sequence length: polynomial-matrix products by schoolbook, Karatsuba, then an exact NTT (three primes
+    /// below `2^62` and CRT, or one transform when `p` is NTT-friendly). Returns the **same generator, bitwise**, as
+    /// `Iterative` (same pivot rule; the transitivity lemma). Runs on the root after the sequence; with early
+    /// termination the stop is still decided by the online iterative step.
     DivideAndConquer {
-        /// degree above which polynomial products would use an NTT
+        /// Shorter-input length (coefficients) at and above which products use the NTT; Karatsuba below it.
+        /// `0` = the measured default.
         ntt_from: usize,
     },
 }
@@ -365,6 +369,15 @@ impl MatrixGenerator {
         poly::largest_invariant_factor(f, &self.to_polymat(f))
             .map(|p| p.iter().map(|&c| f.to_canonical(c)).collect())
             .unwrap_or_default()
+    }
+
+    /// The column Popov form of `F` (`None` if `det F = 0`): pivots (the last row of maximal degree in each column)
+    /// on the diagonal and monic, every other entry of a pivot's row of smaller degree. Unique for the module the
+    /// columns span (Neiger 2016, Def. 1.2, transposed), so generators from different methods, or before and after a
+    /// resume, are compared in this form (design §5.3). `deg det F` is the sum of its diagonal degrees. Cost
+    /// `O(b^3 d^2)`: a comparison and test tool, not on the default path.
+    pub fn popov<F: PrimeField>(&self, f: &F) -> Option<MatrixGenerator> {
+        poly::popov(f, &self.to_polymat(f)).map(|m| Self::from_polymat(f, &m))
     }
 
     /// Does `F` generate the sequence (`sum_k S_{i+k} F[:, j]_k = 0` for every `i` with `i + deg_j < len`)?
@@ -619,11 +632,6 @@ where
                 "columns must be a nonempty range within 0..block_right",
             ));
         }
-        if matches!(opts.bm, BmMethod::DivideAndConquer { .. }) {
-            return Err(ModpError::InvalidOpts(
-                "BmMethod::DivideAndConquer is not implemented in 0.1",
-            ));
-        }
         if lr.end < lr.start || lr.end > n {
             return Err(ModpError::InvalidOpts(
                 "operator local_range outside 0..global_len",
@@ -785,24 +793,64 @@ pub fn matrix_berlekamp_massey<F: PrimeField>(
     method: BmMethod,
     par: bool,
 ) -> Result<MatrixGenerator, ModpError<core::convert::Infallible>> {
-    let _ = par;
     if seq.p != f.modulus() {
         return Err(ModpError::InvalidOpts("the sequence is over another prime"));
-    }
-    if matches!(method, BmMethod::DivideAndConquer { .. }) {
-        return Err(ModpError::InvalidOpts(
-            "BmMethod::DivideAndConquer is not implemented in 0.1",
-        ));
     }
     if seq.b_u == 0 || seq.b_v == 0 || !seq.terms.len().is_multiple_of(seq.b_u * seq.b_v) {
         return Err(ModpError::InvalidOpts("malformed sequence"));
     }
-    let mut mb = bm::MBasis::new(*f, seq.b_u, seq.b_v);
-    for t in seq.terms.chunks(seq.b_u * seq.b_v) {
-        mb.push(t.iter().map(|&v| f.from_u64(v)).collect());
-    }
-    let (g, _) = mb.generator();
+    let (g, _) = match method {
+        BmMethod::Iterative => {
+            let mut mb = bm::MBasis::new(*f, seq.b_u, seq.b_v);
+            for t in seq.terms.chunks(seq.b_u * seq.b_v) {
+                mb.push(t.iter().map(|&v| f.from_u64(v)).collect());
+            }
+            mb.generator()
+        }
+        BmMethod::DivideAndConquer { ntt_from } => {
+            let cfg = pmat::MulCfg::new(ntt_from, par);
+            divide_and_conquer(f, seq, &cfg, pmbasis::LEAF)
+        }
+    };
     Ok(MatrixGenerator::from_polymat(f, &g))
+}
+
+/// The PM-basis route: the order-`L` basis of `[S(x) | -I]` with shifts `(0^{b_v}, 1^{b_u})`, then the `b_v`
+/// columns of smallest shifted degree (as [`bm::MBasis::generator`]).
+fn divide_and_conquer<F: PrimeField>(
+    f: &F,
+    seq: &BlockSequence,
+    cfg: &pmat::MulCfg,
+    leaf: usize,
+) -> (poly::PolyMat<F::Elem>, Vec<usize>) {
+    let (bu, bv) = (seq.b_u, seq.b_v);
+    let n = bu + bv;
+    let len = seq.len();
+    let mut g = pmat::PMat::zeros(bu, n, len.max(1), f.zero());
+    for (t, term) in seq.terms.chunks(bu * bv).enumerate() {
+        for i in 0..bu {
+            for l in 0..bv {
+                g.entry_mut(i, l)[t] = f.from_u64(term[i * bv + l]);
+            }
+        }
+    }
+    for i in 0..bu {
+        g.entry_mut(i, bv + i)[0] = f.neg(f.one());
+    }
+    let mut s: Vec<usize> = (0..n).map(|j| usize::from(j >= bv)).collect();
+    let p = pmbasis::pmbasis(f, &g, len, &mut s, cfg, leaf);
+    let cols: Vec<Vec<poly::Poly<F::Elem>>> = (0..n)
+        .map(|j| {
+            (0..n)
+                .map(|i| {
+                    let mut e = p.entry(i, j).to_vec();
+                    poly::trim(f, &mut e);
+                    e
+                })
+                .collect()
+        })
+        .collect();
+    bm::generator_from(f, &cols, &s, bv)
 }
 
 /// The reading rules of §5.3 (a singular generator reads as rank 0 / an empty polynomial; [`block_wiedemann`]
