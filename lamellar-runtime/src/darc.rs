@@ -695,6 +695,11 @@ fn darc_stall_warning(
 
 /// The current values of a Darc counter array (`ref_cnt_slice` and the like), read atomically: other threads of this PE
 /// update them atomically, and peers put into some of them (DARC-REVIEW1 C6; a plain read is a data race).
+// Whether any PE's count in `slice` is nonzero (atomic loads, no allocation).
+fn has_nonzero_count(slice: &CommSlice<usize>) -> bool {
+    (0..slice.len()).any(|pe| slice.atomic_load_usize(pe, Ordering::SeqCst) != 0)
+}
+
 fn load_counts(slice: &CommSlice<usize>) -> Vec<usize> {
     (0..slice.len())
         .map(|pe| slice.atomic_load_usize(pe, Ordering::SeqCst))
@@ -926,7 +931,14 @@ impl<T: 'static> DarcInner<T> {
         // through a plain reference that the compiler may read once and hoist out of the loop.
         for pe in 0..inner.mode_slice.len() {
             while inner.mode_slice.load_mode(pe) != state {
-                if inner.local_cnt.load(Ordering::SeqCst) == local_refs {
+                // P4 (DARC-REVIEW1): `send_finished` swaps every PE's count and clones the team Darc, so call it only
+                // when a received reference is left to report. After a call the counts stay zero until another PE's
+                // reference arrives, which raises `local_cnt` above `local_refs` first (`from_network_darc`), so this
+                // sends once each time the threshold is reached with something new; a count seen here is the same
+                // count the swap would have found on this or a later iteration.
+                if inner.local_cnt.load(Ordering::SeqCst) == local_refs
+                    && has_nonzero_count(&inner.ref_cnt_slice)
+                {
                     join_all(inner.send_finished()).await;
                 }
                 if last_warning.elapsed().as_secs_f64() > warn_after {
