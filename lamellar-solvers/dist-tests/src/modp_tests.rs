@@ -213,10 +213,14 @@ where
     let s = sequence(&mut op, comm, &opts, 0..b, None, |_, _, _| Ok(()))
         .map_err(e2s)?
         .result;
-    let r = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?.result;
-    // divide-and-conquer BM: the same result on every PE
-    let mut dc = opts.clone();
-    dc.bm = BmMethod::DivideAndConquer { ntt_from: 0 };
+    // the iterative BM, then the default divide-and-conquer BM: the same result on every PE
+    let it = opts.clone().with_bm(BmMethod::Iterative);
+    let r = block_wiedemann(&mut op, comm, &it).map_err(e2s)?.result;
+    let dc = opts.clone();
+    ensure!(
+        dc.bm == BmMethod::DivideAndConquer { ntt_from: 0 },
+        "the default BM is not divide and conquer"
+    );
     let r2 = block_wiedemann(&mut op, comm, &dc).map_err(e2s)?.result;
     ensure!(r2 == r, "D&C {r2:?} != Iterative {r:?} ({pre:?}, b = {b})");
     // the operator identity is partition-independent: equal to the serial operator's
@@ -522,10 +526,10 @@ pub fn kill(comm: &mut TeamComm, dir: &Path, mode: &str) -> Result<(u64, bool), 
         DistCsr::from_global(comm, uneven(m as u64, np), uneven(n as u64, np), &a).map_err(e2s)?;
     let sp = DistSpmv::new(comm, d, f, SpmvOpts::new(2)).map_err(e2s)?;
     let op = RankOperator::new(sp, Preconditioner::Diagonal, 4).map_err(e2s)?;
-    let mut opts = WiedemannOpts::new(Target::Rank)
+    let opts = WiedemannOpts::new(Target::Rank)
         .with_blocks(2, 2)
-        .with_seed(8);
-    opts.bm = BmMethod::DivideAndConquer { ntt_from: 0 };
+        .with_seed(8)
+        .with_bm(BmMethod::DivideAndConquer { ntt_from: 0 });
     let mut op = SlowOp {
         inner: op,
         ms: if mode == "run" { 50 } else { 0 },

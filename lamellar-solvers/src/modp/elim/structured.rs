@@ -68,7 +68,7 @@ pub struct StructuredOpts {
     pub dense_min_density_ppm: u64,
     /// Keep original row/column indices (for certificates; one u32 per row and column per round).
     pub track_indices: bool,
-    /// Use rayon (feature `rayon`).
+    /// Use rayon. A no-op without the `rayon` feature; never changes results.
     pub par: bool,
 }
 
@@ -85,6 +85,86 @@ impl Default for StructuredOpts {
             track_indices: false,
             par: true,
         }
+    }
+}
+
+impl StructuredOpts {
+    /// The defaults ([`Default`]): dedup, `LightColumn`, 64 rounds, fill limit `4e8`, dense finish below `1e6`
+    /// entries (or `1.5e8` at density 20 %), no index tracking, `par = true`.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Set [`Self::dedup`].
+    #[must_use]
+    pub fn with_dedup(mut self, v: bool) -> Self {
+        self.dedup = v;
+        self
+    }
+
+    /// Set [`Self::pivot`].
+    #[must_use]
+    pub fn with_pivot(mut self, v: PivotRule) -> Self {
+        self.pivot = v;
+        self
+    }
+
+    /// Set [`Self::max_rounds`].
+    #[must_use]
+    pub fn with_max_rounds(mut self, v: usize) -> Self {
+        self.max_rounds = v;
+        self
+    }
+
+    /// Set [`Self::fill_limit`].
+    #[must_use]
+    pub fn with_fill_limit(mut self, v: u64) -> Self {
+        self.fill_limit = v;
+        self
+    }
+
+    /// Set [`Self::dense_small`].
+    #[must_use]
+    pub fn with_dense_small(mut self, v: u64) -> Self {
+        self.dense_small = v;
+        self
+    }
+
+    /// Set [`Self::dense_max`].
+    #[must_use]
+    pub fn with_dense_max(mut self, v: u64) -> Self {
+        self.dense_max = v;
+        self
+    }
+
+    /// Set [`Self::dense_min_density_ppm`].
+    #[must_use]
+    pub fn with_dense_min_density_ppm(mut self, v: u64) -> Self {
+        self.dense_min_density_ppm = v;
+        self
+    }
+
+    /// Set [`Self::track_indices`].
+    #[must_use]
+    pub fn with_track_indices(mut self, v: bool) -> Self {
+        self.track_indices = v;
+        self
+    }
+
+    /// Set [`Self::par`].
+    #[must_use]
+    pub fn with_par(mut self, v: bool) -> Self {
+        self.par = v;
+        self
+    }
+
+    /// Check the options: `Markowitz { candidates }` at least 1.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if let PivotRule::Markowitz { candidates: 0 } = self.pivot {
+            return Err("Markowitz candidates must be >= 1");
+        }
+        Ok(())
     }
 }
 
@@ -603,6 +683,7 @@ pub fn structured_rank<F: PrimeField, V: ModpValue<F>, D: DenseRank<F>>(
     opts: &StructuredOpts,
     dense: &mut D,
 ) -> Result<StructuredReport, ElimError> {
+    opts.validate().map_err(ElimError::InvalidOpts)?;
     if a.nrows >= u32::MAX as usize || a.ncols >= u32::MAX as usize {
         return Err(ElimError::TooLarge);
     }

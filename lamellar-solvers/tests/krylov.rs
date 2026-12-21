@@ -17,7 +17,7 @@ fn run<Op: HermitianOperator>(
 ) -> (Vec<Vec<c64>>, KrylovCounts) {
     let mut psi = psi0.to_vec();
     let mut outs = Vec::new();
-    let st = evolve(op, &mut SerialComm, &mut psi, times, opts, |_, _, _, x| {
+    let st = evolve(op, &mut SerialComm, &mut psi, times, &opts, |_, _, _, x| {
         outs.push(x.to_vec());
         Ok(())
     })
@@ -200,7 +200,7 @@ fn m1_underflows_unless_exact() {
         &mut SerialComm,
         &mut psi,
         &[1.0],
-        KrylovOpts::new(1, 1e-10),
+        &KrylovOpts::new(1, 1e-10),
         |_, _, _, _| Ok(()),
     );
     assert!(matches!(
@@ -291,7 +291,7 @@ fn s5_nan_is_reported() {
         &mut SerialComm,
         &mut psi,
         &[10.0],
-        KrylovOpts::new(4, 1e-10),
+        &KrylovOpts::new(4, 1e-10),
         |_, _, _, _| Ok(()),
     );
     assert!(
@@ -309,7 +309,7 @@ fn s5_nan_is_reported() {
         &mut SerialComm,
         &mut z,
         &[1.0],
-        KrylovOpts::new(4, 1e-10),
+        &KrylovOpts::new(4, 1e-10),
         |_, _, _, _| Ok(()),
     );
     assert!(matches!(
@@ -361,7 +361,7 @@ fn operator_and_callback_errors() {
         &mut SerialComm,
         &mut psi,
         &[100.0],
-        KrylovOpts::new(10, 1e-10),
+        &KrylovOpts::new(10, 1e-10),
         |_, _, _, _| Ok(()),
     );
     assert!(matches!(r, Err(KrylovError::Operator(Boom))));
@@ -377,7 +377,7 @@ fn operator_and_callback_errors() {
         &mut SerialComm,
         &mut psi,
         &[0.0, 1.0, 2.0],
-        KrylovOpts::new(10, 1e-10),
+        &KrylovOpts::new(10, 1e-10),
         |_, _, _, _| {
             k += 1;
             if k == 2 {
@@ -407,7 +407,7 @@ fn argument_errors() {
             &mut SerialComm,
             &mut psi,
             &[1.0],
-            KrylovOpts::new(5, 1e-10),
+            &KrylovOpts::new(5, 1e-10),
             ok
         ),
         Err(KrylovError::Shape {
@@ -424,7 +424,7 @@ fn argument_errors() {
                 &mut SerialComm,
                 &mut psi,
                 times,
-                KrylovOpts::new(5, 1e-10),
+                &KrylovOpts::new(5, 1e-10),
                 ok
             ),
             Err(KrylovError::InvalidInput(_))
@@ -436,7 +436,7 @@ fn argument_errors() {
         KrylovOpts::new(5, 1e-10).with_reorth(Reorth::Adaptive { eta: 2.0 }),
     ] {
         assert!(matches!(
-            evolve(&mut op, &mut SerialComm, &mut psi, &[1.0], o, ok),
+            evolve(&mut op, &mut SerialComm, &mut psi, &[1.0], &o, ok),
             Err(KrylovError::InvalidOpts(_))
         ));
     }
@@ -447,7 +447,7 @@ fn argument_errors() {
         &mut SerialComm,
         &mut psi,
         &[],
-        KrylovOpts::new(5, 1e-10),
+        &KrylovOpts::new(5, 1e-10),
         ok,
     )
     .unwrap();
@@ -494,7 +494,7 @@ fn resume_at_every_step_is_bitwise() {
     let mut saved = Vec::new();
     let outs = std::cell::RefCell::new(Vec::new());
     let mut psi = psi0.clone();
-    let mut ev = Evolver::new(opts).unwrap();
+    let mut ev = Evolver::new(opts.clone()).unwrap();
     let st = ev
         .evolve_resumable(
             &mut Chain { n, j: 1.0, mu: 0.0 },
@@ -522,7 +522,7 @@ fn resume_at_every_step_is_bitwise() {
     for (cur, p, s, nout) in &saved {
         let mut psi = p.clone();
         let mut more = Vec::new();
-        let st2 = Evolver::new(opts)
+        let st2 = Evolver::new(opts.clone())
             .unwrap()
             .evolve_resumable(
                 &mut Chain { n, j: 1.0, mu: 0.0 },

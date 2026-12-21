@@ -650,9 +650,15 @@ fn dc_after_early_termination_and_end_to_end() {
     for stable in [0usize, 4] {
         let mut op =
             RankOperator::serial(sm(&a), f, Preconditioner::Diagonal, 1, 4, false).unwrap();
+        // the default is divide and conquer; compare with the iterative method explicitly
+        assert_eq!(
+            WiedemannOpts::new(Target::Rank).bm,
+            BmMethod::DivideAndConquer { ntt_from: 0 }
+        );
         let mut opts = WiedemannOpts::new(Target::Rank)
             .with_blocks(4, 4)
-            .with_stable_steps(stable);
+            .with_stable_steps(stable)
+            .with_bm(BmMethod::Iterative);
         let r1 = block_wiedemann(&mut op, &mut SerialComm, &opts)
             .unwrap()
             .result;
@@ -674,7 +680,8 @@ fn dc_after_early_termination_and_end_to_end() {
     for bs in [1usize, 2, 3] {
         let mut opts = WiedemannOpts::new(Target::MinPoly)
             .with_blocks(bs, bs)
-            .with_seed(3);
+            .with_seed(3)
+            .with_bm(BmMethod::Iterative);
         let mut op = DenseOp { f, b: b.clone() };
         let r1 = block_wiedemann(&mut op, &mut SerialComm, &opts)
             .unwrap()

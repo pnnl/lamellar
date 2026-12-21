@@ -156,15 +156,18 @@ pub enum ErrorEstimate {
     Guarded,
 }
 
-/// Options of the propagator. Build with [`KrylovOpts::new`] and change fields or use the `with_` methods.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// Options of the propagator. Build with [`KrylovOpts::new`] and the `with_` methods (one per field). Passed by
+/// reference to functions (`evolve(.., &opts, ..)`) and by value to the constructor that keeps them
+/// ([`Evolver::new`]); not `Copy`, so that a field that is not `Copy` can be added later.
+#[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct KrylovOpts {
     /// Krylov dimension `m` (>= 1; useful range about 14-30).
     pub m: usize,
     /// Error target per step, absolute, in the 2-norm of the global vector (> 0).
     pub tol: f64,
-    /// Run the local vector kernels on the caller's current rayon pool (feature `rayon`). Does not change results.
+    /// Run the local vector kernels on the caller's current rayon pool. A no-op without the `rayon` feature; never
+    /// changes results.
     pub par: bool,
     /// Which exponential.
     pub evolution: Evolution,
@@ -187,6 +190,7 @@ pub struct KrylovOpts {
 impl KrylovOpts {
     /// `Unitary`, `Full2`, `Leading`, `par = true`, `breakdown_rtol = 1e-13`, `out_rtol = 1e-12`, `bisect_iters = 60`,
     /// `check_agreement = false`.
+    #[must_use]
     pub fn new(m: usize, tol: f64) -> Self {
         Self {
             m,
@@ -201,33 +205,69 @@ impl KrylovOpts {
             check_agreement: false,
         }
     }
+    /// Set [`Self::m`].
+    #[must_use]
+    pub fn with_m(mut self, m: usize) -> Self {
+        self.m = m;
+        self
+    }
+    /// Set [`Self::tol`].
+    #[must_use]
+    pub fn with_tol(mut self, tol: f64) -> Self {
+        self.tol = tol;
+        self
+    }
     /// Set [`Self::par`].
+    #[must_use]
     pub fn with_par(mut self, par: bool) -> Self {
         self.par = par;
         self
     }
     /// Set [`Self::evolution`].
+    #[must_use]
     pub fn with_evolution(mut self, e: Evolution) -> Self {
         self.evolution = e;
         self
     }
     /// Set [`Self::reorth`].
+    #[must_use]
     pub fn with_reorth(mut self, r: Reorth) -> Self {
         self.reorth = r;
         self
     }
     /// Set [`Self::estimate`].
+    #[must_use]
     pub fn with_estimate(mut self, e: ErrorEstimate) -> Self {
         self.estimate = e;
         self
     }
+    /// Set [`Self::breakdown_rtol`].
+    #[must_use]
+    pub fn with_breakdown_rtol(mut self, r: f64) -> Self {
+        self.breakdown_rtol = r;
+        self
+    }
+    /// Set [`Self::out_rtol`].
+    #[must_use]
+    pub fn with_out_rtol(mut self, r: f64) -> Self {
+        self.out_rtol = r;
+        self
+    }
+    /// Set [`Self::bisect_iters`].
+    #[must_use]
+    pub fn with_bisect_iters(mut self, n: u32) -> Self {
+        self.bisect_iters = n;
+        self
+    }
     /// Set [`Self::check_agreement`].
+    #[must_use]
     pub fn with_check_agreement(mut self, on: bool) -> Self {
         self.check_agreement = on;
         self
     }
 
-    /// Check the options (the same answer on every PE, since every PE passes the same options).
+    /// Check the options (the same answer on every PE, since every PE passes the same options). Every collective
+    /// entry point calls it and agrees the result before its first communicating call.
     pub fn validate(&self) -> Result<(), &'static str> {
         if self.m == 0 {
             return Err("m must be >= 1");
@@ -472,7 +512,8 @@ pub struct Evolver<E: SymTridiagEigen = ImplicitQl> {
 }
 
 impl Evolver<ImplicitQl> {
-    /// An evolver with the default eigensolver. Fails if the options are invalid.
+    /// An evolver with the default eigensolver; keeps the options (by value). Fails if the options are invalid
+    /// (local: no communication).
     pub fn new(opts: KrylovOpts) -> Result<Self, KrylovError<Infallible>> {
         opts.validate().map_err(KrylovError::InvalidOpts)?;
         Ok(Self {
@@ -577,7 +618,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
         Op: HermitianOperator,
         C: Comm,
     {
-        let opts = self.opts;
+        let opts = self.opts.clone();
         let par = opts.par;
         let skip_op = !fallible::<Op::Error>();
         // argument checks, then one agreement, before any other collective call
@@ -824,7 +865,7 @@ pub fn evolve<Op, C>(
     comm: &mut C,
     psi: &mut [c64],
     times: &[f64],
-    opts: KrylovOpts,
+    opts: &KrylovOpts,
     out: impl FnMut(&mut Op, &mut C, f64, &[c64]) -> Result<(), CallbackError>,
 ) -> Result<Outcome<Cursor, KrylovStats>, KrylovError<Op::Error>>
 where
@@ -833,7 +874,7 @@ where
 {
     // the options are validated (and the result agreed) inside evolve_resumable
     let mut ev = Evolver {
-        opts,
+        opts: opts.clone(),
         eig: ImplicitQl::default(),
         vr: Vec::new(),
         w: Vec::new(),

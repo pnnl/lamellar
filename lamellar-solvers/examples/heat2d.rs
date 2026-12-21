@@ -94,7 +94,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         &mut SerialComm,
         &mut u,
         &times,
-        opts,
+        &opts,
         |_, _, t, u| {
             let (f1, f2) = ((-t * l1).exp(), (-t * l2).exp());
             for (k, z) in u.iter().enumerate() {

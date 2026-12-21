@@ -245,7 +245,10 @@ impl WiedemannCheckpoint {
             ("modp_b_v".to_string(), opts.block_right.to_string()),
             ("modp_seed".to_string(), opts.seed.to_string()),
             ("modp_sampler".to_string(), Sampler::VERSION.to_string()),
-            ("modp_projection".to_string(), format!("{:?}", opts.left)),
+            (
+                "modp_projection".to_string(),
+                format!("{:?}", opts.projection),
+            ),
             ("modp_target".to_string(), format!("{:?}", opts.target)),
             (
                 "modp_stable_steps".to_string(),
@@ -510,10 +513,10 @@ mod tests {
         let a = matrix();
         let mk =
             || RankOperator::serial(a.clone(), f, Preconditioner::Diagonal, 5, 3, false).unwrap();
-        let mut opts = WiedemannOpts::new(Target::Rank)
+        let opts = WiedemannOpts::new(Target::Rank)
             .with_blocks(3, 3)
-            .with_seed(2);
-        opts.bm = BmMethod::DivideAndConquer { ntt_from: 0 };
+            .with_seed(2)
+            .with_bm(BmMethod::DivideAndConquer { ntt_from: 0 });
         let full = block_wiedemann(&mut mk(), &mut SerialComm, &opts).unwrap();
         let (full, full_counts) = (full.result, full.stats.counts);
         assert!(matches!(full, MinPolyOrRank::Rank { .. }));

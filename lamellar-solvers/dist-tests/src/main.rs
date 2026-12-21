@@ -160,14 +160,14 @@ fn run_dist<S: Stencil + Copy>(
     part_rows: usize,
     psi0: &[c64],
     times: &[f64],
-    opts: KrylovOpts,
+    opts: &KrylovOpts,
 ) -> Result<(Vec<Vec<c64>>, KrylovStats), String> {
     let mut op =
         Distributed::new(&cx.team, s, part, part_rows, HaloOpts::default()).map_err(e2s)?;
     let r = op.rows();
     let mut psi = psi0[r.start as usize..r.end as usize].to_vec();
     let mut outs = Vec::new();
-    let st = Evolver::new(opts)
+    let st = Evolver::new(opts.clone())
         .map_err(e2s)?
         .evolve(&mut op, &mut cx.comm, &mut psi, times, |op, _, _, p| {
             if let Some(g) = op.halo.gather_to_root_c64(p)? {
@@ -183,7 +183,7 @@ fn run_serial<S: Stencil>(
     s: S,
     psi0: &[c64],
     times: &[f64],
-    opts: KrylovOpts,
+    opts: &KrylovOpts,
 ) -> Result<Vec<Vec<c64>>, String> {
     let mut psi = psi0.to_vec();
     let mut outs = Vec::new();
@@ -260,9 +260,9 @@ fn xx(cx: &mut Ctx) -> R {
     };
     let psi0 = wave(ch.n as usize);
     let part = Partition::equal(ch.n, cx.np).map_err(e2s)?;
-    let (d, st) = run_dist(cx, ch, part, 0, &psi0, &times, opts)?;
+    let (d, st) = run_dist(cx, ch, part, 0, &psi0, &times, &opts)?;
     let s = if cx.me == 0 {
-        run_serial(ch, &psi0, &times, opts)?
+        run_serial(ch, &psi0, &times, &opts)?
     } else {
         Vec::new()
     };
@@ -284,9 +284,9 @@ fn xx(cx: &mut Ctx) -> R {
     };
     let psi0 = neel(h.l);
     let part = Partition::equal(h.n(), cx.np).map_err(e2s)?;
-    let (d, _) = run_dist(cx, h, part, 0, &psi0, &times, opts)?;
+    let (d, _) = run_dist(cx, h, part, 0, &psi0, &times, &opts)?;
     let s = if cx.me == 0 {
-        run_serial(h, &psi0, &times, opts)?
+        run_serial(h, &psi0, &times, &opts)?
     } else {
         Vec::new()
     };
@@ -305,8 +305,8 @@ fn parts(cx: &mut Ctx) -> R {
     };
     let psi0 = neel(h.l);
     let part = Partition::equal(h.n(), cx.np).map_err(e2s)?;
-    let (a, _) = run_dist(cx, h, part.clone(), 0, &psi0, &times, opts)?;
-    let (b, _) = run_dist(cx, h, part, 97, &psi0, &times, opts)?;
+    let (a, _) = run_dist(cx, h, part.clone(), 0, &psi0, &times, &opts)?;
+    let (b, _) = run_dist(cx, h, part, 97, &psi0, &times, &opts)?;
     // an uneven partition: PE p holds a share proportional to p + 1
     let w: u64 = (1..=cx.np as u64).sum();
     let mut off = vec![0u64];
@@ -324,7 +324,7 @@ fn parts(cx: &mut Ctx) -> R {
         33,
         &psi0,
         &times,
-        opts,
+        &opts,
     )?;
     if cx.me == 0 {
         let da: Vec<u64> = a.iter().map(|v| digest(v)).collect();
@@ -367,7 +367,7 @@ fn heat(cx: &mut Ctx) -> R {
     let times = [0.01, 0.1, 0.3];
     let opts = KrylovOpts::new(30, 1e-11).with_evolution(Evolution::Diffusive);
     let part = Partition::equal(hs.n(), cx.np).map_err(e2s)?;
-    let (d, _) = run_dist(cx, hs, part, 0, &m, &times, opts)?;
+    let (d, _) = run_dist(cx, hs, part, 0, &m, &times, &opts)?;
     if cx.me == 0 {
         let mut err = 0.0f64;
         for (o, t) in d.iter().zip(times) {
@@ -386,7 +386,7 @@ fn heat(cx: &mut Ctx) -> R {
         );
     }
     let s = if cx.me == 0 {
-        run_serial(hs, &m, &times, opts)?
+        run_serial(hs, &m, &times, &opts)?
     } else {
         Vec::new()
     };
@@ -441,7 +441,7 @@ fn fail(cx: &mut Ctx) -> R {
     let s: Vec<c64> = (0..ch.n as usize)
         .map(|i| c64::new(1.0 / (1.0 + i as f64), 0.0))
         .collect();
-    run_dist(cx, ch, part, 0, &s, &[0.5], KrylovOpts::new(20, 1e-10)).map(|_| ())
+    run_dist(cx, ch, part, 0, &s, &[0.5], &KrylovOpts::new(20, 1e-10)).map(|_| ())
 }
 
 /// n < P (some PEs own no rows): evolve with a checkpoint every step, load the last one, compare.
@@ -469,7 +469,7 @@ fn empty(cx: &mut Ctx, dir: &Path) -> R {
     let mut ck = Checkpointer::new(&mut cx.comm, cfg, r.start, psi.len(), ch.n, &opts, &times)
         .map_err(e2s)?;
     let mut last = Vec::new();
-    let _ = Evolver::new(opts)
+    let _ = Evolver::new(opts.clone())
         .map_err(e2s)?
         .evolve_resumable(
             &mut op,
@@ -495,7 +495,7 @@ fn empty(cx: &mut Ctx, dir: &Path) -> R {
     }
     ensure!(digest(&back) == digest(&psi), "loaded block differs");
     if cx.me == 0 {
-        let s = run_serial(ch, &psi0, &times, opts)?;
+        let s = run_serial(ch, &psi0, &times, &opts)?;
         let dev = max_diff(&last, &s[1]);
         println!(
             "  empty: n = {} on {} PEs, max deviation {dev:.3e}",

@@ -180,17 +180,19 @@ pub enum Target {
     Rank,
 }
 
-/// The matrix Berlekamp-Massey method.
+/// The matrix Berlekamp-Massey method. Both give the **same generator, bitwise**; the default is
+/// `DivideAndConquer { ntt_from: 0 }`, faster at every measured size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum BmMethod {
-    /// Iterative (an online order basis, Coppersmith / Thomé), about `4 b N^2` field operations. Default.
+    /// Iterative (an online order basis, Coppersmith / Thomé), about `4 b N^2` field operations. Kept for
+    /// comparison and for the online early-termination test.
     Iterative,
     /// Divide and conquer (PM-basis: Giorgi-Jeannerod-Villard 2003; Beckermann-Labahn 1994; Thomé 2002), quasi-linear
     /// in the sequence length: polynomial-matrix products by schoolbook, Karatsuba, then an exact NTT (three primes
     /// below `2^62` and CRT, or one transform when `p` is NTT-friendly). Returns the **same generator, bitwise**, as
     /// `Iterative` (same pivot rule; the transitivity lemma). Runs on the root after the sequence; with early
-    /// termination the stop is still decided by the online iterative step.
+    /// termination the stop is still decided by the online iterative step. The default.
     DivideAndConquer {
         /// Shorter-input length (coefficients) at and above which products use the NTT; Karatsuba below it.
         /// `0` = the measured default.
@@ -198,44 +200,56 @@ pub enum BmMethod {
     },
 }
 
+impl Default for BmMethod {
+    /// `DivideAndConquer { ntt_from: 0 }`.
+    fn default() -> Self {
+        BmMethod::DivideAndConquer { ntt_from: 0 }
+    }
+}
+
 /// The left projection.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Projection {
     /// `U` dense, uniform from `S` (default).
+    #[default]
     DenseSeeded,
     /// One 1 per row of `U`, in a seeded column (cheap projection; the projection bound of KV 2004 §4 does not
     /// apply as stated).
     UnitSeeded,
 }
 
-/// Options of the Wiedemann routines.
-#[derive(Clone, Debug)]
+/// Options of the Wiedemann routines. Build with [`WiedemannOpts::new`] and the `with_` methods (one per field);
+/// passed by reference (`&opts`), checked by [`WiedemannOpts::validate`] inside every entry point (agreed: the error
+/// is `InvalidOpts` on the failing PE, `Remote` elsewhere).
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct WiedemannOpts {
     /// What to read.
     pub target: Target,
-    /// `b_u` (rows of `U^T`).
+    /// `b_u` (rows of `U^T`, >= 1).
     pub block_left: usize,
-    /// `b_v` (columns of `V`).
+    /// `b_v` (columns of `V`, >= 1).
     pub block_right: usize,
     /// Seed of the projections (results depend on it, never on the layout).
     pub seed: u64,
     /// Early termination, opt-in and heuristic; 0 (default) runs the full length. See the
     /// [module documentation](self).
     pub stable_steps: usize,
-    /// An upper bound on the terms (`NotConverged` if reached first).
+    /// An upper bound on the terms (`NotConverged` if reached first; >= 1 if set).
     pub max_steps: Option<u64>,
-    /// The Berlekamp-Massey method.
+    /// The Berlekamp-Massey method (default [`BmMethod::DivideAndConquer`]).
     pub bm: BmMethod,
     /// The left projection.
-    pub left: Projection,
-    /// Use rayon in the local kernels.
+    pub projection: Projection,
+    /// Use rayon in the local kernels and the D&C products. A no-op without the `rayon` feature; never changes
+    /// results.
     pub par: bool,
 }
 
 impl WiedemannOpts {
-    /// Defaults: `b_u = b_v = 8`, seed 0, full length, iterative BM, dense projection.
+    /// Defaults: `b_u = b_v = 8`, seed 0, full length, divide-and-conquer BM, dense projection, `par = true`.
+    #[must_use]
     pub fn new(target: Target) -> Self {
         Self {
             target,
@@ -244,29 +258,92 @@ impl WiedemannOpts {
             seed: 0,
             stable_steps: 0,
             max_steps: None,
-            bm: BmMethod::Iterative,
-            left: Projection::DenseSeeded,
+            bm: BmMethod::default(),
+            projection: Projection::DenseSeeded,
             par: true,
         }
     }
 
+    /// Set [`Self::target`].
+    #[must_use]
+    pub fn with_target(mut self, t: Target) -> Self {
+        self.target = t;
+        self
+    }
+
     /// Set both block sizes.
+    #[must_use]
     pub fn with_blocks(mut self, b_u: usize, b_v: usize) -> Self {
         self.block_left = b_u;
         self.block_right = b_v;
         self
     }
 
-    /// Set the seed.
+    /// Set [`Self::block_left`].
+    #[must_use]
+    pub fn with_block_left(mut self, b_u: usize) -> Self {
+        self.block_left = b_u;
+        self
+    }
+
+    /// Set [`Self::block_right`].
+    #[must_use]
+    pub fn with_block_right(mut self, b_v: usize) -> Self {
+        self.block_right = b_v;
+        self
+    }
+
+    /// Set [`Self::seed`].
+    #[must_use]
     pub fn with_seed(mut self, seed: u64) -> Self {
         self.seed = seed;
         self
     }
 
     /// Opt in to early termination after `k` stable terms (heuristic).
+    #[must_use]
     pub fn with_stable_steps(mut self, k: usize) -> Self {
         self.stable_steps = k;
         self
+    }
+
+    /// Set [`Self::max_steps`].
+    #[must_use]
+    pub fn with_max_steps(mut self, max: Option<u64>) -> Self {
+        self.max_steps = max;
+        self
+    }
+
+    /// Set [`Self::bm`].
+    #[must_use]
+    pub fn with_bm(mut self, bm: BmMethod) -> Self {
+        self.bm = bm;
+        self
+    }
+
+    /// Set [`Self::projection`].
+    #[must_use]
+    pub fn with_projection(mut self, p: Projection) -> Self {
+        self.projection = p;
+        self
+    }
+
+    /// Set [`Self::par`].
+    #[must_use]
+    pub fn with_par(mut self, par: bool) -> Self {
+        self.par = par;
+        self
+    }
+
+    /// Check the options (the same answer on every PE): block sizes `>= 1`, `max_steps >= 1` if set.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.block_left == 0 || self.block_right == 0 {
+            return Err("block sizes must be >= 1");
+        }
+        if self.max_steps == Some(0) {
+            return Err("max_steps must be >= 1 if set");
+        }
+        Ok(())
     }
 
     /// The full sequence length for an operator of size `n`: `ceil(n/b_u) + ceil(n/b_v) + 2`.
@@ -718,9 +795,7 @@ where
     let len = opts.full_length(n);
     // local argument checks, agreed before the first communicating call
     let local: Result<(), ModpError<Op::Error>> = (|| {
-        if bu == 0 || bv == 0 {
-            return Err(ModpError::InvalidOpts("block sizes must be >= 1"));
-        }
+        opts.validate().map_err(ModpError::InvalidOpts)?;
         if w == 0 || columns.end > bv {
             return Err(ModpError::InvalidOpts(
                 "columns must be a nonempty range within 0..block_right",
@@ -749,14 +824,14 @@ where
     agree_local(comm, local)?;
     let smp = Sampler::new(opts.seed);
     // U (local rows x b_u) and, unless resuming, X_0 = V[:, columns]
-    let u: Vec<F::Elem> = match opts.left {
+    let u: Vec<F::Elem> = match opts.projection {
         Projection::DenseSeeded => (0..nloc)
             .flat_map(|r| (0..bu).map(move |i| (r, i)))
             .map(|(r, i)| smp.nonzero_elem(&f, STREAM_U, lr.start + r as u64, i as u64))
             .collect(),
         Projection::UnitSeeded => Vec::new(),
     };
-    let ucol: Vec<usize> = match opts.left {
+    let ucol: Vec<usize> = match opts.projection {
         Projection::UnitSeeded => (0..nloc)
             .map(|r| (smp.raw(STREAM_U, lr.start + r as u64, 0) % bu as u64) as usize)
             .collect(),
@@ -779,7 +854,7 @@ where
     let mut y = vec![f.zero(); nloc * w];
     // resume: U^T X_{step-1} must reproduce the stored S_{step-1} (a wrong seed, operator or file is caught here)
     if first > 0 {
-        let mut s = project(&f, &u, &x, nloc, bu, w, opts.left, &ucol);
+        let mut s = project(&f, &u, &x, nloc, bu, w, opts.projection, &ucol);
         allreduce_modp(comm, p, &mut s, &mut [])?;
         let off = (first as usize - 1) * bu * w;
         let ok = !root || terms.get(off..off + bu * w) == Some(s.as_slice());
@@ -823,7 +898,7 @@ where
         need_apply = true;
         let t0 = Instant::now();
         let mut s = if op_err.is_none() {
-            project(&f, &u, &x, nloc, bu, w, opts.left, &ucol)
+            project(&f, &u, &x, nloc, bu, w, opts.projection, &ucol)
         } else {
             vec![0u64; bu * w]
         };

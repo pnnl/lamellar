@@ -253,8 +253,8 @@ fn normalize(runs: Vec<Run>, n: u64, lo: u64, hi: u64, gap: u64) -> Result<Vec<R
 pub trait HaloElem: Dist + _ArrayOps + Copy + Default + 'static {}
 impl<T: Dist + _ArrayOps + Copy + Default + 'static> HaloElem for T {}
 
-/// Options of a [`Halo`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Options of a [`Halo`] (by value to [`Halo::new`], which keeps them).
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct HaloOpts {
     /// Largest single get, in rows (default 2^20; 16 MiB of `c64`): bounds the runtime's transient buffers.
@@ -269,6 +269,7 @@ impl Default for HaloOpts {
 
 impl HaloOpts {
     /// Set [`Self::get_piece`] (at least 1).
+    #[must_use]
     pub fn with_get_piece(mut self, n: usize) -> Self {
         self.get_piece = n.max(1);
         self

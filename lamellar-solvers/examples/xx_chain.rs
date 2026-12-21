@@ -81,7 +81,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let h = (l + 1) as f64;
     let phi = |i: usize, k: usize| (2.0 / h).sqrt() * ((i + 1) as f64 * k as f64 * PI / h).sin();
     let mut worst = 0.0f64;
-    let stats = krylov::evolve(&mut op, &mut comm, &mut psi, &times, opts, |_, _, t, p| {
+    let stats = krylov::evolve(&mut op, &mut comm, &mut psi, &times, &opts, |_, _, t, p| {
         let n = occupations(l, p);
         for (i, ni) in n.iter().enumerate() {
             let amp: c64 = (1..=l)

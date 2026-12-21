@@ -117,6 +117,7 @@ pub struct CheckpointConfig {
 
 impl CheckpointConfig {
     /// `Slots::Two`, `sync = true`, no crash point.
+    #[must_use]
     pub fn new(dir: impl Into<PathBuf>, ident: u64) -> Self {
         Self {
             dir: dir.into(),
@@ -127,16 +128,19 @@ impl CheckpointConfig {
         }
     }
     /// Set [`Self::slots`].
+    #[must_use]
     pub fn with_slots(mut self, s: Slots) -> Self {
         self.slots = s;
         self
     }
     /// Set [`Self::sync`].
+    #[must_use]
     pub fn with_sync(mut self, s: bool) -> Self {
         self.sync = s;
         self
     }
     /// Set [`Self::crash_at`] (testing only).
+    #[must_use]
     pub fn with_crash_point(mut self, c: CrashPoint) -> Self {
         self.crash_at = Some(c);
         self

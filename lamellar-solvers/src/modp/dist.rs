@@ -40,8 +40,8 @@ pub enum Transpose {
     ScatterAdd,
 }
 
-/// Options of [`DistSpmv`].
-#[derive(Clone, Copy, Debug)]
+/// Options of [`DistSpmv`] (by value to [`DistSpmv::new`], which keeps them).
+#[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct SpmvOpts {
     /// Vectors per product (block width `b`). 1 = SpMV.
@@ -50,19 +50,48 @@ pub struct SpmvOpts {
     pub transpose: Transpose,
     /// The largest single get, in rows (as in [`HaloOpts`]).
     pub get_piece: usize,
-    /// rayon in the local products (results identical).
+    /// rayon in the local products. A no-op without the `rayon` feature; never changes results.
     pub par: bool,
 }
 
 impl SpmvOpts {
-    /// Width `block`, `ScatterAdd`, default get size, serial local products.
+    /// Width `block`, `ScatterAdd`, default get size, `par = true`.
+    #[must_use]
     pub fn new(block: usize) -> Self {
         Self {
             block,
             transpose: Transpose::ScatterAdd,
             get_piece: HaloOpts::default().get_piece,
-            par: false,
+            par: true,
         }
+    }
+
+    /// Set [`Self::block`].
+    #[must_use]
+    pub fn with_block(mut self, block: usize) -> Self {
+        self.block = block;
+        self
+    }
+
+    /// Set [`Self::transpose`].
+    #[must_use]
+    pub fn with_transpose(mut self, t: Transpose) -> Self {
+        self.transpose = t;
+        self
+    }
+
+    /// Set [`Self::get_piece`].
+    #[must_use]
+    pub fn with_get_piece(mut self, n: usize) -> Self {
+        self.get_piece = n;
+        self
+    }
+
+    /// Set [`Self::par`].
+    #[must_use]
+    pub fn with_par(mut self, par: bool) -> Self {
+        self.par = par;
+        self
     }
 
     /// Check the options: `block >= 1`, `get_piece >= 1`.
@@ -155,7 +184,7 @@ where
         let hopts = HaloOpts::default().with_get_piece(opts.get_piece);
         let w = opts.block;
         let plan = HaloPlan::build(a.cols(), me, 0, 0, |_| Vec::new())?;
-        let hx = Halo::new(&team, a.cols().clone(), plan, w, hopts)?;
+        let hx = Halo::new(&team, a.cols().clone(), plan, w, hopts.clone())?;
         let (hs, recv) = if opts.transpose == Transpose::ScatterAdd {
             // slot partition: PE q owns ghost_len(q) slots
             let spart =
