@@ -936,6 +936,9 @@ fn bench_bm() {
     if mode != "bm" {
         return;
     }
+    if std::env::var("BM_TRACE").is_ok_and(|v| v == "1") {
+        mem_trace_install();
+    }
     let it_max = env_list("BM_IT_MAX", "30000")[0];
     let leaves = env_list("BM_LEAF", "32");
     let ntt_from = env_list("BM_NTT_FROM", "0")[0];
@@ -946,13 +949,18 @@ fn bench_bm() {
             let mut want = None;
             for &leaf in &leaves {
                 let cfg = pmat::MulCfg::new(ntt_from, true);
+                let hwm0 = rss_reset_peak();
                 let t0 = Instant::now();
                 let (g, _) = divide_and_conquer(&f, &seq, &cfg, leaf);
                 let t = t0.elapsed().as_secs_f64();
                 let mg = MatrixGenerator::from_polymat(&f, &g);
                 println!(
-                    "BENCH dc N={nn} b={b} L={len} leaf={leaf} ntt_from={} secs={t:.3}",
-                    cfg.ntt_from
+                    "BENCH dc N={nn} b={b} L={len} leaf={leaf} ntt_from={} secs={t:.3} hwm_gb={:.3} base_gb={:.3} \
+                     digest={:016x}",
+                    cfg.ntt_from,
+                    rss_kb("VmHWM") as f64 / 1e6,
+                    hwm0 as f64 / 1e6,
+                    gen_digest(&mg)
                 );
                 if let Some(w) = &want {
                     assert_eq!(&mg, w);
@@ -970,6 +978,75 @@ fn bench_bm() {
             }
         }
     }
+}
+
+/// FNV-1a of a generator (degree, then the coefficients), for comparing runs.
+fn gen_digest(g: &MatrixGenerator) -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325u64;
+    for v in std::iter::once(g.degree as u64).chain(g.coeffs.iter().copied()) {
+        for byte in v.to_le_bytes() {
+            h = (h ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        }
+    }
+    h
+}
+
+/// A field of `/proc/self/status` in kB (0 if unavailable).
+fn rss_kb(key: &str) -> u64 {
+    std::fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find(|l| l.starts_with(key))
+                .and_then(|l| l.split_whitespace().nth(1)?.parse().ok())
+        })
+        .unwrap_or(0)
+}
+
+/// Reset the peak RSS (`VmHWM`) of this process (Linux `clear_refs` 5); returns the current RSS in kB.
+fn rss_reset_peak() -> u64 {
+    let _ = std::fs::write("/proc/self/clear_refs", "5");
+    rss_kb("VmRSS")
+}
+
+static TRACE_PEAK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static TRACE_T0: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// The bench's memory trace: a sampler thread (RSS every 2 ms) and the phase-mark hook, which prints the RSS now and
+/// the largest sampled since the previous mark, for marks of objects of at least `BM_TRACE_MIN` bytes (default
+/// 64 MB).
+fn mem_trace_install() {
+    use std::sync::atomic::Ordering::Relaxed;
+    TRACE_T0.get_or_init(std::time::Instant::now);
+    std::thread::spawn(|| {
+        loop {
+            let pages: u64 = std::fs::read_to_string("/proc/self/statm")
+                .ok()
+                .and_then(|s| s.split_whitespace().nth(1)?.parse().ok())
+                .unwrap_or(0);
+            TRACE_PEAK.fetch_max(pages * 4096, Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+    });
+    fn hook(bytes: usize, label: &str) {
+        let min: usize = std::env::var("BM_TRACE_MIN")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(64 << 20);
+        let now = rss_kb("VmRSS") * 1024;
+        if bytes < min {
+            return;
+        }
+        let peak = TRACE_PEAK.swap(now, Relaxed).max(now);
+        let t = TRACE_T0.get().map_or(0.0, |t| t.elapsed().as_secs_f64());
+        println!(
+            "TRACE t={t:9.3} rss_gb={:7.3} peak_gb={:7.3} obj_mb={:8.1} {label}",
+            now as f64 / 1e9,
+            peak as f64 / 1e9,
+            bytes as f64 / 1e6
+        );
+    }
+    *trace::HOOK.lock().unwrap() = Some(hook);
 }
 
 /// A communicator for `n` threads of one process (tests only): sums through shared slots and a barrier.

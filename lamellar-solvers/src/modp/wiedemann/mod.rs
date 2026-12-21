@@ -57,6 +57,14 @@
 
 #![forbid(unsafe_code)]
 
+/// A phase mark for the bench's memory trace (test builds only; nothing otherwise).
+macro_rules! trace_mark {
+    ($bytes:expr, $($fmt:tt)*) => {
+        #[cfg(test)]
+        $crate::modp::wiedemann::trace::mark($bytes, || format!($($fmt)*));
+    };
+}
+
 mod bm;
 mod ckpt;
 mod ntt;
@@ -64,6 +72,8 @@ pub(crate) mod operator;
 mod pmat;
 mod pmbasis;
 mod poly;
+#[cfg(test)]
+mod trace;
 
 pub use ckpt::WiedemannCheckpoint;
 pub use operator::{OperatorError, RankOperator, RankOperatorOpts, butterfly_switch_count};
@@ -1064,7 +1074,15 @@ fn divide_and_conquer<F: PrimeField>(
     } else {
         leaf
     };
+    trace_mark!(
+        g.data.len() * core::mem::size_of::<F::Elem>(),
+        "dc G built L={len}"
+    );
     let p = pmbasis::pmbasis(f, &g, len, &mut s, cfg, leaf);
+    trace_mark!(
+        p.data.len() * core::mem::size_of::<F::Elem>(),
+        "dc basis done"
+    );
     let cols: Vec<Vec<poly::Poly<F::Elem>>> = (0..n)
         .map(|j| {
             (0..n)

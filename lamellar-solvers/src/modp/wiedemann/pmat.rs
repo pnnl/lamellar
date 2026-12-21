@@ -355,6 +355,7 @@ pub(crate) fn mul_range_ntt<F: PrimeField>(
         let pl = Plan::for_prime(idx, tlen);
         let q = pl.m.q;
         res.push(ntt_one(f, &pl, a, b, lo, n, par, |x| x % q));
+        trace_mark!(r * c * n * 8, "ntt {r}x{kk}x{c} T={tlen} n={n} prime {idx}");
     }
     let crt = Crt::new(k, p);
     let total = r * c * n;
@@ -370,6 +371,7 @@ pub(crate) fn mul_range_ntt<F: PrimeField>(
             .collect::<Vec<_>>()
     })
     .concat();
+    trace_mark!(r * c * n * 8, "ntt {r}x{kk}x{c} T={tlen} n={n} crt");
     PMat {
         rows: r,
         cols: c,

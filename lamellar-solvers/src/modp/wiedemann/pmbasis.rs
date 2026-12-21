@@ -145,12 +145,19 @@ pub(crate) fn pmbasis<F: PrimeField>(
         return leaf(f, g, d, s);
     }
     let d1 = d / 2;
+    let gb = g.data.len() * core::mem::size_of::<F::Elem>();
+    trace_mark!(gb, "pmb d={d} enter");
     let p1 = pmbasis(f, &g.slice(0, d1, f.zero()), d1, s, cfg, leaf_size);
+    trace_mark!(gb, "pmb d={d} P1 len={}", p1.len);
     let g2 = mul_range(f, &g.slice(0, d, f.zero()), &p1, d1, d, cfg);
+    trace_mark!(gb, "pmb d={d} G2");
     let p2 = pmbasis(f, &g2, d - d1, s, cfg, leaf_size);
+    trace_mark!(gb, "pmb d={d} P2 len={}", p2.len);
     let hi = p1.len + p2.len - 1;
     let mut p = mul_range(f, &p1, &p2, 0, hi, cfg);
+    trace_mark!(gb, "pmb d={d} P");
     p.trim(f.zero());
+    trace_mark!(gb, "pmb d={d} P trimmed len={}", p.len);
     p
 }
 
