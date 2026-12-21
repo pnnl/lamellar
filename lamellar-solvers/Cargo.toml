@@ -13,8 +13,8 @@ include = ["/src/**/*", "/examples/**/*", "/tests/**/*", "/docs/**/*", "/README.
 
 [features]
 default = ["rayon"]
-# Local vector kernels on the caller's current rayon pool (`KrylovOpts::par`). Without it `par` is ignored; results
-# are the same either way.
+# Local kernels on the caller's current rayon pool (every `par` option of both families). Without it `par` is ignored;
+# results are the same either way.
 rayon = ["dep:rayon"]
 # Distributed support: `comm::TeamComm` and the `dist` module. The application selects Lamellar's backend and launcher
 # features (enable-ucx, enable-libfabric, srun-launcher, ...) in its own Cargo.toml; this crate never does.

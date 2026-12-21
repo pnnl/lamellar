@@ -13,6 +13,42 @@
 //! - [`cert`]: certificates, verification, partition-independent digests, [`cert::RankRecord`].
 //! - `dist` (feature `lamellar`): the distributed product `dist::DistSpmv`.
 //!
+//! The calling conventions (errors, [`Outcome`](crate::Outcome), options, operators, layout, collectives) are the
+//! crate's, shared with [`krylov`](crate::krylov): see the [crate root](crate#conventions).
+//!
+//! # Quick start (serial)
+//!
+//! The rank of a small integer matrix mod `p` by block Wiedemann (a lower bound after a full-length run, equal to
+//! the rank with high probability; [`elim`] gives a proven rank for matrices small enough to eliminate):
+//!
+//! ```
+//! use lamellar_solvers::comm::SerialComm;
+//! use lamellar_solvers::modp::field::Barrett31;
+//! use lamellar_solvers::modp::wiedemann::{
+//!     MinPolyOrRank, RankOperator, RankOperatorOpts, Target, WiedemannOpts, block_wiedemann,
+//! };
+//! use lamellar_solvers::sparse::CsrMatrix;
+//!
+//! // 4 x 5, rank 3: the last row is the sum of the first two.
+//! let rows: Vec<Vec<i32>> = vec![
+//!     vec![1, 2, 0, 0, 1],
+//!     vec![0, 1, 3, 0, 0],
+//!     vec![0, 0, 0, 4, 1],
+//!     vec![1, 3, 3, 0, 1],
+//! ];
+//! let f = Barrett31::new(998_244_353)?;
+//! let mut op = RankOperator::serial(CsrMatrix::from_dense(&rows, 5), f, RankOperatorOpts::default())?;
+//! let opts = WiedemannOpts::new(Target::Rank).with_seed(7);
+//! let out = block_wiedemann(&mut op, &mut SerialComm, &opts)?;
+//! let MinPolyOrRank::Rank { rank, .. } = out.result else { unreachable!() };
+//! assert_eq!(rank, 3);
+//! assert!(out.stats.counts.steps > 0); // deterministic counts; `out.stats.timings` are this PE's seconds
+//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! ```
+//!
+//! The distributed form builds a `dist::DistSpmv` over a `sparse::dist::DistCsr`, wraps it in
+//! `wiedemann::RankOperator::new`, and passes a `comm::TeamComm`; see the README and the `dist-tests` package.
+//!
 //! # Exactness and determinism contract (design §6)
 //!
 //! Mod-p results are exact. They are **bitwise identical** across rayon thread counts and `par`, PE counts and

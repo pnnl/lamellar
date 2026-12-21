@@ -25,3 +25,41 @@ First release.
   for every layout), `ModpOperator::ident` and `OperatorIdent`, `WiedemannCheckpoint` bound to the operator identity
   with the sequence in an append-only `seq.bin` (CRC-32C per record, a chained CRC in the manifest, a torn tail
   truncated on resume).
+
+### API normalization (breaking, relative to the pre-release snapshots)
+
+Both families now share one set of conventions (see `docs/CALLING-CONVENTIONS.md`). For code written against an
+earlier snapshot:
+
+- **Errors.** One enum `SolverError<E, K>` (`error` module); `KrylovError<E>` and `ModpError<E>` are aliases with
+  `KrylovFailure` / `ModpFailure` under `Method(K)`. Shape errors are `Shape { what, expected: u64, got: u64 }`
+  everywhere (`DistError::LengthMismatch` and `ElimError`/`OperatorError` widths become `Shape`; `OperatorError::Width`
+  removed). `DistError::Remote` added. Operator-free constructors return `SolverError<Infallible, K>` (`widen()`).
+- **Returns.** Collective solvers return `Outcome { result, stats, resumed }` (`#[must_use]`): `evolve`,
+  `Evolver::evolve`, `evolve_resumable` (`Outcome<Cursor, KrylovStats>`), `block_wiedemann`,
+  `block_wiedemann_checkpointed` (was `block_wiedemann_resumable`), `sequence`.
+- **Statistics.** `KrylovStats { counts: KrylovCounts, timings: KrylovTimings }` (counters `u64`, compared with
+  `bitwise_eq`); `WiedemannStats { counts: WiedemannCounts, timings: WiedemannTimings }` (the unused butterfly timing
+  field is dropped). `StepEnd` / `SequenceStep` give `counts()` and `cursor()`.
+- **Resume.** `start` is `Option<Start<Cursor, KrylovCounts>>` (krylov) or `Option<Start<SequenceCursor,
+  WiedemannCounts>>` (modp); `Resume::Resumed { start, app_state, step }` replaces `{ cursor, stats, .. }`.
+  `SequenceCursor::new(step, x, terms)`. Checkpoint files keep their keys: older checkpoints still load.
+- **Options.** Option types are no longer `Copy`, have `with_*` builders for every field and `validate()`, and are
+  borrowed by solver functions (`krylov::evolve(.., &opts, ..)`) and taken by value by constructors.
+  `WiedemannOpts::left` is renamed `projection`. **`BmMethod::DivideAndConquer` is the default**
+  (`BmMethod::Iterative` stays selectable; both give bitwise the same generator).
+- **Operators.** `HermitianOperator` and `ModpOperator` require `apply` and provide `apply_block` (row-major
+  `local_len x b`; the default is the column loop over `apply`). `apply_via_block` and `check_apply_block` are public.
+  `RankOperator` implements `apply` and accepts any block width.
+- **Layout.** `DistOperator { global_len, local_range, local_len }` is the supertrait of both operator traits
+  (replaces `HermitianOperator::local_len` and `ModpOperator::global_len` / `local_range`). Every collective entry
+  checks the layout on every PE (`Shape { what: "layout", .. }`); `check_layout` is public.
+- **RankOperator.** `RankOperator::serial(a, f, RankOperatorOpts)` and `RankOperator::new(spmv, RankOperatorOpts)`
+  (`precond`, `precond_seed`, `width`, `par`) replace the positional arguments; the identity params read
+  `precond_seed=`.
+- **Checkpoints (modp).** `WiedemannCheckpoint::new` takes no identity string: the identity is the operator's
+  (`ModpOperator::ident` / `OperatorIdent`), and an operator without one is `Unsupported`.
+- **Elements.** `elim::kernel_basis` returns canonical `Vec<Vec<u64>>`; `PrimeField::to_canonical_slice` /
+  `from_canonical_slice` added. `kernel_certificate` returns `KernelResult { rank, rank_cert, kernel_cert }` (was a tuple).
+- `#[must_use]` on `Outcome`, `Partition`, `Start::new`, `SequenceCursor::new`, `check_apply_block` and the option
+  types.

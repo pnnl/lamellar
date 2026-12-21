@@ -1,24 +1,33 @@
 //! Generic distributed numerical solvers built on [Lamellar](https://github.com/pnnl/lamellar).
 //!
-//! Version 0.1 provides:
+//! Version 0.1 provides two solver families with one set of calling conventions:
 //!
-//! - [`krylov`]: Lanczos propagation `psi(t) = exp(-i t H) psi(0)` ([`krylov::Evolution::Unitary`]) and
-//!   `psi(t) = exp(-t A) psi(0)` ([`krylov::Evolution::Diffusive`]) for a matrix-free Hermitian operator, with an a
-//!   posteriori step-size control, dense output at requested times, and resumable runs.
+//! - [`krylov`] (floating point, `f64` / [`c64`]): Lanczos propagation `psi(t) = exp(-i t H) psi(0)`
+//!   ([`krylov::Evolution::Unitary`]) and `psi(t) = exp(-t A) psi(0)` ([`krylov::Evolution::Diffusive`]) for a
+//!   matrix-free Hermitian operator, with an a posteriori step-size control, dense output at requested times, and
+//!   resumable runs.
+//! - `modp` (feature `modp`; exact arithmetic mod word-size primes): ranks, minimal polynomials and kernels of large
+//!   sparse integer matrices by block Wiedemann and elimination, with certificates and CRT lifting. See its module
+//!   documentation for a quick start.
+//!
+//! and the infrastructure they share:
+//!
 //! - [`linalg::tridiag`]: a symmetric tridiagonal eigensolver (implicit QL with Wilkinson shifts).
-//! - [`comm`]: the [`comm::Comm`] trait (sum over the PEs of a team, barrier), [`comm::SerialComm`], and with the
-//!   `lamellar` feature [`comm::TeamComm`], a fixed-order all-reduce that gives the same bits on every PE and on every
-//!   Lamellar backend at a given PE count.
+//! - [`comm`]: the [`comm::Comm`] trait (sums over the PEs of a team: `f64`, and on the same transport `u64` sum /
+//!   max / or with [`comm::Comm::allreduce_u64`]; barrier), [`comm::SerialComm`], and with the `lamellar` feature
+//!   `comm::TeamComm`, a fixed-order all-reduce that gives the same bits on every PE and on every Lamellar backend at
+//!   a given PE count.
+//! - [`layout`]: [`DistOperator`](layout::DistOperator) (an operator's row layout), [`layout::Partition`]
+//!   (arbitrary row offsets per PE, built collectively from local row counts with
+//!   [`layout::Partition::from_local_rows`]), [`layout::BlockLayout`] (`ceil(n / P)` rows per PE) and
+//!   [`layout::check_layout`].
+//! - `dist` (feature `lamellar`): halo plans and a halo exchange `Halo<T>` (any array element type, `width`
+//!   elements per row) over one Lamellar array, and `gather_to_root`.
 //! - [`checkpoint`]: checkpoint/restart of a block-distributed vector, a cursor and statistics, with collective
 //!   refusal of a mismatched checkpoint; `write_blocks` / `load_blocks` for blocks of other element types (`u64`,
 //!   `f64`, ...) with the caller's identity entries.
-//!
-//! The [`comm::Comm`] all-reduce covers `f64` sums and, on the same transport, `u64` sum / max / or
-//! ([`comm::Comm::allreduce_u64`]).
-//! - [`layout`]: [`layout::Partition`] (arbitrary row offsets per PE, built collectively from local row counts with
-//!   [`layout::Partition::from_local_rows`]) and [`layout::BlockLayout`] (`ceil(n / P)` rows per PE).
-//! - [`dist`] (feature `lamellar`): halo plans and a halo exchange `Halo<T>` (any array element type, `width`
-//!   elements per row) over one Lamellar array, and `gather_to_root`.
+//! - [`sparse`]: CSR matrices, and their distributed form.
+//! - [`error`] ([`SolverError`]) and [`outcome`] ([`Outcome`], [`Start`]): the shared error and return types.
 //!
 //! # Quick start (serial)
 //!
@@ -64,12 +73,39 @@
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 //!
-//! The distributed form replaces [`comm::SerialComm`] by [`comm::TeamComm`] and reads remote rows through a
+//! The distributed form replaces [`comm::SerialComm`] by `comm::TeamComm` and reads remote rows through a
 //! `dist::Halo` inside `apply`; see the README and the `dist-tests` package of the repository.
+//!
+//! # Conventions
+//!
+//! Both families follow the same rules; `docs/CALLING-CONVENTIONS.md` in the repository has them side by side.
+//!
+//! - **Errors.** One enum, [`SolverError<E, K>`](SolverError), with `E` the operator's error type and `K` the
+//!   family's failures: [`KrylovError<E>`](KrylovError) = `SolverError<E, KrylovFailure>`, `ModpError<E>` =
+//!   `SolverError<E, ModpFailure>`. The common variants are named through the aliases (`KrylovError::Remote`,
+//!   `ModpError::Shape { .. }`); `InvalidOpts` and `Shape` are argument errors, `Remote` means another PE failed,
+//!   `Method(K)` a numerical or algorithmic failure. Operator-free functions return `SolverError<Infallible, K>`,
+//!   widened with [`SolverError::widen`].
+//! - **Returns.** A collective solver returns [`Outcome { result, stats, resumed }`](Outcome). Its statistics split
+//!   into `counts` (deterministic: identical on every PE, checkpointed and restored exactly, compared with
+//!   `bitwise_eq`) and `timings` (this PE's seconds, informational). A resumed run starts from a
+//!   [`Start { cursor, counts }`](Start).
+//! - **Options.** `XOpts::new(..)` or `Default`, `with_*` builders (`#[must_use]`), `validate()`; not `Copy`. Solver
+//!   functions borrow them (`&opts`), constructors take them by value. Every `par` option uses rayon on the
+//!   caller's current pool; it is a no-op without the `rayon` feature, and never changes results.
+//! - **Operators.** [`krylov::HermitianOperator`] and `modp::wiedemann::ModpOperator` require `apply` (one
+//!   column) and provide `apply_block` (a block of `b` columns, row-major `local_len x b`: element `(i, j)` at
+//!   `i * b + j`). The default `apply_block` is the column loop over `apply`, and an override must give bitwise the
+//!   same result (checked by `check_apply_block`). Both traits have the supertrait [`layout::DistOperator`]
+//!   (`global_len`, `local_range`): contiguous rows per PE in PE order. Every collective entry point checks the
+//!   layout on every PE, folded into its first agreement (`Shape { what: "layout", .. }` on the PE whose range does
+//!   not fit, `Remote` elsewhere).
+//! - **Elements.** krylov uses [`c64`] throughout. modp uses the field's internal `F::Elem` inside operator calls
+//!   and field-typed containers only, and canonical `u64` residues at every API boundary (see the `modp` module).
 //!
 //! # Collective rules
 //!
-//! Every function documented as **collective** must be called by every PE of the team, in the same order, with the
+//! These hold for both families. Every function documented as **collective** must be called by every PE of the team, in the same order, with the
 //! same arguments (except the PE-local blocks of vectors). The library makes every control decision from globally
 //! reduced values, which [`comm::Comm::allreduce_sum`] makes bitwise identical on every PE, so every PE takes the same
 //! branches and makes the same collective calls.
@@ -88,16 +124,19 @@
 //! fine. These are blocking calls: never call them from inside a Lamellar active message or async task.
 //!
 //! **Drop order (feature `lamellar`).** Drop every object that holds a Lamellar array or team handle
-//! ([`comm::TeamComm`], `dist::Halo`, application operators that own them) on every PE, before the
+//! (`comm::TeamComm`, `dist::Halo`, application operators that own them) on every PE, before the
 //! `LamellarWorld`. Scope them inside the world (see the distributed examples).
 //!
 //! # Determinism
 //!
-//! See [`krylov`] for the full contract. In short, for a deterministic operator:
+//! **modp** results are exact and bitwise identical across thread counts, PE counts, layouts, backends, machines
+//! and kill / resume; seeds and the prime change them only in the Monte Carlo sense (see the `modp` module).
+//!
+//! **krylov**: see [`krylov`] for the full contract. In short, for a deterministic operator:
 //!
 //! - **Tier 1, bitwise:** for a fixed configuration (binary, PE count, block layout, rayon thread count or `par`
 //!   setting, Lamellar backend), repeated runs and killed-and-resumed runs give identical bits. Because
-//!   [`comm::TeamComm`] sums in PE order with its own algorithm, this holds across Lamellar backends at a fixed PE
+//!   `comm::TeamComm` sums in PE order with its own algorithm, this holds across Lamellar backends at a fixed PE
 //!   count, and across thread counts.
 //! - **Tier 2, tolerance:** across PE counts and machines, results agree to rounding (local partial sums depend on the
 //!   block boundaries); the tests bound the difference (see the README).
