@@ -546,16 +546,14 @@ impl StagedPieces {
                 return;
             }
             let tickets = match &staging {
-                // SAFETY: the block holds `piece >= len` elements of `T` (allocated for `piece`, aligned for `T`) and is
-                // held only by this piece until it is copied out; viewed as `MaybeUninit`, it asserts nothing.
-                Some(block) => unsafe {
-                    LibfabricAlloc::inner_get_ticketed(
-                        alloc,
-                        pe,
-                        offset + start,
-                        &mut block.as_mut_slice::<MaybeUninit<T>>()[..len],
-                    )
-                },
+                Some(block) => {
+                    // SAFETY: the block holds `piece >= len` elements of `T` (allocated for `piece`, aligned for `T`)
+                    // and is held only by this piece until it is copied out; viewed as `MaybeUninit`, it asserts
+                    // nothing.
+                    let target = unsafe { &mut block.as_mut_slice::<MaybeUninit<T>>()[..len] };
+                    // SAFETY: this fn's contract; `target` is this piece's own block.
+                    unsafe { LibfabricAlloc::inner_get_ticketed(alloc, pe, offset + start, target) }
+                }
                 // SAFETY: this fn's contract; `start..start + len` is inside `dst` and no other piece covers it.
                 None => unsafe {
                     LibfabricAlloc::inner_get_ticketed(
@@ -578,13 +576,14 @@ impl StagedPieces {
 
     /// The oldest piece is known complete: copy it out and keep its block.
     fn retire<T: Copy>(&mut self, dst: &mut [MaybeUninit<T>]) {
-        if let Some(piece) = self.in_flight.pop_front() {
-            if let Some(block) = piece.staging {
-                // SAFETY: the piece's get has completed, so nothing writes the block; it holds `len` elements.
-                let staged = unsafe { &block.as_slice::<MaybeUninit<T>>()[..piece.len] };
-                dst[piece.start..piece.start + piece.len].copy_from_slice(staged);
-                self.free.push(block);
-            }
+        // A piece without a block landed in `dst` itself: nothing to copy.
+        if let Some(piece) = self.in_flight.pop_front()
+            && let Some(block) = piece.staging
+        {
+            // SAFETY: the piece's get has completed, so nothing writes the block; it holds `len` elements.
+            let staged = unsafe { &block.as_slice::<MaybeUninit<T>>()[..piece.len] };
+            dst[piece.start..piece.start + piece.len].copy_from_slice(staged);
+            self.free.push(block);
         }
     }
 
