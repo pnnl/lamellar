@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! solvers-dist [all | fold | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
-//!               | ckpt DIR full|die:K|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
+//!               | ckpt DIR full|die:K|resume | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR]
+//!               -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
 // `ensure!(x <= bound)` negates the comparison on purpose: a NaN must fail the check. The expansion of
@@ -26,6 +27,8 @@ use lamellar_solvers_dist_tests::{
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
+
+mod modp_tests;
 
 type R = Result<(), String>;
 
@@ -648,6 +651,19 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
             &dir()?,
             rest.get(1).map(String::as_str).unwrap_or("full"),
         ),
+        "modp-spmv" => modp_tests::spmv(&cx.team, &mut cx.comm),
+        "modp-wiedemann" => {
+            for (name, d) in modp_tests::wiedemann(&mut cx.comm)? {
+                cx.digest(&name, d);
+            }
+            Ok(())
+        }
+        "modp-fail" => modp_tests::fail(&mut cx.comm),
+        "modp-ckpt" => {
+            let r = modp_tests::ckpt(&mut cx.comm, &dir()?)?;
+            cx.digest("modp-ckpt-rank", r);
+            Ok(())
+        }
         c => Err(format!("unknown subcommand {c}")),
     }
 }
@@ -678,6 +694,10 @@ fn main() {
                 "fail",
                 "empty",
                 "ckpt-inproc",
+                "modp-spmv",
+                "modp-wiedemann",
+                "modp-fail",
+                "modp-ckpt",
             ]
             .map(String::from)
             .to_vec(),

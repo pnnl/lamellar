@@ -1,0 +1,449 @@
+//! Distributed tests of `modp` (feature `modp` of lamellar-solvers): SpMV / SpMV^T, repartition and block
+//! redistribution bitwise equal to serial; the Wiedemann sequence bitwise equal to the serial one (so the result does
+//! not depend on the PE count or the backend); collective failure; checkpoint and resume.
+
+use lamellar::LamellarTeam;
+use lamellar_solvers::checkpoint::{CheckpointConfig, CheckpointPolicy};
+use lamellar_solvers::comm::{Comm, TeamComm};
+use lamellar_solvers::dist::Partition;
+use lamellar_solvers::modp::ModpError;
+use lamellar_solvers::modp::dist::{DistSpmv, SpmvOpts};
+use lamellar_solvers::modp::elim;
+use lamellar_solvers::modp::field::{Barrett31, Mont64, PrimeField};
+use lamellar_solvers::modp::spmm::SpmmModp;
+use lamellar_solvers::modp::wiedemann::{
+    MinPolyOrRank, ModpOperator, OperatorError, Preconditioner, RankOperator, Target,
+    WiedemannCheckpoint, WiedemannOpts, block_wiedemann, block_wiedemann_resumable, sequence,
+};
+use lamellar_solvers::sparse::CsrMatrix;
+use lamellar_solvers::sparse::dist::{DistCsr, balanced_layout, redistribute_block};
+use std::path::Path;
+use std::sync::Arc;
+
+type R = Result<(), String>;
+
+macro_rules! ensure {
+    ($c:expr, $($fmt:tt)*) => {
+        if !$c {
+            return Err(format!($($fmt)*));
+        }
+    };
+}
+
+fn e2s<E: std::fmt::Display>(e: E) -> String {
+    e.to_string()
+}
+
+const P_BIG: u64 = 4_611_686_018_427_387_847;
+
+fn lcg(s: &mut u64) -> u64 {
+    *s = s
+        .wrapping_mul(6364136223846793005)
+        .wrapping_add(1442695040888963407);
+    *s >> 17
+}
+
+/// A seeded sparse matrix with small entries, zero rows, repeated rows and a dense-ish band, rank-deficient.
+fn matrix(m: usize, n: usize, seed: u64) -> CsrMatrix<i32> {
+    let mut s = seed;
+    let mut rows: Vec<Vec<i64>> = Vec::with_capacity(m);
+    for i in 0..m {
+        let mut r = vec![0i64; n];
+        match i % 11 {
+            3 => {}
+            7 if i > 0 => r.clone_from(&rows[i - 1]),
+            9 if i > 1 => {
+                for j in 0..n {
+                    r[j] = rows[i - 1][j] - 2 * rows[i - 2][j];
+                }
+            }
+            _ => {
+                for _ in 0..4 {
+                    let c = (lcg(&mut s) % n as u64) as usize;
+                    r[c] = (lcg(&mut s) % 7) as i64 - 3;
+                }
+                r[i * n / m] += 1;
+            }
+        }
+        rows.push(r);
+    }
+    let a = CsrMatrix::from_dense(&rows, n);
+    a.to_small::<i32>()
+        .unwrap_or_else(|_| CsrMatrix::zeros(m, n))
+}
+
+/// An uneven layout of `n` over `np` PEs (PE 0 gets little, the middle more, possibly empty ranges).
+fn uneven(n: u64, np: usize) -> Partition {
+    let w: Vec<u64> = (0..np as u64).map(|k| 1 + (k * 7) % 5).collect();
+    let tot: u64 = w.iter().sum();
+    let mut off = vec![0u64];
+    let mut acc = 0;
+    for x in &w {
+        acc += x;
+        off.push(n * acc / tot);
+    }
+    Partition::from_offsets(off).unwrap_or_else(|_| Partition::equal(n, np).expect("layout"))
+}
+
+fn slice<T: Copy>(v: &[T], r: std::ops::Range<u64>, w: usize) -> Vec<T> {
+    v[r.start as usize * w..r.end as usize * w].to_vec()
+}
+
+fn spmv_check<F: PrimeField>(
+    team: &Arc<LamellarTeam>,
+    comm: &mut TeamComm,
+    f: F,
+    a: &CsrMatrix<i32>,
+    rows: Partition,
+    cols: Partition,
+) -> R
+where
+    F::Elem: lamellar_solvers::dist::HaloElem,
+{
+    let _ = team;
+    let me = comm.rank();
+    let (m, n) = (a.nrows, a.ncols);
+    for b in [1usize, 8] {
+        let x: Vec<F::Elem> = (0..n * b)
+            .map(|i| f.from_u64((i as u64).wrapping_mul(0x9e37_79b9) % 1_000_003))
+            .collect();
+        let y: Vec<F::Elem> = (0..m * b)
+            .map(|i| f.from_u64((i as u64).wrapping_mul(0x85eb_ca6b) % 999_983))
+            .collect();
+        let mut ys = vec![f.zero(); m * b];
+        a.spmm(&f, b, &x, &mut ys, false).map_err(e2s)?;
+        let mut xs = vec![f.zero(); n * b];
+        a.spmm_t(&f, b, &y, &mut xs, false).map_err(e2s)?;
+        let d = DistCsr::from_global(comm, rows.clone(), cols.clone(), a).map_err(e2s)?;
+        let mut sp = DistSpmv::new(comm, d, f, SpmvOpts::new(b)).map_err(e2s)?;
+        let xl = slice(&x, cols.range(me), b);
+        let mut yl = vec![f.zero(); rows.len_of(me) * b];
+        sp.apply(&xl, &mut yl).map_err(e2s)?;
+        ensure!(yl == slice(&ys, rows.range(me), b), "A x differs (b = {b})");
+        let yl2 = slice(&y, rows.range(me), b);
+        let mut xl2 = vec![f.zero(); cols.len_of(me) * b];
+        sp.apply_t(&yl2, &mut xl2).map_err(e2s)?;
+        ensure!(
+            xl2 == slice(&xs, cols.range(me), b),
+            "A^T y differs (b = {b})"
+        );
+        // a wrong length on one PE: every PE returns, that PE with LengthMismatch
+        let bad = if me == 0 {
+            vec![f.zero(); xl.len() + 1]
+        } else {
+            xl.clone()
+        };
+        let r = sp.apply(&bad, &mut yl);
+        ensure!(r.is_err() == (me == 0), "wrong-length apply on PE 0: {r:?}");
+        // repartition to the nnz-balanced layout, then apply again
+        let d = DistCsr::from_global(comm, rows.clone(), cols.clone(), a).map_err(e2s)?;
+        let rr = rows.range(me);
+        let wts: Vec<u64> = (rr.start..rr.end)
+            .map(|i| a.row(i as usize).0.len() as u64 + 1)
+            .collect();
+        let bal = balanced_layout(comm, &rows, &wts).map_err(e2s)?;
+        let d2 = d.repartition(comm, bal.clone()).map_err(e2s)?;
+        ensure!(
+            d2.local_global()
+                == a.row_block(bal.range(me).start as usize..bal.range(me).end as usize),
+            "repartition rows differ"
+        );
+        let mut sp2 = DistSpmv::new(comm, d2, f, SpmvOpts::new(b)).map_err(e2s)?;
+        let mut yb = vec![f.zero(); bal.len_of(me) * b];
+        sp2.apply(&xl, &mut yb).map_err(e2s)?;
+        ensure!(
+            yb == slice(&ys, bal.range(me), b),
+            "A x after repartition differs"
+        );
+        // the block back to the old layout
+        let back = redistribute_block(comm, &bal, &rows, b, &yb).map_err(e2s)?;
+        ensure!(
+            back == slice(&ys, rows.range(me), b),
+            "redistribute_block differs"
+        );
+    }
+    Ok(())
+}
+
+pub fn spmv(team: &Arc<LamellarTeam>, comm: &mut TeamComm) -> R {
+    let np = comm.size();
+    for (m, n) in [(97usize, 131usize), (150, 60), (5, 3)] {
+        let a = matrix(m, n, 11 + m as u64);
+        spmv_check(
+            team,
+            comm,
+            Mont64::new(P_BIG).map_err(e2s)?,
+            &a,
+            uneven(m as u64, np),
+            Partition::equal(n as u64, np).map_err(e2s)?,
+        )?;
+        spmv_check(
+            team,
+            comm,
+            Barrett31::new(65_521).map_err(e2s)?,
+            &a,
+            Partition::equal(m as u64, np).map_err(e2s)?,
+            uneven(n as u64, np),
+        )?;
+    }
+    Ok(())
+}
+
+/// Returns the digest of the sequence (root) for the DIGEST line.
+fn seq_check<F: PrimeField>(
+    comm: &mut TeamComm,
+    f: F,
+    a: &CsrMatrix<i32>,
+    pre: Preconditioner,
+    b: usize,
+) -> Result<u64, String>
+where
+    F::Elem: lamellar_solvers::dist::HaloElem,
+{
+    let np = comm.size();
+    let (m, n) = (a.nrows as u64, a.ncols as u64);
+    let d = DistCsr::from_global(comm, uneven(m, np), uneven(n, np), a).map_err(e2s)?;
+    let sp = DistSpmv::new(comm, d, f, SpmvOpts::new(b)).map_err(e2s)?;
+    let mut op = RankOperator::new(sp, pre, 77).map_err(e2s)?;
+    let opts = WiedemannOpts::new(Target::Rank)
+        .with_blocks(b, b)
+        .with_seed(5);
+    let s = sequence(&mut op, comm, &opts, 0..b, None, |_, _| Ok(())).map_err(e2s)?;
+    let (r, _) = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?;
+    let mut dig = 0u64;
+    if comm.rank() == 0 {
+        let s = s.ok_or("no sequence on the root")?;
+        let mut sop = RankOperator::serial(a.clone(), f, pre, 77, b, false).map_err(e2s)?;
+        let mut sc = lamellar_solvers::comm::SerialComm;
+        let ss = sequence(&mut sop, &mut sc, &opts, 0..b, None, |_, _| Ok(()))
+            .map_err(e2s)?
+            .ok_or("serial")?;
+        ensure!(
+            s == ss,
+            "distributed sequence differs from the serial one ({pre:?}, b = {b})"
+        );
+        let want = elim::rank(a, &f).map_err(e2s)?;
+        match r {
+            MinPolyOrRank::Rank { rank, .. } => {
+                ensure!(rank == want, "rank {rank}, elimination {want} ({pre:?})")
+            }
+            _ => return Err("not a rank".into()),
+        }
+        dig = lamellar_solvers_dist_tests::digest_u64(&ss.terms);
+    } else {
+        ensure!(s.is_none(), "sequence stored off the root");
+    }
+    Ok(dig)
+}
+
+pub fn wiedemann(comm: &mut TeamComm) -> Result<Vec<(String, u64)>, String> {
+    let mut out = Vec::new();
+    for (m, n) in [(60usize, 85usize), (90, 41)] {
+        let a = matrix(m, n, 3 + n as u64);
+        for pre in [Preconditioner::Diagonal, Preconditioner::Butterfly] {
+            for b in [1usize, 4] {
+                let d = seq_check(comm, Mont64::new(P_BIG).map_err(e2s)?, &a, pre, b)?;
+                out.push((format!("modp-seq-{m}x{n}-{pre:?}-b{b}"), d));
+            }
+        }
+        let d = seq_check(
+            comm,
+            Barrett31::new(2_147_483_647).map_err(e2s)?,
+            &a,
+            Preconditioner::Butterfly,
+            3,
+        )?;
+        out.push((format!("modp-seq31-{m}x{n}"), d));
+    }
+    Ok(out)
+}
+
+/// An operator failing on one PE at one step.
+struct FailOp<O> {
+    inner: O,
+    pe: usize,
+    me: usize,
+    at: u64,
+    calls: u64,
+}
+
+#[derive(Debug)]
+struct Injected;
+impl std::fmt::Display for Injected {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "injected")
+    }
+}
+impl std::error::Error for Injected {}
+
+#[derive(Debug)]
+enum FErr {
+    Op(OperatorError),
+    Injected(Injected),
+}
+impl std::fmt::Display for FErr {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FErr::Op(e) => write!(f, "{e}"),
+            FErr::Injected(e) => write!(f, "{e}"),
+        }
+    }
+}
+impl std::error::Error for FErr {}
+
+impl<F: PrimeField, O: ModpOperator<F, Error = OperatorError>> ModpOperator<F> for FailOp<O> {
+    type Error = FErr;
+    fn field(&self) -> &F {
+        self.inner.field()
+    }
+    fn global_len(&self) -> u64 {
+        self.inner.global_len()
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        self.inner.local_range()
+    }
+    fn apply_block(&mut self, b: usize, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), FErr> {
+        self.calls += 1;
+        // the inner product runs on every PE (it is collective); the failure is reported afterwards
+        let r = self.inner.apply_block(b, x, y).map_err(FErr::Op);
+        if self.calls == self.at && self.me == self.pe {
+            return Err(FErr::Injected(Injected));
+        }
+        r
+    }
+}
+
+pub fn fail(comm: &mut TeamComm) -> R {
+    let np = comm.size();
+    let me = comm.rank();
+    let f = Mont64::new(P_BIG).map_err(e2s)?;
+    let a = matrix(40, 50, 9);
+    for pe in [0, np - 1] {
+        let d = DistCsr::from_global(comm, uneven(40, np), uneven(50, np), &a).map_err(e2s)?;
+        let sp = DistSpmv::new(comm, d, f, SpmvOpts::new(2)).map_err(e2s)?;
+        let op = RankOperator::new(sp, Preconditioner::Butterfly, 1).map_err(e2s)?;
+        let mut fo = FailOp {
+            inner: op,
+            pe,
+            me,
+            at: 5,
+            calls: 0,
+        };
+        let opts = WiedemannOpts::new(Target::Rank).with_blocks(2, 2);
+        let r = block_wiedemann(&mut fo, comm, &opts);
+        match (&r, me == pe) {
+            (Err(ModpError::Operator(FErr::Injected(_))), true)
+            | (Err(ModpError::Remote), false) => {}
+            _ => return Err(format!("PE {me}: unexpected {:?}", r.map(|x| x.0))),
+        }
+    }
+    // a local argument error on one PE (a different seed changes nothing local; a bad column range does)
+    let d = DistCsr::from_global(comm, uneven(40, np), uneven(50, np), &a).map_err(e2s)?;
+    let sp = DistSpmv::new(comm, d, f, SpmvOpts::new(2)).map_err(e2s)?;
+    let mut op = RankOperator::new(sp, Preconditioner::Diagonal, 1).map_err(e2s)?;
+    let opts = WiedemannOpts::new(Target::Rank).with_blocks(2, 2);
+    let cols = if me == np - 1 { 0..3 } else { 0..2 };
+    let r = sequence(&mut op, comm, &opts, cols, None, |_, _| Ok(()));
+    match (&r, me == np - 1) {
+        (Err(ModpError::InvalidOpts(_)), true) | (Err(ModpError::Remote), false) => {}
+        _ => return Err(format!("PE {me}: unexpected {:?}", r.map(|_| ()))),
+    }
+    // the callback fails on PE 0 only
+    let r = sequence(&mut op, comm, &opts, 0..2, None, |c, st| {
+        if c.rank() == 0 && st.step == 3 {
+            Err("stop".into())
+        } else {
+            Ok(())
+        }
+    });
+    match (&r, me == 0) {
+        (Err(ModpError::Callback(_)), true) | (Err(ModpError::Remote), false) => {}
+        _ => return Err(format!("PE {me}: unexpected {:?}", r.map(|_| ()))),
+    }
+    // and the operator still works afterwards
+    let (r, _) = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?;
+    let want = elim::rank(&a, &f).map_err(e2s)?;
+    ensure!(
+        matches!(r, MinPolyOrRank::Rank { rank, .. } if rank == want),
+        "rank after failures"
+    );
+    Ok(())
+}
+
+/// Checkpoint every 3 steps; an interrupted run (`max_steps`), then a resumed run: equal to an uninterrupted run.
+pub fn ckpt(comm: &mut TeamComm, dir: &Path) -> Result<u64, String> {
+    let np = comm.size();
+    let f = Mont64::new(P_BIG).map_err(e2s)?;
+    let a = matrix(70, 52, 21);
+    let mk = |comm: &mut TeamComm| -> Result<RankOperator<Mont64>, String> {
+        let d = DistCsr::from_global(comm, uneven(70, np), uneven(52, np), &a).map_err(e2s)?;
+        let sp = DistSpmv::new(comm, d, f, SpmvOpts::new(3)).map_err(e2s)?;
+        RankOperator::new(sp, Preconditioner::Butterfly, 4).map_err(e2s)
+    };
+    let opts = WiedemannOpts::new(Target::Rank)
+        .with_blocks(3, 3)
+        .with_seed(8);
+    let mut op = mk(comm)?;
+    let (full, _) = block_wiedemann(&mut op, comm, &opts).map_err(e2s)?;
+    let d = dir.join(format!("modp-np{np}"));
+    if comm.rank() == 0 {
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    comm.barrier().map_err(e2s)?;
+    let cfg = || CheckpointConfig::new(d.clone(), 0x6d6f_6470);
+    let mut op = mk(comm)?;
+    let mut ck = WiedemannCheckpoint::new(
+        comm,
+        cfg(),
+        CheckpointPolicy::every_steps(3),
+        &op,
+        &opts,
+        "test-matrix-70x52",
+    )
+    .map_err(e2s)?;
+    let mut short = opts.clone();
+    short.max_steps = Some(20);
+    let r = block_wiedemann_resumable(&mut op, comm, &short, &mut ck);
+    ensure!(
+        matches!(r, Err(ModpError::NotConverged { .. })),
+        "interrupted run: {:?}",
+        r.map(|x| x.0)
+    );
+    let mut op = mk(comm)?;
+    let mut ck = WiedemannCheckpoint::new(
+        comm,
+        cfg(),
+        CheckpointPolicy::every_steps(3),
+        &op,
+        &opts,
+        "test-matrix-70x52",
+    )
+    .map_err(e2s)?;
+    let (res, st, resumed) =
+        block_wiedemann_resumable(&mut op, comm, &opts, &mut ck).map_err(e2s)?;
+    ensure!(resumed, "did not resume");
+    ensure!(res == full, "resumed {res:?} != uninterrupted {full:?}");
+    ensure!(st.steps == opts.full_length(52), "steps {}", st.steps);
+    // a different operator description is refused
+    let op = mk(comm)?;
+    let r = WiedemannCheckpoint::new(
+        comm,
+        cfg(),
+        CheckpointPolicy::every_steps(3),
+        &op,
+        &opts,
+        "another-matrix",
+    );
+    let mut op = op;
+    if let Ok(mut ck) = r {
+        let r = block_wiedemann_resumable(&mut op, comm, &opts, &mut ck);
+        ensure!(r.is_err(), "a checkpoint of another operator was accepted");
+    }
+    if comm.rank() == 0 {
+        let _ = std::fs::remove_dir_all(&d);
+    }
+    Ok(match res {
+        MinPolyOrRank::Rank { rank, .. } => rank,
+        _ => 0,
+    })
+}

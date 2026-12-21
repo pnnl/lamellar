@@ -1,0 +1,485 @@
+//! Distributed `Y = A X` and `X = A^T Y` mod p over a [`DistCsr`] (feature `lamellar`), and the distributed
+//! [`RankOperator`] backend.
+//!
+//! - `A X`: the ghost runs of `X` are fetched by one-sided gets from one publication ([`Halo`], width `b`), then the
+//!   local product runs on `[X_own | ghosts]`.
+//! - `A^T Y` (`Transpose::ScatterAdd`, M9a): each PE computes the partial sums of every column its rows touch;
+//!   owned columns go straight into its output, ghost columns into a publish buffer laid out like its ghost buffer
+//!   (same runs, width `b`). Each owner gets, from every PE with ghost runs in its column range, those runs (the run
+//!   lists are exchanged once at [`DistSpmv::new`]) and adds them in source-PE order. No AMs.
+//!
+//! The arithmetic is exact, so results are bitwise independent of the PE count and the backend.
+
+use crate::comm::{Comm, ReduceOp, TeamComm};
+use crate::dist::{DistError, Halo, HaloElem, HaloOpts, HaloPlan};
+use crate::layout::Partition;
+use crate::modp::ModpError;
+use crate::modp::field::{PrimeField, Sampler};
+use crate::modp::spmm::{ModpValue, SpmmModp};
+use crate::modp::wiedemann::operator::{
+    OperatorError, Products, Stage, remote_partner_runs, stage_crosses, stage_local,
+};
+use crate::modp::wiedemann::{Preconditioner, RankOperator};
+use crate::sparse::SparseValue;
+use crate::sparse::dist::{DistCsr, agree};
+use lamellar::LamellarTeam;
+use std::ops::Range;
+use std::sync::Arc;
+use std::time::Instant;
+
+/// How `A^T Y` is computed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Transpose {
+    /// No `A^T Y`.
+    None,
+    /// `A^T` formed once and distributed by `cols`. **Not implemented in 0.1** (refused by [`DistSpmv::new`]).
+    Stored,
+    /// Run-based slots, the reverse of the forward halo (M9a; default).
+    ScatterAdd,
+}
+
+/// Options of [`DistSpmv`].
+#[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
+pub struct SpmvOpts {
+    /// Vectors per product (block width `b`). 1 = SpMV.
+    pub block: usize,
+    /// The transpose product.
+    pub transpose: Transpose,
+    /// The largest single get, in rows (as in [`HaloOpts`]).
+    pub get_piece: usize,
+    /// rayon in the local products (results identical).
+    pub par: bool,
+}
+
+impl SpmvOpts {
+    /// Width `block`, `ScatterAdd`, default get size, serial local products.
+    pub fn new(block: usize) -> Self {
+        Self {
+            block,
+            transpose: Transpose::ScatterAdd,
+            get_piece: HaloOpts::default().get_piece,
+            par: false,
+        }
+    }
+}
+
+/// Counters of one PE.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct SpmvStats {
+    /// `A X` products
+    pub applies: u64,
+    /// `A^T Y` products
+    pub applies_t: u64,
+    /// seconds in the exchanges (publish, gets, release)
+    pub t_exchange: f64,
+    /// seconds in the local products
+    pub t_compute: f64,
+    /// elements fetched
+    pub fetched: u64,
+}
+
+/// Distributed `Y = A X` and `X = A^T Y` mod p. `x` and `y` are this PE's blocks, row-major `n_local x b`.
+pub struct DistSpmv<F: PrimeField, V>
+where
+    F::Elem: HaloElem,
+{
+    f: F,
+    a: DistCsr<V>,
+    opts: SpmvOpts,
+    team: Arc<LamellarTeam>,
+    hx: Halo<F::Elem>,
+    hs: Option<Halo<F::Elem>>,
+    /// scatter-add receipts: (global slot index, len, owned local column), in source-PE order
+    recv: Vec<(u64, usize, usize)>,
+    stats: SpmvStats,
+}
+
+impl<F: PrimeField, V: ModpValue<F> + SparseValue + HaloElem> DistSpmv<F, V>
+where
+    F::Elem: HaloElem,
+{
+    /// **Collective** (allocates the publish arrays and exchanges the ghost-run lists once). The options must be the
+    /// same on every PE (checked). All PEs or none.
+    pub fn new(
+        comm: &mut TeamComm,
+        a: DistCsr<V>,
+        f: F,
+        opts: SpmvOpts,
+    ) -> Result<Self, DistError> {
+        let me = comm.rank();
+        let np = comm.size();
+        let local = if opts.block == 0 {
+            Err(DistError::BadLayout("block width 0"))
+        } else if opts.transpose == Transpose::Stored {
+            Err(DistError::BadLayout(
+                "Transpose::Stored is not implemented in 0.1",
+            ))
+        } else if a.rows().np() != np {
+            Err(DistError::BadLayout(
+                "matrix layout does not match the team",
+            ))
+        } else {
+            Ok(())
+        };
+        agree(comm, local)?;
+        let code = [opts.block as u64, opts.transpose as u64, f.modulus()];
+        let mut mx = code;
+        comm.allreduce_u64(&mut mx, ReduceOp::Max)
+            .map_err(|_| DistError::Runtime("all-reduce failed"))?;
+        agree(
+            comm,
+            if mx == code {
+                Ok(())
+            } else {
+                Err(DistError::BadLayout("PEs passed different options"))
+            },
+        )?;
+        let team = comm.team().clone();
+        let hopts = HaloOpts::default().with_get_piece(opts.get_piece);
+        let w = opts.block;
+        let plan = HaloPlan::build(a.cols(), me, 0, 0, |_| Vec::new())?;
+        let hx = Halo::new(&team, a.cols().clone(), plan, w, hopts)?;
+        let (hs, recv) = if opts.transpose == Transpose::ScatterAdd {
+            // slot partition: PE q owns ghost_len(q) slots
+            let spart = Partition::from_local_rows(comm, a.ghost_len() as u64)?;
+            // exchange every PE's run list (start, len) once
+            let rpart = Partition::from_local_rows(comm, a.ghost_runs().len() as u64)?;
+            let mine: Vec<u64> = a
+                .ghost_runs()
+                .iter()
+                .flat_map(|r| [r.start, r.len as u64])
+                .collect();
+            let rplan = HaloPlan::build(&rpart, me, 0, 0, |_| Vec::new())?;
+            let mut hr: Halo<u64> = Halo::new(&team, rpart.clone(), rplan, 2, HaloOpts::default())?;
+            let mut all = vec![0u64; rpart.n() as usize * 2];
+            let r = hr
+                .with_published(&mine, |p| p.get(0..rpart.n(), &mut all))
+                .and_then(|x| x);
+            agree(comm, r)?;
+            let own = a.cols().range(me);
+            let mut recv = Vec::new();
+            for q in 0..np {
+                if q == me {
+                    continue;
+                }
+                let mut off = spart.range(q).start;
+                for k in rpart.range(q) {
+                    let (s, l) = (all[2 * k as usize], all[2 * k as usize + 1]);
+                    let (x0, x1) = (s.max(own.start), (s + l).min(own.end));
+                    if x0 < x1 {
+                        recv.push((
+                            off + (x0 - s),
+                            (x1 - x0) as usize,
+                            (x0 - own.start) as usize,
+                        ));
+                    }
+                    off += l;
+                }
+            }
+            let splan = HaloPlan::build(&spart, me, 0, 0, |_| Vec::new())?;
+            (Some(Halo::new(&team, spart, splan, w, hopts)?), recv)
+        } else {
+            (None, Vec::new())
+        };
+        Ok(Self {
+            f,
+            a,
+            opts,
+            team,
+            hx,
+            hs,
+            recv,
+            stats: SpmvStats::default(),
+        })
+    }
+
+    /// **Collective:** `y = A x`. A block of the wrong length is replaced by zeros so that every collective call is
+    /// still made; the error is returned afterwards (on this PE).
+    pub fn apply(&mut self, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), DistError> {
+        let f = self.f;
+        let w = self.opts.block;
+        let n_own = self.a.n_own();
+        let nrows = self.a.local().nrows;
+        let bad = (x.len() != n_own * w)
+            .then_some(DistError::LengthMismatch {
+                expected: n_own * w,
+                got: x.len(),
+            })
+            .or((y.len() != nrows * w).then_some(DistError::LengthMismatch {
+                expected: nrows * w,
+                got: y.len(),
+            }));
+        let zx;
+        let xs: &[F::Elem] = if x.len() == n_own * w {
+            x
+        } else {
+            zx = vec![f.zero(); n_own * w];
+            &zx
+        };
+        let t0 = Instant::now();
+        let mut xf = Vec::with_capacity((n_own + self.a.ghost_len()) * w);
+        xf.extend_from_slice(xs);
+        xf.resize((n_own + self.a.ghost_len()) * w, f.zero());
+        let runs = self.a.ghost_runs().to_vec();
+        let r = self.hx.with_published(xs, |p| -> Result<(), DistError> {
+            let mut at = n_own * w;
+            for r in &runs {
+                p.get(r.start..r.start + r.len as u64, &mut xf[at..at + r.len * w])?;
+                at += r.len * w;
+            }
+            Ok(())
+        });
+        self.stats.t_exchange += t0.elapsed().as_secs_f64();
+        self.stats.fetched += (self.a.ghost_len() * w) as u64;
+        let r = r.and_then(|x| x);
+        let t0 = Instant::now();
+        let mut out = vec![f.zero(); nrows * w];
+        let c = self
+            .a
+            .local()
+            .spmm(&f, w, &xf, &mut out, self.opts.par)
+            .map_err(|_| DistError::Runtime("local product"));
+        self.stats.t_compute += t0.elapsed().as_secs_f64();
+        self.stats.applies += 1;
+        if let Some(e) = bad {
+            return Err(e);
+        }
+        r?;
+        c?;
+        y.copy_from_slice(&out);
+        Ok(())
+    }
+
+    /// **Collective:** `x = A^T y`. With `Transpose::None`, `Err` on every PE before any collective call.
+    pub fn apply_t(&mut self, y: &[F::Elem], x: &mut [F::Elem]) -> Result<(), DistError> {
+        let f = self.f;
+        let w = self.opts.block;
+        let n_own = self.a.n_own();
+        let nrows = self.a.local().nrows;
+        let Some(hs) = self.hs.as_mut() else {
+            return Err(DistError::BadLayout("no transpose (Transpose::None)"));
+        };
+        let bad = (y.len() != nrows * w)
+            .then_some(DistError::LengthMismatch {
+                expected: nrows * w,
+                got: y.len(),
+            })
+            .or((x.len() != n_own * w).then_some(DistError::LengthMismatch {
+                expected: n_own * w,
+                got: x.len(),
+            }));
+        let zy;
+        let ys: &[F::Elem] = if y.len() == nrows * w {
+            y
+        } else {
+            zy = vec![f.zero(); nrows * w];
+            &zy
+        };
+        let t0 = Instant::now();
+        let ncl = n_own + self.a.ghost_len();
+        let mut t = vec![f.zero(); ncl * w];
+        let c = self
+            .a
+            .local()
+            .spmm_t(&f, w, ys, &mut t, self.opts.par)
+            .map_err(|_| DistError::Runtime("local product"));
+        self.stats.t_compute += t0.elapsed().as_secs_f64();
+        let t0 = Instant::now();
+        let (own, partial) = t.split_at(n_own * w);
+        let mut out = own.to_vec();
+        let recv = &self.recv;
+        let r = hs.with_published(partial, |p| -> Result<u64, DistError> {
+            let mut got = 0u64;
+            let mut buf = Vec::new();
+            for &(slot, len, col) in recv {
+                buf.resize(len * w, f.zero());
+                p.get(slot..slot + len as u64, &mut buf)?;
+                for (o, &v) in out[col * w..(col + len) * w].iter_mut().zip(&buf) {
+                    *o = f.add(*o, v);
+                }
+                got += (len * w) as u64;
+            }
+            Ok(got)
+        });
+        self.stats.t_exchange += t0.elapsed().as_secs_f64();
+        self.stats.applies_t += 1;
+        if let Some(e) = bad {
+            return Err(e);
+        }
+        self.stats.fetched += r.clone().and_then(|x| x)?;
+        c?;
+        x.copy_from_slice(&out);
+        Ok(())
+    }
+
+    /// The field.
+    pub fn field(&self) -> &F {
+        &self.f
+    }
+    /// The matrix.
+    pub fn matrix(&self) -> &DistCsr<V> {
+        &self.a
+    }
+    /// The options.
+    pub fn opts(&self) -> &SpmvOpts {
+        &self.opts
+    }
+    /// The counters.
+    pub fn stats(&self) -> &SpmvStats {
+        &self.stats
+    }
+}
+
+struct DistProducts<F: PrimeField, V>
+where
+    F::Elem: HaloElem,
+{
+    spmv: DistSpmv<F, V>,
+    on_rows: bool,
+    bf: Option<Halo<F::Elem>>,
+}
+
+impl<F: PrimeField, V: ModpValue<F> + SparseValue + HaloElem> Products<F> for DistProducts<F, V>
+where
+    F::Elem: HaloElem,
+{
+    fn op_range(&self) -> Range<u64> {
+        let a = self.spmv.matrix();
+        if self.on_rows {
+            a.rows().range(a.me())
+        } else {
+            a.cols().range(a.me())
+        }
+    }
+    fn other_range(&self) -> Range<u64> {
+        let a = self.spmv.matrix();
+        if self.on_rows {
+            a.cols().range(a.me())
+        } else {
+            a.rows().range(a.me())
+        }
+    }
+    fn sizes(&self) -> (u64, u64) {
+        let (m, n) = self.spmv.matrix().shape();
+        if self.on_rows { (m, n) } else { (n, m) }
+    }
+    fn out(
+        &mut self,
+        _f: &F,
+        _w: usize,
+        v: &[F::Elem],
+        t: &mut [F::Elem],
+    ) -> Result<(), OperatorError> {
+        if self.on_rows {
+            self.spmv.apply_t(v, t)?
+        } else {
+            self.spmv.apply(v, t)?
+        }
+        Ok(())
+    }
+    fn back(
+        &mut self,
+        _f: &F,
+        _w: usize,
+        t: &[F::Elem],
+        y: &mut [F::Elem],
+    ) -> Result<(), OperatorError> {
+        if self.on_rows {
+            self.spmv.apply(t, y)?
+        } else {
+            self.spmv.apply_t(t, y)?
+        }
+        Ok(())
+    }
+    fn stage(
+        &mut self,
+        f: &F,
+        smp: &Sampler,
+        bl: &[(u64, u32)],
+        s: Stage,
+        transpose: bool,
+        w: usize,
+        x: &[F::Elem],
+        out: &mut [F::Elem],
+    ) -> Result<(), OperatorError> {
+        let m = self.sizes().0;
+        let range = self.op_range();
+        let Some(h) = self.bf.as_mut() else {
+            return Err(OperatorError::Shape {
+                expected: 0,
+                got: 0,
+            });
+        };
+        let mut remote: Vec<(u64, u64, Vec<F::Elem>)> = Vec::new();
+        let mut err = None;
+        if stage_crosses(m, bl, s, h.partition().offsets()) {
+            let runs = remote_partner_runs(m, bl, s, range.clone());
+            let r = h.with_published(x, |p| -> Result<(), DistError> {
+                for &(st, len) in &runs {
+                    let mut d = vec![f.zero(); len as usize * w];
+                    p.get(st..st + len, &mut d)?;
+                    remote.push((st, len, d));
+                }
+                Ok(())
+            });
+            if let Err(e) = r.and_then(|x| x) {
+                err = Some(OperatorError::Dist(e));
+            }
+        }
+        if let Some(e) = err {
+            return Err(e);
+        }
+        stage_local(f, smp, m, bl, s, transpose, range, w, x, &remote, out)
+            .map_err(|_| OperatorError::Dist(DistError::Runtime("butterfly partner row missing")))
+    }
+}
+
+impl<F: PrimeField> RankOperator<F> {
+    /// **Collective.** The rank operator over the distributed product `spmv`, which must have a transpose
+    /// (`Transpose::ScatterAdd`); blocks of the product's width. With `Butterfly`, allocates the exchange array on the
+    /// operator's layout. All PEs or none (the checks are deterministic: the options were agreed at
+    /// [`DistSpmv::new`]).
+    pub fn new<V: ModpValue<F> + SparseValue + HaloElem>(
+        spmv: DistSpmv<F, V>,
+        precond: Preconditioner,
+        seed: u64,
+    ) -> Result<Self, ModpError<DistError>>
+    where
+        F::Elem: HaloElem,
+    {
+        if spmv.opts.transpose != Transpose::ScatterAdd {
+            return Err(ModpError::InvalidOpts(
+                "RankOperator needs a DistSpmv with a transpose",
+            ));
+        }
+        let f = spmv.f;
+        let w = spmv.opts.block;
+        let (m, n) = spmv.a.shape();
+        let on_rows = m <= n;
+        let bf = if precond == Preconditioner::Butterfly {
+            let part = if on_rows {
+                spmv.a.rows().clone()
+            } else {
+                spmv.a.cols().clone()
+            };
+            let plan = HaloPlan::build(&part, spmv.a.me(), 0, 0, |_| Vec::new())
+                .map_err(ModpError::Dist)?;
+            Some(
+                Halo::new(&spmv.team, part, plan, w, HaloOpts::default())
+                    .map_err(ModpError::Dist)?,
+            )
+        } else {
+            None
+        };
+        Ok(Self::from_products(
+            f,
+            Box::new(DistProducts { spmv, on_rows, bf }),
+            precond,
+            seed,
+            w,
+        ))
+    }
+}

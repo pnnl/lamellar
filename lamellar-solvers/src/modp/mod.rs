@@ -43,6 +43,8 @@
 
 pub mod cert;
 pub mod crt;
+#[cfg(feature = "lamellar")]
+pub mod dist;
 pub mod elim;
 pub mod field;
 pub mod spmm;

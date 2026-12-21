@@ -6,6 +6,8 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(feature = "lamellar")]
+pub mod dist;
 
 use std::fmt;
 use std::ops::Range;

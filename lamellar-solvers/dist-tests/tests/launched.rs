@@ -28,7 +28,7 @@ fn run(pes: usize) {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let passes = stdout.lines().filter(|l| l.starts_with("PASS ")).count();
     assert!(
-        out.status.success() && passes == 9 && !stdout.contains("FAIL "),
+        out.status.success() && passes == 13 && !stdout.contains("FAIL "),
         "{pes} PEs: status {:?}, {passes} passes\n{stdout}\n{}",
         out.status,
         String::from_utf8_lossy(&out.stderr)
