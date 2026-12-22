@@ -29,6 +29,15 @@
 //! - [`sparse`]: CSR matrices, and their distributed form.
 //! - [`error`] ([`SolverError`]) and [`outcome`] ([`Outcome`], [`Start`]): the shared error and return types.
 //!
+//! and, generic over the [`Scalar`] `f64` / [`c64`]:
+//!
+//! - [`linear`]: linear operators ([`linear::LinearOperator`], [`linear::OpProps`], [`linear::Shifted`],
+//!   [`linear::AsHermitian`] / [`linear::AsLinear`]), preconditioners ([`linear::Identity`], [`linear::Jacobi`])
+//!   and the solvers CG / PCG, COCG and GMRES(m) ([`linear::LinearSolver`]).
+//! - [`time`]: fixed-step integrators (the θ-method, Crank-Nicolson) for semi-discrete systems, and
+//!   [`time::compare`] (Crank-Nicolson against the Lanczos propagator on one operator).
+//! - [`seed`]: a counter-based generator (SplitMix64 of `(seed, stream, index)`).
+//!
 //! # Quick start (serial)
 //!
 //! ```
@@ -156,10 +165,14 @@ mod kernels;
 pub mod krylov;
 pub mod layout;
 pub mod linalg;
+pub mod linear;
 #[cfg(feature = "modp")]
 pub mod modp;
 pub mod outcome;
+pub mod scalar;
+pub mod seed;
 pub mod sparse;
+pub mod time;
 
 /// The complex scalar of the vectors: `num_complex::Complex<f64>` (the same type that faer re-exports as `c64`).
 #[allow(non_camel_case_types)]
@@ -178,6 +191,7 @@ pub use krylov::{KrylovError, KrylovFailure};
 #[cfg(feature = "modp")]
 pub use modp::{ModpError, ModpFailure};
 pub use outcome::{Outcome, Start};
+pub use scalar::Scalar;
 
 #[cfg(feature = "lamellar")]
 pub use lamellar;

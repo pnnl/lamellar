@@ -102,6 +102,58 @@ impl<E, K> SolverError<E, K> {
         matches!(self, SolverError::Remote)
     }
 
+    /// Map the family failure (`Method(k)` becomes `Method(f(k))`); every other variant is kept.
+    pub(crate) fn map_method<K2>(self, f: impl FnOnce(K) -> K2) -> SolverError<E, K2> {
+        match self {
+            SolverError::InvalidOpts(s) => SolverError::InvalidOpts(s),
+            SolverError::InvalidInput(s) => SolverError::InvalidInput(s),
+            SolverError::Shape {
+                what,
+                expected,
+                got,
+            } => SolverError::Shape {
+                what,
+                expected,
+                got,
+            },
+            SolverError::Operator(e) => SolverError::Operator(e),
+            SolverError::Callback(e) => SolverError::Callback(e),
+            SolverError::Checkpoint(e) => SolverError::Checkpoint(e),
+            SolverError::Comm(e) => SolverError::Comm(e),
+            #[cfg(feature = "lamellar")]
+            SolverError::Dist(e) => SolverError::Dist(e),
+            SolverError::Unsupported(s) => SolverError::Unsupported(s),
+            SolverError::Remote => SolverError::Remote,
+            SolverError::Method(k) => SolverError::Method(f(k)),
+        }
+    }
+
+    /// Map the operator error (`Operator(e)` becomes `Operator(f(e))`); every other variant is kept.
+    pub(crate) fn map_operator<E2>(self, f: impl FnOnce(E) -> E2) -> SolverError<E2, K> {
+        match self {
+            SolverError::InvalidOpts(s) => SolverError::InvalidOpts(s),
+            SolverError::InvalidInput(s) => SolverError::InvalidInput(s),
+            SolverError::Shape {
+                what,
+                expected,
+                got,
+            } => SolverError::Shape {
+                what,
+                expected,
+                got,
+            },
+            SolverError::Operator(e) => SolverError::Operator(f(e)),
+            SolverError::Callback(e) => SolverError::Callback(e),
+            SolverError::Checkpoint(e) => SolverError::Checkpoint(e),
+            SolverError::Comm(e) => SolverError::Comm(e),
+            #[cfg(feature = "lamellar")]
+            SolverError::Dist(e) => SolverError::Dist(e),
+            SolverError::Unsupported(s) => SolverError::Unsupported(s),
+            SolverError::Remote => SolverError::Remote,
+            SolverError::Method(k) => SolverError::Method(k),
+        }
+    }
+
     /// One meaning per word: a wrapped "another PE" or communicator error becomes `Remote` / `Comm` itself.
     pub(crate) fn normalize(self) -> Self {
         match self {

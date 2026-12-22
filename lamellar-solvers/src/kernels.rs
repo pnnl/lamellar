@@ -7,6 +7,7 @@
 
 #![forbid(unsafe_code)]
 
+use crate::scalar::Scalar;
 use crate::{VCHUNK, c64};
 #[cfg(feature = "rayon")]
 use rayon::prelude::*;
@@ -179,6 +180,225 @@ pub(crate) fn combine_into_v0(
     });
 }
 
+// ------------------------------------------------------------------------------------------------ generic kernels
+
+/// The crate-private local kernels of the `linear` and `time` modules (design B of the GPU-genericity note): every
+/// local vector operation of those solvers goes through this trait, implemented for host slices by [`Host`]. Being
+/// private, it can change freely until a device implementation proves its shape.
+///
+/// Reductions follow the krylov rule: partial sums over chunks of [`VCHUNK`] elements, added in chunk order, so the
+/// result does not depend on `par` or the thread count. Element-wise operations give the same bits either way.
+pub(crate) trait Kernels<S: Scalar> {
+    /// A zeroed vector of `len` elements.
+    fn alloc(&self, len: usize) -> Vec<S>;
+    /// `x[i] = v`.
+    fn fill(&self, x: &mut [S], v: S, par: bool);
+    /// `dst = src`.
+    fn copy(&self, dst: &mut [S], src: &[S], par: bool);
+    /// `y += a x`.
+    fn axpy(&self, a: S, x: &[S], y: &mut [S], par: bool);
+    /// `y = x + a y`.
+    fn xpay(&self, x: &[S], a: S, y: &mut [S], par: bool);
+    /// `x *= a` for a real `a`.
+    fn scale_real(&self, a: f64, x: &mut [S], par: bool);
+    /// `out = d .* x`.
+    fn mul_into(&self, d: &[S], x: &[S], out: &mut [S], par: bool);
+    /// `r = b - r` (in place: `r` holds `A x` on entry).
+    fn rsub(&self, b: &[S], r: &mut [S], par: bool);
+    /// Local part of `<x, y> = sum conj(x_i) y_i`.
+    fn local_dot(&self, x: &[S], y: &[S], par: bool) -> S;
+    /// Local part of `x^T y = sum x_i y_i` (unconjugated).
+    fn local_dotu(&self, x: &[S], y: &[S], par: bool) -> S;
+    /// Local part of `|x|^2`.
+    fn local_norm2(&self, x: &[S], par: bool) -> f64;
+    /// Local parts of `<v_j, w>` for every `v_j` (`out.len() == v.len()`).
+    fn local_dots(&self, v: &[&[S]], w: &[S], par: bool, out: &mut [S]);
+    /// `w -= sum_j c_j v_j`.
+    fn sub_comb(&self, v: &[&[S]], c: &[S], w: &mut [S], par: bool);
+    /// `x += sum_j c_j v_j`.
+    fn add_comb(&self, v: &[&[S]], c: &[S], x: &mut [S], par: bool);
+}
+
+/// The host implementation of [`Kernels`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Host;
+
+/// Run `work(b, chunk_b)` over the [`VCHUNK`] chunks of `out`, in parallel with `par`.
+fn gen_chunks_mut<S: Scalar>(
+    out: &mut [S],
+    par: bool,
+    work: impl Fn((usize, &mut [S])) + Sync + Send,
+) {
+    if use_par(par) {
+        #[cfg(feature = "rayon")]
+        out.par_chunks_mut(VCHUNK).enumerate().for_each(work);
+        #[cfg(not(feature = "rayon"))]
+        out.chunks_mut(VCHUNK).enumerate().for_each(work);
+    } else {
+        out.chunks_mut(VCHUNK).enumerate().for_each(work);
+    }
+}
+
+/// `f(b)` for every chunk index `b < nb`, collected in chunk order (in parallel with `par`).
+fn gen_map_chunks<T: Send>(nb: usize, par: bool, f: impl Fn(usize) -> T + Sync + Send) -> Vec<T> {
+    if use_par(par) {
+        #[cfg(feature = "rayon")]
+        {
+            (0..nb).into_par_iter().map(f).collect()
+        }
+        #[cfg(not(feature = "rayon"))]
+        {
+            (0..nb).map(f).collect()
+        }
+    } else {
+        (0..nb).map(f).collect()
+    }
+}
+
+/// A chunked reduction of `f(lo, hi)` over the chunks of `0..n`, added in chunk order.
+fn gen_reduce<T: Send + Copy + std::ops::Add<Output = T>>(
+    n: usize,
+    zero: T,
+    par: bool,
+    f: impl Fn(usize, usize) -> T + Sync + Send,
+) -> T {
+    if n <= VCHUNK {
+        return f(0, n);
+    }
+    let nb = n.div_ceil(VCHUNK);
+    let parts = gen_map_chunks(nb, par, |b| f(b * VCHUNK, ((b + 1) * VCHUNK).min(n)));
+    parts.into_iter().fold(zero, |a, b| a + b)
+}
+
+impl<S: Scalar> Kernels<S> for Host {
+    fn alloc(&self, len: usize) -> Vec<S> {
+        vec![S::zero(); len]
+    }
+    fn fill(&self, x: &mut [S], v: S, par: bool) {
+        gen_chunks_mut(x, par, |(_, c)| c.iter_mut().for_each(|e| *e = v));
+    }
+    fn copy(&self, dst: &mut [S], src: &[S], par: bool) {
+        gen_chunks_mut(dst, par, |(b, c)| {
+            let off = b * VCHUNK;
+            c.copy_from_slice(&src[off..off + c.len()]);
+        });
+    }
+    fn axpy(&self, a: S, x: &[S], y: &mut [S], par: bool) {
+        gen_chunks_mut(y, par, |(b, c)| {
+            let off = b * VCHUNK;
+            for (t, e) in c.iter_mut().enumerate() {
+                *e += a * x[off + t];
+            }
+        });
+    }
+    fn xpay(&self, x: &[S], a: S, y: &mut [S], par: bool) {
+        gen_chunks_mut(y, par, |(b, c)| {
+            let off = b * VCHUNK;
+            for (t, e) in c.iter_mut().enumerate() {
+                *e = x[off + t] + a * *e;
+            }
+        });
+    }
+    fn scale_real(&self, a: f64, x: &mut [S], par: bool) {
+        gen_chunks_mut(x, par, |(_, c)| {
+            c.iter_mut().for_each(|e| *e = e.mul_real(a))
+        });
+    }
+    fn mul_into(&self, d: &[S], x: &[S], out: &mut [S], par: bool) {
+        gen_chunks_mut(out, par, |(b, c)| {
+            let off = b * VCHUNK;
+            for (t, e) in c.iter_mut().enumerate() {
+                *e = d[off + t] * x[off + t];
+            }
+        });
+    }
+    fn rsub(&self, bv: &[S], r: &mut [S], par: bool) {
+        gen_chunks_mut(r, par, |(b, c)| {
+            let off = b * VCHUNK;
+            for (t, e) in c.iter_mut().enumerate() {
+                *e = bv[off + t] - *e;
+            }
+        });
+    }
+    fn local_dot(&self, x: &[S], y: &[S], par: bool) -> S {
+        gen_reduce(x.len(), S::zero(), par, |lo, hi| {
+            let mut s = S::zero();
+            for i in lo..hi {
+                s += x[i].conj() * y[i];
+            }
+            s
+        })
+    }
+    fn local_dotu(&self, x: &[S], y: &[S], par: bool) -> S {
+        gen_reduce(x.len(), S::zero(), par, |lo, hi| {
+            let mut s = S::zero();
+            for i in lo..hi {
+                s += x[i] * y[i];
+            }
+            s
+        })
+    }
+    fn local_norm2(&self, x: &[S], par: bool) -> f64 {
+        gen_reduce(x.len(), 0.0, par, |lo, hi| {
+            let mut s = 0.0;
+            for v in &x[lo..hi] {
+                s += v.abs2();
+            }
+            s
+        })
+    }
+    fn local_dots(&self, v: &[&[S]], w: &[S], par: bool, out: &mut [S]) {
+        let n = w.len();
+        let k = v.len().min(out.len());
+        let chunk = |lo: usize, hi: usize| -> Vec<S> {
+            (0..k)
+                .map(|j| {
+                    let mut s = S::zero();
+                    for i in lo..hi {
+                        s += v[j][i].conj() * w[i];
+                    }
+                    s
+                })
+                .collect()
+        };
+        let total = if n <= VCHUNK {
+            chunk(0, n)
+        } else {
+            let nb = n.div_ceil(VCHUNK);
+            let parts = gen_map_chunks(nb, par, |b| chunk(b * VCHUNK, ((b + 1) * VCHUNK).min(n)));
+            parts.into_iter().fold(vec![S::zero(); k], |mut a, b| {
+                a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
+                a
+            })
+        };
+        out[..k].copy_from_slice(&total);
+    }
+    fn sub_comb(&self, v: &[&[S]], c: &[S], w: &mut [S], par: bool) {
+        let k = v.len().min(c.len());
+        gen_chunks_mut(w, par, |(b, wc)| {
+            let off = b * VCHUNK;
+            for j in 0..k {
+                let cj = c[j];
+                for (t, x) in wc.iter_mut().enumerate() {
+                    *x -= v[j][off + t] * cj;
+                }
+            }
+        });
+    }
+    fn add_comb(&self, v: &[&[S]], c: &[S], x: &mut [S], par: bool) {
+        let k = v.len().min(c.len());
+        gen_chunks_mut(x, par, |(b, xc)| {
+            let off = b * VCHUNK;
+            for j in 0..k {
+                let cj = c[j];
+                for (t, e) in xc.iter_mut().enumerate() {
+                    *e += v[j][off + t] * cj;
+                }
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,5 +461,40 @@ mod tests {
         let mut psi = v[0].clone();
         combine_into_v0(&mut psi, &v[1..], &c, 1.5, false);
         assert_eq!(out, psi);
+    }
+
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn generic_kernels_par_does_not_change_bits() {
+        let n = 3 * VCHUNK + 11;
+        let v = vecs(n, 3);
+        let vr: Vec<&[c64]> = v[..2].iter().map(|x| x.as_slice()).collect();
+        let w = &v[2];
+        let k = Host;
+        let mut d0 = [ZERO; 2];
+        Kernels::<c64>::local_dots(&k, &vr, w, false, &mut d0);
+        let n0 = Kernels::<c64>::local_norm2(&k, w, false);
+        let u0 = Kernels::<c64>::local_dotu(&k, &v[0], w, false);
+        for threads in [1, 2, 5] {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            let (d1, n1, u1) = pool.install(|| {
+                let mut d1 = [ZERO; 2];
+                Kernels::<c64>::local_dots(&k, &vr, w, true, &mut d1);
+                (
+                    d1,
+                    Kernels::<c64>::local_norm2(&k, w, true),
+                    Kernels::<c64>::local_dotu(&k, &v[0], w, true),
+                )
+            });
+            assert!(crate::scalar::slices_bits_eq(&d0, &d1));
+            assert_eq!(n0.to_bits(), n1.to_bits());
+            assert!(u0.bits_eq(u1));
+        }
+        // the conjugated dot of a vector with itself is its squared norm (the same chunk order)
+        let d = Kernels::<c64>::local_dot(&k, w, w, false);
+        assert!((d.re - n0).abs() <= 1e-12 * n0 && d.im.abs() <= 1e-12 * n0);
     }
 }

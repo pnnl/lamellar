@@ -909,6 +909,25 @@ impl Checkpointer {
         Self::new(comm, cfg, lo, op.local_len(), op.global_len(), opts, times)
     }
 
+    /// **Collective** (every PE calls it or none). [`Self::new`] with the caller's `extra` identity entries (a
+    /// grid's dimensions and decomposition, a case specification), which a resumed checkpoint must match as well.
+    /// The keys must not collide with the library's (`m`, `tol`, ..., `times_*`); prefix them (`grid_`, `case_`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_entries<C: Comm + ?Sized>(
+        comm: &mut C,
+        cfg: CheckpointConfig,
+        lo: u64,
+        len: usize,
+        n_global: u64,
+        opts: &KrylovOpts,
+        times: &[f64],
+        extra: Vec<(String, String)>,
+    ) -> Result<Self, CkptError> {
+        let mut entries = opts_lines(opts, times);
+        entries.extend(extra);
+        Self::with_identity(comm, cfg, lo, len, n_global, entries)
+    }
+
     /// **Collective** (every PE calls it or none). The element-generic form for [`Self::write_blocks`]: `lo`, `len`
     /// and `n_global` count elements of the block type; `identity` holds the caller's `key = value` entries that a
     /// resumed checkpoint must match exactly (keys starting with `times_` report [`CkptError::TimesMismatch`], others
