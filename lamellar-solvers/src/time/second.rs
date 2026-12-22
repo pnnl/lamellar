@@ -80,6 +80,9 @@ impl<P: DistOperator> DistOperator for StiffnessOperator<P> {
     fn local_range(&self) -> Range<u64> {
         self.0.local_range()
     }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        self.0.identity_entries()
+    }
 }
 
 impl<S: Scalar, P: SecondOrder<S>> LinearOperator<S> for StiffnessOperator<P> {

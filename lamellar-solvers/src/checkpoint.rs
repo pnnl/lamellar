@@ -880,7 +880,8 @@ impl Checkpointer {
     /// **Collective** (every PE calls it or none). For a Krylov run: `lo` is the global index of this PE's first
     /// element and `len` its local length; `n_global` the global length; `opts` and `times` those of the run (they are
     /// recorded and checked on resume). Creates the directory on the root, checks that every PE sees it and passes the
-    /// same identity.
+    /// same identity. Only the offsets identify the layout: for an operator whose numbering depends on more (a grid's
+    /// decomposition) use [`Self::for_operator`], which adds the operator's identity entries.
     #[allow(clippy::too_many_arguments)]
     pub fn new<C: Comm + ?Sized>(
         comm: &mut C,
@@ -897,7 +898,10 @@ impl Checkpointer {
 
     /// **Collective** (every PE calls it or none). [`Self::new`] with the layout taken from the operator
     /// ([`DistOperator`](crate::layout::DistOperator): `lo = local_range().start`, `len = local_len()`,
-    /// `n_global = global_len()`).
+    /// `n_global = global_len()`) and the operator's
+    /// [`identity_entries`](crate::layout::DistOperator::identity_entries) added to the identity (a grid operator's
+    /// dimensions and decomposition: a resume under another decomposition of the same grid is refused with
+    /// [`CkptError::OptsMismatch`] even where the block offsets coincide).
     pub fn for_operator<C: Comm + ?Sized, O: crate::layout::DistOperator + ?Sized>(
         comm: &mut C,
         cfg: CheckpointConfig,
@@ -906,7 +910,17 @@ impl Checkpointer {
         times: &[f64],
     ) -> Result<Self, CkptError> {
         let lo = op.local_range().start;
-        Self::new(comm, cfg, lo, op.local_len(), op.global_len(), opts, times)
+        let extra = op.identity_entries();
+        Self::new_with_entries(
+            comm,
+            cfg,
+            lo,
+            op.local_len(),
+            op.global_len(),
+            opts,
+            times,
+            extra,
+        )
     }
 
     /// **Collective** (every PE calls it or none). [`Self::new`] with the caller's `extra` identity entries (a
@@ -1425,6 +1439,45 @@ mod tests {
         assert_eq!(parse_step("step-"), None);
         assert_eq!(parse_step("step-12x"), None);
         assert_eq!(parse_step("LATEST"), None);
+    }
+
+    /// An operator whose numbering depends on a decomposition (as a grid's does), with the same offsets.
+    struct Blocked(&'static str);
+    impl crate::layout::DistOperator for Blocked {
+        fn global_len(&self) -> u64 {
+            8
+        }
+        fn local_range(&self) -> std::ops::Range<u64> {
+            0..8
+        }
+        fn identity_entries(&self) -> Vec<(String, String)> {
+            vec![("grid_pes".into(), self.0.into())]
+        }
+    }
+
+    /// `for_operator` records the operator's identity entries: a checkpoint of one decomposition is refused
+    /// (`OptsMismatch`) under another with the same offsets, and resumed under the same one.
+    #[test]
+    fn for_operator_records_the_decomposition() {
+        use crate::comm::SerialComm;
+        let dir = std::env::temp_dir().join(format!("lsckpt-ident-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let opts = KrylovOpts::new(20, 1e-10);
+        let open = |pes: &'static str| {
+            let cfg = CheckpointConfig::new(&dir, 7).with_sync(false);
+            Checkpointer::for_operator(&mut SerialComm, cfg, &Blocked(pes), &opts, &[1.0]).unwrap()
+        };
+        let block: Vec<c64> = (0..8).map(|i| c64::new(i as f64, 0.0)).collect();
+        open("2,1,1")
+            .write_blocks(&mut SerialComm, &block, &[], None)
+            .unwrap();
+        let mut out = vec![c64::new(0.0, 0.0); 8];
+        let r = open("1,2,1").load_blocks(&mut SerialComm, &mut out);
+        assert!(matches!(r, Err(CkptError::OptsMismatch)), "{r:?}");
+        let r = open("2,1,1").load_blocks(&mut SerialComm, &mut out);
+        assert!(matches!(r, Ok(BlockResume::Resumed { .. })), "{r:?}");
+        assert_eq!(out, block);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

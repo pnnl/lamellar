@@ -119,6 +119,9 @@ impl<const D: usize> DistOperator for Schrodinger<D> {
     fn local_range(&self) -> Range<u64> {
         self.lap.local_range()
     }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        self.lap.identity_entries()
+    }
 }
 
 impl<const D: usize> HermitianOperator for Schrodinger<D> {

@@ -613,6 +613,9 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize> DistOp
     fn local_range(&self) -> Range<u64> {
         self.layout.local_range()
     }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        self.layout.identity()
+    }
 }
 
 impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize> LinearOperator<S>

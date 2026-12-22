@@ -20,7 +20,9 @@ use lamellar_pde::halo::{GridHaloOpts, HaloSync};
 use lamellar_pde::report::rel_diff;
 use lamellar_pde::stencil::{FdOrder, Laplacian, Reach, Stencil, StencilOperator, Taps};
 use lamellar_pde::{Scalar, c64};
-use lamellar_solvers::checkpoint::{CheckpointConfig, Checkpointer, CkptError, Resume};
+use lamellar_solvers::checkpoint::{
+    BlockResume, CheckpointConfig, Checkpointer, CkptError, Resume,
+};
 use lamellar_solvers::comm::{SerialComm, TeamComm, any_failed};
 use lamellar_solvers::krylov::{self, Evolver, KrylovOpts};
 use lamellar_solvers::layout::DistOperator;
@@ -781,6 +783,48 @@ fn ckpt(cx: &mut Ctx, dir: &Path) -> R {
             ok,
             "a checkpoint of another decomposition was not refused: {got:?}"
         );
+        // the same through for_operator alone (the layout's identity entries are recorded without the caller's
+        // help): a block written under `dec` is refused under `od`, and read back under `dec`
+        let fo_dir = dir.join(format!("for-operator-{}", cx.np));
+        if cx.me == 0 {
+            let _ = std::fs::remove_dir_all(&fo_dir);
+        }
+        cx.agree(Ok(()))?;
+        let lay_a = GridLayout::new(&g, &dec, cx.me).map_err(e2s)?;
+        let open = |cx: &mut Ctx, l: &GridLayout<3>| {
+            let cfg = CheckpointConfig::new(&fo_dir, 0x1b).with_sync(false);
+            Checkpointer::for_operator(&mut cx.comm, cfg, l, &kopts, &sp.times())
+        };
+        let block = seeded(&lay_a, 5);
+        open(cx, &lay_a)
+            .map_err(e2s)?
+            .write_blocks(&mut cx.comm, &block, &[], None)
+            .map_err(e2s)?;
+        let mut out = vec![c64::new(0.0, 0.0); lay.local_len()];
+        let got = open(cx, &lay)
+            .map_err(e2s)?
+            .load_blocks(&mut cx.comm, &mut out);
+        if cx.me == 0 {
+            println!(
+                "  ckpt: for_operator, decomposition {:?} on a checkpoint of {:?}: {got:?}",
+                od.pes, dec.pes
+            );
+        }
+        ensure!(
+            matches!(got, Err(CkptError::OptsMismatch)),
+            "for_operator: another decomposition was not refused: {got:?}"
+        );
+        let mut back = vec![c64::new(0.0, 0.0); lay_a.local_len()];
+        let got = open(cx, &lay_a)
+            .map_err(e2s)?
+            .load_blocks(&mut cx.comm, &mut back);
+        ensure!(
+            matches!(got, Ok(BlockResume::Resumed { .. })) && digest(&back) == digest(&block),
+            "for_operator: the same decomposition did not resume: {got:?}"
+        );
+        if cx.me == 0 {
+            let _ = std::fs::remove_dir_all(&fo_dir);
+        }
     }
     Ok(())
 }

@@ -596,6 +596,10 @@ impl<const D: usize> DistOperator for GridLayout<D> {
     fn local_range(&self) -> Range<u64> {
         self.part.range(self.me)
     }
+    /// [`Self::identity`]: the grid and the decomposition (the box-blocked numbering depends on it).
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        self.identity()
+    }
 }
 
 /// Largest grid [`gather_grid`] accepts (`2^24` points).

@@ -288,6 +288,9 @@ impl<S: Scalar, Op: DistOperator> DistOperator for Shifted<S, Op> {
     fn local_range(&self) -> Range<u64> {
         self.op.local_range()
     }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        self.op.identity_entries()
+    }
     fn local_len(&self) -> usize {
         self.op.local_len()
     }
@@ -370,6 +373,9 @@ impl<Op: DistOperator> DistOperator for AsHermitian<Op> {
     fn local_range(&self) -> Range<u64> {
         self.0.local_range()
     }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        self.0.identity_entries()
+    }
     fn local_len(&self) -> usize {
         self.0.local_len()
     }
@@ -396,6 +402,9 @@ impl<Op: DistOperator> DistOperator for AsLinear<Op> {
     }
     fn local_range(&self) -> Range<u64> {
         self.0.local_range()
+    }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        self.0.identity_entries()
     }
     fn local_len(&self) -> usize {
         self.0.local_len()

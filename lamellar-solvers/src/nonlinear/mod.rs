@@ -127,6 +127,9 @@ impl<P: DistOperator> DistOperator for Jacobian<P> {
     fn local_range(&self) -> Range<u64> {
         self.0.local_range()
     }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        self.0.identity_entries()
+    }
 }
 
 impl<S: Scalar, P: NonlinearProblem<S>> LinearOperator<S> for Jacobian<P> {
@@ -692,6 +695,9 @@ impl<S: Scalar, P: NonlinearProblem<S> + ?Sized, C: Comm + ?Sized> DistOperator
     }
     fn local_range(&self) -> Range<u64> {
         self.p.local_range()
+    }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        self.p.identity_entries()
     }
 }
 

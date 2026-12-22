@@ -940,6 +940,9 @@ impl<Op: DistOperator> DistOperator for UnitaryProblem<Op> {
     fn local_range(&self) -> Range<u64> {
         self.l.op.local_range()
     }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        self.l.op.identity_entries()
+    }
     fn local_len(&self) -> usize {
         self.l.op.local_len()
     }
