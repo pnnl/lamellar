@@ -12,9 +12,9 @@ set -u
 BIN=$1 BE=$2 WORK=$3 TPP=${4:-4} PPN=${5:-16}
 mkdir -p "$WORK"
 fail=0
-launch() { # pes pes-per-node args...
+launch() { # pes pes-per-node args... (NODES, default 2: the launcher needs pes = nodes x pes-per-node)
   local pes=$1 ppn=$2; shift 2
-  LAMELLAR_DEADLOCK_WARNING_TIMEOUT=120 timeout -k 15 1500 "$BIN" "$@" -- --nodes 2 --pes "$pes" --pes-per-node "$ppn" \
+  LAMELLAR_DEADLOCK_WARNING_TIMEOUT=120 timeout -k 15 1500 "$BIN" "$@" -- --nodes "${NODES:-2}" --pes "$pes" --pes-per-node "$ppn" \
     --threads-per-pe "$TPP" --lamellae "$BE"
 }
 for np in 2 $((2 * PPN)); do
@@ -40,15 +40,16 @@ else
   echo "FAIL tdse np=$np: digests differ across RAYON_NUM_THREADS"; fail=1
 fi
 # the redistributing restart: killed after 2 checkpoints at P = 4 (2 per node), resumed at P = 2, 3, 8 (redistributed,
-# tier 2) and 4 (bitwise), each also onto another decomposition at that P
+# tier 2) and 4 (bitwise), each also onto another decomposition at that P. P = 3 runs on one node (3 PEs do not split
+# evenly over 2 nodes); the checkpoint directory is on the shared work directory.
 rs="$WORK/restart-$BE"
 rm -rf "$rs"
 launch 4 2 restart "$rs" write > "$WORK/restart-$BE-write.log" 2>&1 || { echo "FAIL restart write"; fail=1; }
 grep -E '^(PASS|FAIL) ' "$WORK/restart-$BE-write.log"
-for p in 2:1 3:2 8:4 4:2; do
-  np=${p%%:*} ppn=${p##*:}
+for p in 2:2:1 3:1:3 8:2:4 4:2:2; do
+  np=${p%%:*} nodes=${p#*:} nodes=${nodes%%:*} ppn=${p##*:}
   log="$WORK/restart-$BE-resume-$np.log"
-  launch "$np" "$ppn" restart "$rs" resume > "$log" 2>&1
+  NODES=$nodes launch "$np" "$ppn" restart "$rs" resume > "$log" 2>&1
   rc=$?
   grep -E '^  restart|^(PASS|FAIL) ' "$log"
   if [ $rc -ne 0 ] || ! grep -q '^PASS restart' "$log"; then echo "FAIL restart resume np=$np rc=$rc"; fail=1; fi
