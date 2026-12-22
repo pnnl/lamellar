@@ -558,4 +558,59 @@ impl Comm for TeamComm {
         self.team.barrier();
         Ok(())
     }
+    /// A Lamellar sub-team of `members` (`LamellarTeam::create_subteam_from_arch`, collective over this team) and a
+    /// [`TeamComm`] on it (collective over the members), with this communicator's options.
+    fn split(&mut self, members: &[u32]) -> Result<Option<Box<dyn Comm + Send>>, CommError> {
+        super::check_members(members, self.np)?;
+        let arch = ListArch {
+            pes: members.iter().map(|&p| p as usize).collect(),
+        };
+        let mine = members.binary_search(&(self.me as u32)).is_ok();
+        let sub = LamellarTeam::create_subteam_from_arch(self.team.clone(), arch);
+        match (sub, mine) {
+            (Some(t), true) => {
+                let opts = CommOpts {
+                    tree_max: self.tree.as_ref().map_or(0, |t| t.max),
+                    tree_sync: self.tree.as_ref().map_or(TreeSync::Barrier, |t| t.sync),
+                };
+                Ok(Some(Box::new(TeamComm::with_opts(&t, opts)?)))
+            }
+            (None, false) => Ok(None),
+            _ => Err(CommError::Runtime(
+                "sub-team membership differs from the member list",
+            )),
+        }
+    }
+}
+
+/// The PEs of a [`Comm::split`] sub-team, as ranks of the parent team.
+#[derive(Clone, Debug, Hash)]
+struct ListArch {
+    pes: Vec<usize>,
+}
+
+impl lamellar::LamellarArch for ListArch {
+    fn num_pes(&self) -> usize {
+        self.pes.len()
+    }
+    fn start_pe(&self) -> usize {
+        self.pes.first().copied().unwrap_or(0)
+    }
+    fn end_pe(&self) -> usize {
+        self.pes.last().copied().unwrap_or(0)
+    }
+    fn parent_pe_id(&self, team_pe: &usize) -> Result<usize, lamellar::IdError> {
+        self.pes.get(*team_pe).copied().ok_or(lamellar::IdError {
+            parent_pe: usize::MAX,
+            team_pe: *team_pe,
+        })
+    }
+    fn team_pe_id(&self, parent_pe: &usize) -> Result<usize, lamellar::IdError> {
+        self.pes
+            .binary_search(parent_pe)
+            .map_err(|_| lamellar::IdError {
+                parent_pe: *parent_pe,
+                team_pe: usize::MAX,
+            })
+    }
 }
