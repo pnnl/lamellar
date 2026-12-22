@@ -491,6 +491,9 @@ fn errors_are_agreed() {
     ));
     // invalid options
     assert!(TsqrOpts::new().with_gather_max_words(0).validate().is_err());
+    // par is off by default (turn it on inside pool.install)
+    assert!(!TsqrOpts::new().par && !TsqrOpts::default().par);
+    assert!(TsqrOpts::new().with_par(true).par);
     assert!(SvdOpts::new().with_max_sweeps(0).validate().is_err());
 }
 

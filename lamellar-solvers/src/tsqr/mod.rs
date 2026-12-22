@@ -47,10 +47,12 @@
 //!
 //! # Usage notes
 //!
-//! - [`TsqrOpts::par`] runs the leaves on the **caller's current rayon pool**: outside `pool.install` that is the
-//!   global pool, which has one thread per core of the node. With one process per core (e.g. 16 PEs per node)
-//!   every PE then starts all-core pools and the node is oversubscribed: install a small pool per PE, size the
-//!   global pool (`RAYON_NUM_THREADS`), or set `par = false`. Results do not depend on it.
+//! - [`TsqrOpts::par`] is **off by default**. When on, the leaves (and [`TsqrFactors::form_q`] /
+//!   [`TsqrFactors::apply_q`] / [`tsqr_inplace`]'s Q, and `tall_svd`'s U) run on the **caller's current rayon
+//!   pool**: turn it on inside `pool.install` with a pool sized for this PE. Outside `pool.install` the current pool
+//!   is the global one, with one thread per core of the node, so with several PEs per node (e.g. 16 PEs x 4
+//!   Lamellar threads on 64 cores) every PE would start all-core pools and oversubscribe the node. Results do not
+//!   depend on it.
 //! - With the Lamellar backend, drop the `TeamComm` and every team handle (`Arc<LamellarTeam>`) **before** the
 //!   world: a team handle still alive past `drop(world)` makes the program hang at exit. (TSQR's factors and
 //!   matrices hold no team.)
@@ -150,8 +152,11 @@ pub struct TsqrOpts {
     /// Rows per leaf. 0 (default) = auto: `max(4 n, 2048)` rounded up to a multiple of 64. Part of the tier-1
     /// configuration (recorded in [`TsqrCounts::chunk_rows`]).
     pub chunk_rows: usize,
-    /// Factor the leaves on the caller's current rayon pool (default true; see the module's usage notes on
-    /// oversubscription). Does not change results.
+    /// Run the leaf work on the caller's current rayon pool (default **false**). Turn it on inside `pool.install`
+    /// with a pool sized for this PE: outside it the current pool is the global, all-core one, and with several PEs
+    /// per node (e.g. 16 PEs x 4 Lamellar threads on 64 cores) the node is oversubscribed (see the module's usage
+    /// notes). The factors keep the setting for [`TsqrFactors::form_q`] and [`TsqrFactors::apply_q`]. Does not
+    /// change results (tier 1).
     pub par: bool,
     /// The largest all-gather, in f64 words per PE, before `Unsupported` (default `2^24`).
     pub gather_max_words: usize,
@@ -161,7 +166,7 @@ impl Default for TsqrOpts {
     fn default() -> Self {
         Self {
             chunk_rows: 0,
-            par: true,
+            par: false,
             gather_max_words: 1 << 24,
         }
     }
@@ -439,6 +444,8 @@ pub struct TsqrFactors<S> {
     global_rows: u64,
     range: Range<u64>,
     chunk: usize,
+    /// `TsqrOpts::par` of the factorization (used by `form_q` / `apply_q`; results do not depend on it)
+    par: bool,
     /// the factored block (reflector vectors below the diagonals of the leaves)
     data: Vec<S>,
     leaf_taus: Vec<Vec<S>>,
@@ -517,7 +524,7 @@ impl<S: Scalar> TsqrFactors<S> {
             });
         }
         let id = Mat::<S>::identity(n);
-        self.apply_q_raw(id.as_slice(), n, out, true);
+        self.apply_q_raw(id.as_slice(), n, out, self.par);
         Ok(())
     }
 
@@ -540,8 +547,8 @@ impl<S: Scalar> TsqrFactors<S> {
         }
         // a contiguous view is used as is; only a strided one is copied (n x kk)
         match c.contiguous() {
-            Some(cs) => self.apply_q_raw(cs, kk, out, true),
-            None => self.apply_q_raw(c.to_mat().as_slice(), kk, out, true),
+            Some(cs) => self.apply_q_raw(cs, kk, out, self.par),
+            None => self.apply_q_raw(c.to_mat().as_slice(), kk, out, self.par),
         }
         Ok(())
     }
@@ -872,6 +879,7 @@ fn factor<S: Scalar, C: Comm + ?Sized>(
             global_rows,
             range,
             chunk,
+            par: opts.par,
             data,
             leaf_taus,
             local_tree,
