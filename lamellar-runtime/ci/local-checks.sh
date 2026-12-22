@@ -45,6 +45,9 @@ STEPS=(
   "clippy-ucx-basic|clippy-backends|ci/clippy-backend.sh ucx-basic enable-ucx-basic"
   "clippy-libfabric|clippy-backends|ci/clippy-backend.sh libfabric enable-libfabric"
   "clippy-rofi-c|clippy-backends|ci/clippy-backend.sh rofi-c enable-rofi-c"
+  # LINT-PROG1: PMI barriers/exchanges, raw worker flushes and spin loops in the UCX lamellae that do not progress UCX
+  # while they wait (allow-list: ci/prog-check.allow). A warning for now: it does not fail the run (NONFATAL below).
+  "prog-check|prog-check|python3 ci/prog-check.py"
   "deny|deny|cargo deny --all-features check licenses bans sources"
   "deny-advisories|deny|cargo deny --all-features check advisories"
   # opt-in (not part of "every step"): the separate lamellar-solvers workspace and its own checks
@@ -80,7 +83,9 @@ export CARGO_TERM_COLOR=${CARGO_TERM_COLOR:-always}
 echo "lamellar-runtime pre-release checks in $(pwd)"
 echo "target dir: ${CARGO_TARGET_DIR:-./target}; $(nproc) CPUs available"
 
-RESULTS=() FAILED=0
+RESULTS=() FAILED=0 WARNED=0
+# steps whose failure is reported as a warning and does not fail the run
+NONFATAL=" prog-check "
 for s in "${STEPS[@]}"; do
   IFS='|' read -r name group cmd <<<"$s"
   if [ ${#ONLY[@]} -gt 0 ] && ! matches "$name" "$group" "${ONLY[@]}"; then continue; fi
@@ -98,7 +103,9 @@ for s in "${STEPS[@]}"; do
   bash -e -c "$cmd"
   rc=$?
   took=$(( $(date +%s) - start ))
-  if [ $rc -eq 0 ]; then status=PASS; else status="FAIL (exit $rc)"; FAILED=$((FAILED + 1)); fi
+  if [ $rc -eq 0 ]; then status=PASS
+  elif [[ "$NONFATAL" == *" $name "* ]]; then status="WARN (exit $rc)"; WARNED=$((WARNED + 1))
+  else status="FAIL (exit $rc)"; FAILED=$((FAILED + 1)); fi
   echo "=== $name: $status in ${took}s"
   RESULTS+=("$(printf '%-18s %-16s %6ss' "$name" "$status" "$took")")
 done
@@ -106,5 +113,6 @@ done
 echo
 echo "=== summary"
 for r in "${RESULTS[@]+"${RESULTS[@]}"}"; do echo "  $r"; done
+[ $WARNED -gt 0 ] && echo "$WARNED non-fatal step(s) warned (see their output above)"
 if [ $FAILED -gt 0 ]; then echo "$FAILED step(s) failed"; exit 1; fi
 echo "all selected steps passed"
