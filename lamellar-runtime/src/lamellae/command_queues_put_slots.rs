@@ -1,3 +1,4 @@
+use super::command_queues_get_eager::flag_check;
 use super::{
     Comm, Lamellae, SerializedData,
     comm::{CmdQStatus, CommAlloc, CommInfo, CommMem, CommProgress, CommSlice},
@@ -410,6 +411,8 @@ impl InnerCQ {
                     send_buffer[dst * N + s].write()[0] = clear_cmd;
                     debug!("got ready from dst({dst}) slot({s}) {:?}", ready);
 
+                    // the done word carries the data's checksum: the receiver checks it (see `flag_check::done_word`)
+                    let done = flag_check::done_word(ready.msg_hash, &data);
                     let dst_data_full = comm.one_sided_alloc_from_remote_pe_and_addr(
                         dst,
                         ready.daddr,
@@ -430,7 +433,7 @@ impl InnerCQ {
                     // allocated as `data.len()` + 8 bytes; a by-value put needs no alignment (that word is unaligned
                     // when `data.len()` is not a multiple of 8, as the receiver expects: it polls it with unaligned
                     // reads).
-                    unsafe { magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
+                    unsafe { magic_data.put_unmanaged::<u64>(done, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;
@@ -517,6 +520,8 @@ impl InnerCQ {
                     // that put to complete (the awaited put is flushed, i.e. remotely complete), and only
                     // then put the flag as its own write.
                     let data_len = data.len();
+                    // the done word carries the data's checksum: the receiver checks it (see `flag_check::done_word`)
+                    let done = flag_check::done_word(ready.msg_hash, &data);
                     let dst_data_full = comm.one_sided_alloc_from_remote_pe_and_addr(
                         dst,
                         ready.daddr,
@@ -550,7 +555,7 @@ impl InnerCQ {
                     // SAFETY: `magic_data` is the `u64` word right after the `data_len` data bytes of the buffer `dst`
                     // allocated as `data_len` + 8 bytes; a by-value put needs no alignment (that word is unaligned when
                     // `data_len` is not a multiple of 8, as the receiver expects: it polls it with unaligned reads).
-                    unsafe { magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
+                    unsafe { magic_data.put_unmanaged::<u64>(done, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;
@@ -1054,7 +1059,10 @@ impl CQPutSlots {
                                 // alive. The sender's NIC writes it remotely; the flush/yield calls in the loop keep this read in the loop.
                                 let val =
                                     unsafe { (done_flag_addr as *const u64).read_unaligned() };
-                                if val == magic {
+                                // SAFETY: `ser_data` keeps the `size` data bytes at `data_addr` alive (see the flag read above).
+                                if unsafe {
+                                    flag_check::done_ok(val, cmd.msg_hash, data_addr, size)
+                                } {
                                     // The flag is the sender's last write, so seeing it means the data is in place;
                                     // the fence keeps the reads of that data from being ordered before this read.
                                     std::sync::atomic::fence(Ordering::Acquire);

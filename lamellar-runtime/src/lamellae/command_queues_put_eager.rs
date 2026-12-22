@@ -33,6 +33,7 @@ use tracing::{debug, info, trace, warn};
 const EAGER_DATA_SIZE: usize = 4096;
 const EAGER_RING_SIZE: usize = 8;
 const EAGER_SLOT_SIZE: usize = EAGER_DATA_SIZE + std::mem::size_of::<u64>();
+use super::command_queues_get_eager::flag_check;
 
 static MSG_ID: AtomicUsize = AtomicUsize::new(1);
 static SEND_SEQ: AtomicUsize = AtomicUsize::new(1);
@@ -405,7 +406,7 @@ impl InnerCQ {
     }
 
     // Try to claim an eager ring slot for dst using a CAS loop.
-    // Returns the slot index (0..RING_SIZE) on success, or None if the ring is full.
+    // Returns the claimed sequence number (slot `seq % EAGER_RING_SIZE`) on success, or None if the ring is full.
     fn try_claim_eager_slot(&self, dst: usize) -> Option<usize> {
         loop {
             let head = self.eager_send_head[dst].load(Ordering::Acquire);
@@ -423,7 +424,7 @@ impl InnerCQ {
                 .compare_exchange(head, head + 1, Ordering::SeqCst, Ordering::Relaxed)
                 .is_ok()
             {
-                return Some(head % EAGER_RING_SIZE);
+                return Some(head);
             }
             // CAS lost to another thread; retry with updated head.
         }
@@ -431,8 +432,10 @@ impl InnerCQ {
 
     // Eager send: PUT data directly into dst's ring slot, then PUT size as magic terminator.
     // Uses eager_recv_comm_alloc which has remote_keys[dst].addr = dst's actual recv ring VA.
-    async fn send_eager(&self, data: CommSlice<u8>, dst: usize, slot_idx: usize) {
+    async fn send_eager(&self, data: CommSlice<u8>, dst: usize, seq: usize) {
         let size = data.len();
+        let slot_idx = seq % EAGER_RING_SIZE;
+        let magic = flag_check::encode(seq, &data);
         let byte_offset = (self.my_pe * EAGER_RING_SIZE + slot_idx) * EAGER_SLOT_SIZE;
 
         let dst_data = self
@@ -451,20 +454,22 @@ impl InnerCQ {
                 .put_buffer::<u8>(&self.scheduler, None, data, dst, 0)
                 .await
         };
-        // The awaited put above is flushed (remotely complete) before this flag write is issued; that, not
-        // RDMA write ordering, is what guarantees the data is in place before the receiver can see the flag.
-        // Separate writes may travel on different queue pairs/workers and are not ordered with each other.
+        // The awaited put above is flushed (remotely complete) before this flag write is issued, but under PCIe
+        // relaxed ordering that does not make the data visible before the flag; the receiver checks the magic's
+        // sequence number and checksum before it takes the slot (see `flag_check`).
         // SAFETY: `dst_magic` is the `u64` magic word after the data of this PE's reserved ring slot in `dst`'s eager
         // ring (range asserted by `comm_slice_at_byte_offset`); `dst` polls it, and the by-value put needs no alignment.
-        unsafe { dst_magic.put_unmanaged::<u64>(size as u64, dst, 0) };
+        unsafe { dst_magic.put_unmanaged::<u64>(magic, dst, 0) };
 
         stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
         stats!(self.sent_cnt.fetch_add(1, Ordering::SeqCst));
     }
 
     // Eager send for Vec<u8>: same as send_eager but copies into registered memory first.
-    async fn send_eager_vec(&self, data: Vec<u8>, dst: usize, slot_idx: usize) {
+    async fn send_eager_vec(&self, data: Vec<u8>, dst: usize, seq: usize) {
         let size = data.len();
+        let slot_idx = seq % EAGER_RING_SIZE;
+        let magic = flag_check::encode(seq, &data);
         let byte_offset = (self.my_pe * EAGER_RING_SIZE + slot_idx) * EAGER_SLOT_SIZE;
 
         let dst_data = self
@@ -492,7 +497,7 @@ impl InnerCQ {
         }
         // SAFETY: `dst_magic` is the `u64` magic word after the data of this PE's reserved ring slot in `dst`'s eager
         // ring (range asserted by `comm_slice_at_byte_offset`); `dst` polls it, and the by-value put needs no alignment.
-        unsafe { dst_magic.put_unmanaged::<u64>(size as u64, dst, 0) };
+        unsafe { dst_magic.put_unmanaged::<u64>(magic, dst, 0) };
 
         stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
         stats!(self.sent_cnt.fetch_add(1, Ordering::SeqCst));
@@ -517,13 +522,10 @@ impl InnerCQ {
         // Eager path: small messages that fit in a ring slot.
         if !data.is_empty()
             && data.len() <= EAGER_DATA_SIZE
-            && let Some(slot_idx) = self.try_claim_eager_slot(dst)
+            && let Some(seq) = self.try_claim_eager_slot(dst)
         {
-            debug!(
-                "eager send to dst({dst}) size={} slot={slot_idx}",
-                data.len()
-            );
-            self.send_eager(data, dst, slot_idx).await;
+            debug!("eager send to dst({dst}) size={} seq={seq}", data.len());
+            self.send_eager(data, dst, seq).await;
             return;
         }
 
@@ -595,6 +597,8 @@ impl InnerCQ {
                     send_buffer[dst].write()[0] = clear_cmd;
                     debug!("got ready from dst({dst}) {:?}", ready);
 
+                    // the done word carries the data's checksum: the receiver checks it (see `flag_check::done_word`)
+                    let done = flag_check::done_word(ready.msg_hash, &data);
                     let dst_data_full = comm.one_sided_alloc_from_remote_pe_and_addr(
                         dst,
                         ready.daddr,
@@ -612,7 +616,7 @@ impl InnerCQ {
                     // allocated as `data.len()` + 8 bytes; a by-value put needs no alignment (that word is unaligned
                     // when `data.len()` is not a multiple of 8, as the receiver expects: it polls it with unaligned
                     // reads).
-                    unsafe { magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
+                    unsafe { magic_data.put_unmanaged::<u64>(done, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;
@@ -630,13 +634,10 @@ impl InnerCQ {
         // Eager path: small Vec messages.
         if !data.is_empty()
             && data.len() <= EAGER_DATA_SIZE
-            && let Some(slot_idx) = self.try_claim_eager_slot(dst)
+            && let Some(seq) = self.try_claim_eager_slot(dst)
         {
-            debug!(
-                "eager send_vec to dst({dst}) size={} slot={slot_idx}",
-                data.len()
-            );
-            self.send_eager_vec(data, dst, slot_idx).await;
+            debug!("eager send_vec to dst({dst}) size={} seq={seq}", data.len());
+            self.send_eager_vec(data, dst, seq).await;
             return;
         }
 
@@ -720,6 +721,8 @@ impl InnerCQ {
                     // that put to complete (the awaited put is flushed, i.e. remotely complete), and only
                     // then put the flag as its own write.
                     let data_len = data.len();
+                    // the done word carries the data's checksum: the receiver checks it (see `flag_check::done_word`)
+                    let done = flag_check::done_word(ready.msg_hash, &data);
                     let dst_data_full = comm.one_sided_alloc_from_remote_pe_and_addr(
                         dst,
                         ready.daddr,
@@ -750,7 +753,7 @@ impl InnerCQ {
                     // SAFETY: `magic_data` is the `u64` word right after the `data_len` data bytes of the buffer `dst`
                     // allocated as `data_len` + 8 bytes; a by-value put needs no alignment (that word is unaligned when
                     // `data_len` is not a multiple of 8, as the receiver expects: it polls it with unaligned reads).
-                    unsafe { magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
+                    unsafe { magic_data.put_unmanaged::<u64>(done, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;
@@ -1269,7 +1272,10 @@ impl CQPutEager {
                                     // alive. The sender's NIC writes it remotely; the flush/yield calls in the loop keep this read in the loop.
                                     let val =
                                         unsafe { (done_flag_addr as *const u64).read_unaligned() };
-                                    if val == magic {
+                                    // SAFETY: `ser_data` keeps the `size` data bytes at `data_addr` alive (see the flag read above).
+                                    if unsafe {
+                                        flag_check::done_ok(val, cmd.msg_hash, data_addr, size)
+                                    } {
                                         // The flag is the sender's last write, so seeing it means the data is in place;
                                         // the fence keeps the reads of that data from being ordered before this read.
                                         std::sync::atomic::fence(Ordering::Acquire);
@@ -1313,11 +1319,12 @@ impl CQPutEager {
                     // `src` writes it remotely, hence the volatile read.
                     let magic = unsafe { (magic_addr as *const u64).read_volatile() };
 
-                    if magic != 0 {
-                        // The flag is the sender's last write, so the slot data is in place; the fence keeps
-                        // the reads of that data from being ordered before this read.
+                    // The slot is taken only when its magic carries the expected sequence number and the data
+                    // matches the magic's checksum (see `flag_check`); otherwise it is polled again later.
+                    if magic != 0 && flag_check::is_seq(magic, head) {
+                        // the fence keeps the reads of the data from being ordered before the flag's read
                         std::sync::atomic::fence(Ordering::Acquire);
-                        let size = magic as usize;
+                        let size = flag_check::len(magic);
                         // the size comes from the peer: never copy past the slot
                         assert!(
                             size <= EAGER_DATA_SIZE,
@@ -1326,43 +1333,47 @@ impl CQPutEager {
                         debug!("eager recv from src={src} slot={slot_idx} size={size}");
 
                         let data_addr = self.cq.eager_recv_alloc_addr + byte_offset;
-
-                        // Allocate output buffer; retry with alloc pressure until success.
-                        let ser_data = loop {
-                            match self.cq.comm.new_serialized_data(size) {
-                                Ok(sd) => break sd,
-                                Err(_) => {
-                                    self.cq.send_alloc(size).await;
-                                    self.cq.comm.thread_flush();
-                                    crate::utils::yield_now().await;
+                        // SAFETY: `data_addr` is the start of the slot's `EAGER_DATA_SIZE` data bytes in the receive ring, and
+                        // `size <= EAGER_DATA_SIZE` (asserted).
+                        if unsafe { flag_check::data_ok(magic, data_addr) } {
+                            // Allocate output buffer; retry with alloc pressure until success.
+                            let ser_data = loop {
+                                match self.cq.comm.new_serialized_data(size) {
+                                    Ok(sd) => break sd,
+                                    Err(_) => {
+                                        self.cq.send_alloc(size).await;
+                                        self.cq.comm.thread_flush();
+                                        crate::utils::yield_now().await;
+                                    }
                                 }
+                            };
+
+                            // Copy from the ring slot into the fresh allocation.
+                            // SAFETY: the slot data is `size <= EAGER_DATA_SIZE` bytes at `data_addr` (asserted), in place since the magic was
+                            // seen (fence above); `ser_data` is a fresh `size`-byte allocation, so it is valid for the writes and disjoint.
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(
+                                    data_addr as *const u8,
+                                    ser_data.ser_data_bytes.usize_addr() as *mut u8,
+                                    size,
+                                );
                             }
-                        };
 
-                        // Copy from the ring slot into the fresh allocation.
-                        // SAFETY: the slot data is `size <= EAGER_DATA_SIZE` bytes at `data_addr` (asserted), in place since the magic was
-                        // seen (fence above); `ser_data` is a fresh `size`-byte allocation, so it is valid for the writes and disjoint.
-                        unsafe {
-                            std::ptr::copy_nonoverlapping(
-                                data_addr as *const u8,
-                                ser_data.ser_data_bytes.usize_addr() as *mut u8,
-                                size,
-                            );
+                            // Zero magic to recycle the slot before sending the ack.
+                            // SAFETY: the magic word read above (in bounds, aligned); `src` does not reuse the slot until our ack.
+                            unsafe { (magic_addr as *mut u64).write_volatile(0u64) };
+
+                            // Advance head and send ack.
+                            self.cq.eager_recv_head[src].fetch_add(1, Ordering::SeqCst);
+                            let processed = self.cq.eager_recv_processed[src]
+                                .fetch_add(1, Ordering::SeqCst)
+                                + 1;
+                            self.cq.send_eager_ack(src, processed);
+
+                            stats!(PE_RECVS[0][src].fetch_add(1, Ordering::SeqCst));
+                            stats!(self.cq.recv_cnt.fetch_add(1, Ordering::SeqCst));
+                            self.scheduler.submit_remote_am(ser_data, &lamellae);
                         }
-
-                        // Zero magic to recycle the slot before sending the ack.
-                        // SAFETY: the magic word read above (in bounds, aligned); `src` does not reuse the slot until our ack.
-                        unsafe { (magic_addr as *mut u64).write_volatile(0u64) };
-
-                        // Advance head and send ack.
-                        self.cq.eager_recv_head[src].fetch_add(1, Ordering::SeqCst);
-                        let processed =
-                            self.cq.eager_recv_processed[src].fetch_add(1, Ordering::SeqCst) + 1;
-                        self.cq.send_eager_ack(src, processed);
-
-                        stats!(PE_RECVS[0][src].fetch_add(1, Ordering::SeqCst));
-                        stats!(self.cq.recv_cnt.fetch_add(1, Ordering::SeqCst));
-                        self.scheduler.submit_remote_am(ser_data, &lamellae);
                     }
                 }
             }
