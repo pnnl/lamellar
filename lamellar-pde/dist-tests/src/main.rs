@@ -859,10 +859,14 @@ fn restart_spec() -> (Spec<3>, KrylovOpts) {
 /// the redistributing path. Returns the gathered result (root), how it started, and the PE count it came from.
 fn rs_run(
     cx: &mut Ctx,
+    kind: &str,
     dec: &BoxDecomp<3>,
     dir: &Path,
     stop_after: Option<u64>,
 ) -> Result<(Option<Vec<c64>>, &'static str, usize), String> {
+    if kind == "cn" {
+        return rs_run_cn(cx, dec, dir, stop_after);
+    }
     let (sp, kopts) = restart_spec();
     let g = sp.grid().map_err(e2s)?;
     let times = sp.times();
@@ -915,6 +919,77 @@ fn rs_run(
     Ok((gathered, how, from))
 }
 
+/// The CN leg of the restart case: Crank-Nicolson (`dt = T / 40`, inner rtol 1e-12) on the same grid through
+/// `Checkpointer::for_time` / `write_time` / `load_time_remap`, a checkpoint every 5 steps.
+fn rs_run_cn(
+    cx: &mut Ctx,
+    dec: &BoxDecomp<3>,
+    dir: &Path,
+    stop_after: Option<u64>,
+) -> Result<(Option<Vec<c64>>, &'static str, usize), String> {
+    use lamellar_solvers::checkpoint::TimeResume;
+    use lamellar_solvers::time::{Integrator, UnitaryProblem};
+    let (sp, _) = restart_spec();
+    let g = sp.grid().map_err(e2s)?;
+    let times = sp.times();
+    let h = Schrodinger::new(
+        &cx.team,
+        g,
+        dec.clone(),
+        sp.order,
+        sp.potential(),
+        GridHaloOpts::default(),
+    )
+    .map_err(e2s)?;
+    let lay = h.layout().clone();
+    let opts = TimeOpts::crank_nicolson(sp.t_end / 40.0).with_inner(LinearOpts::new(1e-12, 300));
+    let cfg = CheckpointConfig::new(dir, 0x1d).with_sync(false);
+    let mut ck = Checkpointer::for_time(&mut cx.comm, cfg, &lay, &opts, &times).map_err(e2s)?;
+    let mut psi = vec![c64::new(0.0, 0.0); lay.local_len()];
+    let (start, how, from) = match ck
+        .load_time_remap(&mut cx.comm, &lay, &mut psi)
+        .map_err(e2s)?
+    {
+        TimeResume::Resumed { start, .. } => (Some(start), "resumed", cx.np),
+        TimeResume::Remapped { start, from_np, .. } => (Some(start), "remapped", from_np),
+        _ => {
+            fill_exact(&lay, &sp, 0.0, &mut psi).map_err(e2s)?;
+            (None, "fresh", cx.np)
+        }
+    };
+    let mut prob = UnitaryProblem::new(h);
+    let mut integ = Integrator::<c64>::new(opts, lay.local_len()).map_err(e2s)?;
+    let mut m =
+        Jacobi::new_agreed(&mut cx.comm, &integ.theta_system(prob.generator())).map_err(e2s)?;
+    let mut written = 0u64;
+    let res = integ.run_resumable(
+        &mut prob,
+        &mut m,
+        &mut cx.comm,
+        &mut psi,
+        &times,
+        start,
+        |_, _, _, _| Ok(()),
+        |_, comm, at| {
+            if at.cursor.step % 5 == 0 {
+                ck.write_time(comm, &at, None)?;
+                written += 1;
+                if stop_after == Some(written) {
+                    return Err("killed after a checkpoint".into());
+                }
+            }
+            Ok(())
+        },
+    );
+    match (res, stop_after) {
+        (Ok(_), None) => {}
+        (Err(SolverError::Callback(_)), Some(_)) => return Ok((None, how, from)),
+        (r, _) => return Err(format!("unexpected result {:?}", r.err())),
+    }
+    let gathered = gather_grid(&mut cx.comm, &lay, &psi).map_err(e2s)?;
+    Ok((gathered, how, from))
+}
+
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
@@ -940,18 +1015,49 @@ fn restart(cx: &mut Ctx, dir: &Path, mode: &str) -> R {
     let (sp, kopts) = restart_spec();
     let g = sp.grid().map_err(e2s)?;
     let dec = BoxDecomp::balanced(&g, cx.np, 1).map_err(e2s)?;
-    let refp = dir.join("ref.bin");
     let tier2 = 1e3 * kopts.tol;
+    for kind in ["lanczos", "cn"] {
+        // the Lanczos leg keeps the original names; the CN leg (time checkpoints) is suffixed
+        let sfx = if kind == "cn" { "-cn" } else { "" };
+        let refp = dir.join(format!("ref{sfx}.bin"));
+        let full_d = dir.join(format!("full{sfx}"));
+        let kill_d = dir.join(format!("kill{sfx}"));
+        restart_leg(
+            cx, kind, &dec, &g, dir, mode, &refp, &full_d, &kill_d, tier2,
+        )?;
+    }
+    Ok(())
+}
+
+/// One leg of [`restart`] (`kind`: `lanczos` or `cn`).
+#[allow(clippy::too_many_arguments)]
+fn restart_leg(
+    cx: &mut Ctx,
+    kind: &str,
+    dec: &BoxDecomp<3>,
+    g: &Grid<3>,
+    dir: &Path,
+    mode: &str,
+    refp: &Path,
+    full_d: &Path,
+    kill_d: &Path,
+    tier2: f64,
+) -> R {
+    let label = if kind == "cn" {
+        "restart-cn"
+    } else {
+        "restart"
+    };
     match mode {
         "write" => {
             if cx.me == 0 {
-                let _ = std::fs::remove_dir_all(dir.join("full"));
-                let _ = std::fs::remove_dir_all(dir.join("kill"));
+                let _ = std::fs::remove_dir_all(full_d);
+                let _ = std::fs::remove_dir_all(kill_d);
                 let _ = std::fs::create_dir_all(dir);
             }
             cx.agree(Ok(()))?;
-            let (full, _, _) = rs_run(cx, &dec, &dir.join("full"), None)?;
-            let (_, how, _) = rs_run(cx, &dec, &dir.join("kill"), Some(2))?;
+            let (full, _, _) = rs_run(cx, kind, dec, full_d, None)?;
+            let (_, how, _) = rs_run(cx, kind, dec, kill_d, Some(2))?;
             ensure!(how == "fresh", "the killed run started {how}");
             let np = cx.np;
             on_root(cx, || {
@@ -963,42 +1069,46 @@ fn restart(cx: &mut Ctx, dir: &Path, mode: &str) -> R {
                     bytes.extend_from_slice(&v.re.to_le_bytes());
                     bytes.extend_from_slice(&v.im.to_le_bytes());
                 }
-                std::fs::write(&refp, bytes).map_err(e2s)?;
+                std::fs::write(refp, bytes).map_err(e2s)?;
                 println!(
-                    "  restart: wrote the reference and a run killed after 2 checkpoints at P={} {:?}",
+                    "  {label}: wrote the reference and a run killed after 2 checkpoints at P={} {:?}",
                     np, dec.pes
                 );
                 Ok(())
             })?;
             if let Some(a) = &full {
-                cx.digest("restart-ref", digest(a));
+                cx.digest(&format!("{label}-ref"), digest(a));
             }
             if cx.me == 0 {
-                let _ = std::fs::remove_dir_all(dir.join("full"));
+                let _ = std::fs::remove_dir_all(full_d);
             }
             Ok(())
         }
         "resume" => {
             let mut cases = vec![dec.clone()];
-            if let Some(od) = decomps(&g, cx.np, 1).into_iter().find(|d| *d != dec) {
+            if let Some(od) = decomps(g, cx.np, 1).into_iter().find(|d| d != dec) {
                 cases.push(od);
             }
             for (ci, d) in cases.iter().enumerate() {
-                let rdir = dir.join(format!("resume-{}-{ci}", cx.np));
+                let rdir = dir.join(format!(
+                    "resume{sfx}-{}-{ci}",
+                    cx.np,
+                    sfx = if kind == "cn" { "-cn" } else { "" }
+                ));
                 let r = if cx.me == 0 {
                     let _ = std::fs::remove_dir_all(&rdir);
-                    copy_dir(&dir.join("kill"), &rdir).map_err(e2s)
+                    copy_dir(kill_d, &rdir).map_err(e2s)
                 } else {
                     Ok(())
                 };
                 cx.agree(r)?;
-                let (got, how, from) = rs_run(cx, d, &rdir, None)?;
+                let (got, how, from) = rs_run(cx, kind, d, &rdir, None)?;
                 let np = cx.np;
                 on_root(cx, || {
                     let Some(b) = &got else {
                         return Err("gather".into());
                     };
-                    let bytes = std::fs::read(&refp).map_err(e2s)?;
+                    let bytes = std::fs::read(refp).map_err(e2s)?;
                     let a: Vec<c64> = bytes
                         .as_chunks::<16>()
                         .0
@@ -1019,7 +1129,7 @@ fn restart(cx: &mut Ctx, dir: &Path, mode: &str) -> R {
                     let diff = rel_diff(&mut SerialComm, b, &a).map_err(e2s)?;
                     let bitwise = digest(&a) == digest(b);
                     println!(
-                        "  restart: P=4 -> P={np} {:?}: {how} from P={from}, rel diff {diff:.3e} (tier 2 bound {tier2:e}), bitwise {bitwise}",
+                        "  {label}: P=4 -> P={np} {:?}: {how} from P={from}, rel diff {diff:.3e} (tier 2 bound {tier2:e}), bitwise {bitwise}",
                         d.pes
                     );
                     if how == "resumed" {

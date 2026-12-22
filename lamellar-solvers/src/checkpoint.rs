@@ -24,6 +24,9 @@
 //!   [`Contiguous`] block; a grid layout records boxes through [`Checkpointer::with_regions`]), and each new PE
 //!   copies the runs of the old blocks that its region needs ([`RegionMap::plan`]). The values are copied exactly;
 //!   the continued run then differs from an uninterrupted one only through the PE-count-dependent reductions (tier 2).
+//! - **Time runs.** [`Checkpointer::for_time`], [`Checkpointer::write_time`], [`Checkpointer::load_time`] and
+//!   [`Checkpointer::load_time_remap`] are the same protocol for [`Integrator::run_resumable`](crate::time::Integrator::run_resumable)
+//!   (state: [`TimeCounts::to_state`](crate::time::TimeCounts::to_state); result: [`TimeResume`]).
 //!
 //! # Slots
 //!
@@ -73,6 +76,9 @@ use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+mod time;
+pub use time::TimeResume;
 
 /// Checkpoint slots.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]

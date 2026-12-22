@@ -10,6 +10,8 @@
 //! - Without a checkpoint callback (`run`, `run_second_order_fresh`) RK4 and leapfrog on an infallible problem do
 //!   no reduction per step: the count of collective calls does not change with the number of steps. With a
 //!   `ckpt` callback each step adds one agreement.
+//! - `Checkpointer::for_time` / `write_time` / `load_time`: CN and RK4 runs killed after a step resume bitwise; other
+//!   options or times are refused, `par` is not part of the identity.
 
 use lamellar_solvers::comm::{Comm, CommError, ReduceOp, SerialComm};
 use lamellar_solvers::krylov::DistOperator;
@@ -390,5 +392,138 @@ fn no_reduction_per_step_without_a_checkpoint() {
         let (k20, _) = f(1.0, true);
         assert_eq!(k20 - k10, 10, "one agreement per step with a ckpt callback");
         assert_eq!(k10 - c10, 10);
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ time checkpoints
+
+/// One contiguous block (serial): the regions of `Checkpointer::for_time`.
+impl lamellar_solvers::checkpoint::RegionMap for Heat {
+    fn kind(&self) -> String {
+        "contiguous".into()
+    }
+    fn region(&self) -> Vec<u64> {
+        vec![0, N as u64]
+    }
+    fn plan(
+        &self,
+        old: &[&[u64]],
+    ) -> Result<Vec<lamellar_solvers::checkpoint::Piece>, &'static str> {
+        lamellar_solvers::checkpoint::Contiguous {
+            lo: 0,
+            len: N as u64,
+        }
+        .plan(old)
+    }
+}
+
+fn ckdir(name: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("lstime-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+/// A run of `opts` to the times `[0.5, 1.0]` from mode 8 + mode 16, writing a checkpoint after every step and
+/// failing (as a kill would) after writing step `kill`; then a resume. Returns (u, counts) of the uninterrupted run and
+/// of the resumed one.
+fn time_kill_resume(
+    opts: &TimeOpts,
+    kill: u64,
+    dir: &std::path::Path,
+) -> (
+    (Vec<f64>, lamellar_solvers::time::TimeCounts),
+    (Vec<f64>, lamellar_solvers::time::TimeCounts),
+) {
+    use lamellar_solvers::checkpoint::{CheckpointConfig, Checkpointer, TimeResume};
+    let times = [0.5, 1.0];
+    let u0: Vec<f64> = (0..N).map(|i| mode(8.0, i) + mode(16.0, i)).collect();
+    let cfg = || CheckpointConfig::new(dir, 7).with_sync(false);
+    let run = |u: &mut Vec<f64>, start, kill: Option<u64>| {
+        let mut integ = Integrator::<f64>::new(opts.clone(), N).unwrap();
+        let mut p = Prob(Shifted::new(Heat, -1.0, 0.0));
+        let mut m = Identity::new(&p);
+        let mut ck = Checkpointer::for_time(&mut SerialComm, cfg(), &Heat, opts, &times).unwrap();
+        integ.run_resumable(
+            &mut p,
+            &mut m,
+            &mut SerialComm,
+            u,
+            &times,
+            start,
+            |_, _, _, _| Ok(()),
+            |_, c, s| {
+                ck.write_time(c, &s, None)?;
+                if Some(s.cursor.step) == kill {
+                    return Err("killed".into());
+                }
+                Ok(())
+            },
+        )
+    };
+    let mut full = u0.clone();
+    let o = run(&mut full, None, None).unwrap();
+    let _ = std::fs::remove_dir_all(dir);
+    let mut killed = u0.clone();
+    assert!(run(&mut killed, None, Some(kill)).is_err());
+    let mut u = vec![0.0; N];
+    let mut ck = Checkpointer::for_time(&mut SerialComm, cfg(), &Heat, opts, &times).unwrap();
+    let start = match ck.load_time(&mut SerialComm, &mut u).unwrap() {
+        TimeResume::Resumed { start, .. } => start,
+        r => panic!("not resumed: {r:?}"),
+    };
+    assert_eq!(start.cursor.step, kill);
+    let or = run(&mut u, Some(start), None).unwrap();
+    assert!(or.resumed);
+    ((full, o.stats.counts), (u, or.stats.counts))
+}
+
+/// `Checkpointer::for_time` / `write_time` / `load_time`: a CN and an RK4 run killed after a step resume bitwise
+/// (state and counters), with the monitor on; a checkpoint of other options or times is refused.
+#[test]
+fn time_checkpoints_resume_bitwise() {
+    use lamellar_solvers::checkpoint::{CheckpointConfig, Checkpointer, CkptError};
+    let cases = [
+        (
+            "cn",
+            TimeOpts::crank_nicolson(0.05)
+                .with_inner(LinearOpts::new(1e-12, 200))
+                .with_monitor_norm(true),
+        ),
+        (
+            "rk4",
+            TimeOpts::new(Scheme::Rk4, 0.05).with_monitor_norm(true),
+        ),
+    ];
+    for (name, opts) in cases {
+        for kill in [1, 7, 10, 13] {
+            let dir = ckdir(&format!("{name}-{kill}"));
+            let ((uf, cf), (ur, cr)) = time_kill_resume(&opts, kill, &dir);
+            assert!(slices_bits_eq(&uf, &ur), "{name} killed after step {kill}");
+            assert!(cf.bitwise_eq(&cr), "{name} counts after step {kill}");
+            assert_eq!(cf.monitor, Some(Monitor::Norm));
+            if kill == 7 {
+                // other options, other times, a Krylov checkpointer: refused
+                let mut u = vec![0.0; N];
+                let cfg = || CheckpointConfig::new(&dir, 7).with_sync(false);
+                let mut other = opts.clone();
+                other.dt = 0.025;
+                let got =
+                    Checkpointer::for_time(&mut SerialComm, cfg(), &Heat, &other, &[0.5, 1.0])
+                        .unwrap()
+                        .load_time(&mut SerialComm, &mut u);
+                assert!(matches!(got, Err(CkptError::OptsMismatch)), "{got:?}");
+                let got = Checkpointer::for_time(&mut SerialComm, cfg(), &Heat, &opts, &[0.5, 1.5])
+                    .unwrap()
+                    .load_time(&mut SerialComm, &mut u);
+                assert!(matches!(got, Err(CkptError::TimesMismatch)), "{got:?}");
+                // `par` is not part of the identity
+                let par = opts.clone().with_par(true);
+                let got = Checkpointer::for_time(&mut SerialComm, cfg(), &Heat, &par, &[0.5, 1.0])
+                    .unwrap()
+                    .load_time(&mut SerialComm, &mut u);
+                assert!(got.is_ok(), "{got:?}");
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }
