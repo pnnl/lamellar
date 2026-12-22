@@ -55,7 +55,16 @@ pub(crate) struct MemoryHandle {
 static MEMREGION_CNT: AtomicUsize = AtomicUsize::new(0);
 
 impl MemoryHandle {
-    pub(crate) fn as_slice<T>(&self) -> &[T] {
+    /// The handle's bytes as a `&[T]` (length rounded down to whole `T`s).
+    ///
+    /// # Safety
+    /// The memory is registered for remote access, so peers (and this PE's own one-sided operations) may write it at any
+    /// time; a shared slice over it is sound only while the caller knows no such write is in flight for the elements it
+    /// reads (e.g. after the barrier or flush that ordered them). `addr` must also be aligned for `T`. (UCX-HARD2)
+    pub(crate) unsafe fn as_slice<T>(&self) -> &[T] {
+        // SAFETY: `addr..addr + size` lies inside the registered allocation that `inner` keeps mapped for as long as
+        // `self` lives, and the length is rounded down to whole `T`s. Alignment and aliasing with remote writes are the
+        // caller's contract (above).
         unsafe {
             std::slice::from_raw_parts(self.addr as *const T, self.size / std::mem::size_of::<T>())
         }

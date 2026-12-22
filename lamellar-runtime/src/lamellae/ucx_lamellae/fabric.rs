@@ -1117,16 +1117,15 @@ impl UcxWorld {
         alloc
     }
 
+    /// Wait until this PE's outstanding one-sided operations on every worker have completed. With several workers every
+    /// worker is progressed while any flush is pending, as `UcxAlloc::wait_rma` does (UCX-HARD2, review F7): waiting on
+    /// the workers one after another left the others unprogressed meanwhile.
     pub(crate) fn wait_all(&self) {
-        self.worker
-            .wait_all()
-            .expect("UcxWorld::wait_all failed waiting on UCX requests");
-        for shard in self.extra_shards.iter() {
-            shard
-                .worker
-                .wait_all()
-                .expect("UcxWorld::wait_all failed waiting on UCX requests");
-        }
+        wait_all_workers(
+            &self.worker,
+            &self.extra_shards,
+            "UcxWorld::wait_all failed waiting on UCX requests",
+        );
     }
 
     pub(crate) fn progress(&self) {
@@ -1490,6 +1489,73 @@ impl Drop for AllocFlushState {
                 unsafe { lamellar_ucx_sys::ucp_request_free(request.cast()) };
             }
         }
+    }
+}
+
+/// Poll the flushes of every worker (the shard-0 worker and `extra`) once, issuing any not yet issued. Every shard is
+/// polled even when an earlier one is pending, so all K flushes make progress together instead of one after another.
+fn poll_flush_workers(
+    worker: &Worker,
+    extra: &[Shard],
+    state: &mut AllocFlushState,
+) -> Poll<Result<(), error::Error>> {
+    let mut pending = false;
+    if state.extra.len() != extra.len() {
+        state.extra.resize(extra.len(), FlushState::default());
+    }
+    match worker.poll_wait_all(&mut state.worker) {
+        Poll::Pending => pending = true,
+        Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+        Poll::Ready(Ok(())) => {}
+    }
+    for (i, s) in extra.iter().enumerate() {
+        match s.worker.poll_wait_all(&mut state.extra[i]) {
+            Poll::Pending => pending = true,
+            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+            Poll::Ready(Ok(())) => {}
+        }
+    }
+    if pending {
+        return Poll::Pending;
+    }
+    Poll::Ready(Ok(()))
+}
+
+/// Blocking flush of every worker: `UcxAlloc::wait_rma` and `UcxWorld::wait_all`. With one worker this is
+/// `Worker::wait_all`. With several, all K flushes are issued first and every worker is progressed while any of them is
+/// pending (review F7, UCX-HARD2). Waiting on the workers one after another left the others unprogressed meanwhile, so
+/// peers whose AM-emulated operations target those workers (UD between nodes) waited for this PE's turn to reach them.
+/// Panics with `what` if a flush fails. A flush left pending by that panic is released by `AllocFlushState`'s drop.
+fn wait_all_workers(worker: &Worker, extra: &[Shard], what: &str) {
+    if extra.is_empty() {
+        worker.wait_all().expect(what);
+        return;
+    }
+    let mut state = AllocFlushState::default();
+    let mut first = true;
+    loop {
+        match poll_flush_workers(worker, extra, &mut state) {
+            Poll::Ready(res) => {
+                res.expect(what);
+                if first {
+                    // Every flush completed inline, which progresses nothing (see `Worker::wait_all`, review F1).
+                    worker.progress();
+                    for s in extra.iter() {
+                        s.worker.progress();
+                    }
+                }
+                return;
+            }
+            Poll::Pending => {
+                // A blocking wait: the fair blocking progress lock on every worker, not only the try-lock passes
+                // `poll_flush_workers` makes (see `Worker::progress_blocking`).
+                worker.progress_blocking(32);
+                for s in extra.iter() {
+                    s.worker.progress_blocking(32);
+                }
+            }
+        }
+        first = false;
     }
 }
 
@@ -2967,8 +3033,12 @@ impl UcxAlloc {
         word.load(order)
     }
 
+    /// # Safety
+    /// See `MemoryHandle::as_slice`: no remote or local one-sided write may be in flight to the elements read through the
+    /// slice while it is alive, and the allocation must be aligned for `T`.
     pub(crate) unsafe fn as_slice<T>(&self) -> &[T] {
-        self.mem.as_slice()
+        // SAFETY: this function's contract is `MemoryHandle::as_slice`'s.
+        unsafe { self.mem.as_slice() }
     }
 
     pub(crate) fn wait_ucc_all(&self) {
@@ -3000,30 +3070,7 @@ impl UcxAlloc {
         &self,
         state: &mut AllocFlushState,
     ) -> Poll<Result<(), error::Error>> {
-        let mut pending = false;
-        if state.extra.len() != self.extra_shards.len() {
-            state
-                .extra
-                .resize(self.extra_shards.len(), FlushState::default());
-        }
-        match self.worker.poll_wait_all(&mut state.worker) {
-            Poll::Pending => pending = true,
-            Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-            Poll::Ready(Ok(())) => {}
-        }
-        // Keep polling every shard even when an earlier one is pending, so all K flushes
-        // make progress together instead of one after another.
-        for (i, s) in self.extra_shards.iter().enumerate() {
-            match s.worker.poll_wait_all(&mut state.extra[i]) {
-                Poll::Pending => pending = true,
-                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                Poll::Ready(Ok(())) => {}
-            }
-        }
-        if pending {
-            return Poll::Pending;
-        }
-        Poll::Ready(Ok(()))
+        poll_flush_workers(&self.worker, &self.extra_shards, state)
     }
 
     /// Wait until this PE's outstanding one-sided operations (puts, gets, atomics) on every worker have completed.  This does
@@ -3033,35 +3080,11 @@ impl UcxAlloc {
     /// (review F7). Waiting on the workers one after another left the others unprogressed meanwhile, so peers whose
     /// AM-emulated operations target those workers (UD between nodes) waited for this PE's turn to reach them.
     pub(crate) fn wait_rma(&self) {
-        if self.extra_shards.is_empty() {
-            self.worker
-                .wait_all()
-                .expect("UcxAlloc::wait_rma failed waiting on UCX requests");
-            return;
-        }
-        let mut state = AllocFlushState::default();
-        let mut first = true;
-        loop {
-            match self.poll_wait_rma(&mut state) {
-                Poll::Ready(res) => {
-                    res.expect("UcxAlloc::wait_rma failed waiting on UCX requests");
-                    if first {
-                        // Every flush completed inline, which progresses nothing (see `Worker::wait_all`, review F1).
-                        self.progress_all();
-                    }
-                    return;
-                }
-                Poll::Pending => {
-                    // A blocking wait: the fair blocking progress lock on every worker, not only the try-lock passes
-                    // `poll_wait_rma` makes (see `Worker::progress_blocking`).
-                    self.worker.progress_blocking(32);
-                    for s in self.extra_shards.iter() {
-                        s.worker.progress_blocking(32);
-                    }
-                }
-            }
-            first = false;
-        }
+        wait_all_workers(
+            &self.worker,
+            &self.extra_shards,
+            "UcxAlloc::wait_rma failed waiting on UCX requests",
+        );
     }
 
     /// Wait until every UCC collective request issued so far has completed.  Note that this includes a collective the caller

@@ -1223,9 +1223,25 @@ enum AllocTable {
     ), //the usize is the offset of the rt_alloc so that we can free it properly if a sub_alloc is the last reference
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+/// The flush a one-sided future waits on (`UcxBasicAlloc::poll_wait_rma`). Not `Clone`/`Copy`: it may own a pending UCX
+/// flush request, which its drop releases.
+#[derive(Debug, Default)]
 pub(crate) struct AllocFlushState {
     worker: FlushState,
+}
+
+impl Drop for AllocFlushState {
+    fn drop(&mut self) {
+        // UCX-HARD2 (the `ucx` backend's F9): `Worker::poll_wait_all` frees a request when it sees it complete and moves
+        // the state on to `Done`, so only a flush still pending here (the waiting future was dropped) is left to release.
+        // `ucp_request_free` on a request that is still in progress is allowed: the flush keeps running inside UCX and its
+        // request goes back to the worker's pool when it completes; no callback was set for it.
+        if let FlushState::Pending(request) = std::mem::take(&mut self.worker) {
+            // SAFETY: `request` is a live UCX flush request (a real pointer, `UCS_PTR_IS_PTR`) that nothing else frees:
+            // `poll_wait_all` replaces `Pending` once it has freed it, and `take` above leaves `NotIssued`.
+            unsafe { lamellar_ucx_sys::ucp_request_free(request.cast()) };
+        }
+    }
 }
 
 pub(crate) struct UcxBasicAlloc {
@@ -2475,8 +2491,12 @@ impl UcxBasicAlloc {
         word.load(order)
     }
 
+    /// # Safety
+    /// See `MemoryHandle::as_slice`: no remote or local one-sided write may be in flight to the elements read through the
+    /// slice while it is alive, and the allocation must be aligned for `T`.
     pub(crate) unsafe fn as_slice<T>(&self) -> &[T] {
-        self.mem.as_slice()
+        // SAFETY: this function's contract is `MemoryHandle::as_slice`'s.
+        unsafe { self.mem.as_slice() }
     }
 
     pub(crate) fn wait_ucc_all(&self) {
