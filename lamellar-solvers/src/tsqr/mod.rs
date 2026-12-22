@@ -41,20 +41,17 @@
 //! - Backward error and loss of orthogonality are at LAPACK level for `P <= m / n`. In the short-PE regime
 //!   (`P > m / n`, many PEs with fewer than `n` rows) they are about twice LAPACK's on small matrices: still a few
 //!   `u`, far inside the `sqrt(m n) u` bounds.
-//! - **Wide input** (`m < n` globally; TSQR is meant for `m >= n`). The factorization is the economy one (LAPACK, numpy
-//!   `mode='reduced'`): `p = min(m, n)` rows of `R` and columns of `Q` / `U` are meaningful. They are held in the
-//!   uniform shapes of the tall case, the same on every PE whatever `m`:
-//!   - `R` is `n x n`; its rows from `p` on are exact zeros, so `R[..p, ..]` is the economy `p x n` `R`, and
-//!     `R^H R = A^H A`.
-//!   - The explicit `Q` ([`TsqrFactors::form_q`], [`tsqr_inplace`]) is `local_rows x n`; its first `p` columns are
-//!     orthonormal and the others exact zeros, so `A = Q R`.
-//!   - [`tall_svd`]: `n` singular values, the last `n - p` negligible (at rounding level, not exact zeros); `V` is the
-//!     full `n x n` (its last `n - p` columns span the null space, as [`TallSvd::null_space`] returns); only the first
-//!     `p` columns of `U` are the economy `U` (orthonormal, `A = U[.., ..p] diag(sigma[..p]) V[.., ..p]^H`); the other
-//!     columns of `U` are neither zero nor orthonormal and must be ignored.
+//! - **Wide input** (`m < n` globally; TSQR is meant for `m >= n`): every output is **economy-sized** with
+//!   `p = min(m, n)` (LAPACK, numpy `mode='reduced'` / `full_matrices=False`), the same on every PE:
+//!   - `R` is `p x n`, upper trapezoidal, and `R^H R = A^H A`;
+//!   - the explicit `Q` ([`TsqrFactors::form_q`], [`tsqr_inplace`], whose `a.cols()` becomes `p`) is
+//!     `local_rows x p` with orthonormal columns, and `A = Q R`; [`TsqrFactors::apply_q`] takes a `p x k` matrix and
+//!     [`TsqrFactors::apply_qh`] returns one ([`TsqrFactors::q_cols`] is `p`);
+//!   - [`tall_svd`] gives `p` singular values, `U` `local_rows x p` and `V` `n x p`, with
+//!     `A = U diag(sigma) V^H`. [`TallSvd::null_space`] still spans the whole null space (`n - rank` columns): it is
+//!     completed with the orthogonal complement of `V` (`n - p` columns), kept inside the result.
 //!
-//!   The local [`crate::dense::qr`] and [`crate::dense::svd`] return the economy shapes (`m x p`, `p x n`, `p`
-//!   values) themselves.
+//!   For `m >= n`, `p = n` and nothing is trimmed.
 //!
 //! # Usage notes
 //!
@@ -463,6 +460,8 @@ pub struct TsqrFactors<S> {
     global_rows: u64,
     range: Range<u64>,
     chunk: usize,
+    /// `min(global_rows, n)`: the columns of `Q` and the rows of `R`
+    p: usize,
     /// `TsqrOpts::par` of the factorization (used by `form_q` / `apply_q`; results do not depend on it)
     par: bool,
     /// the factored block (reflector vectors below the diagonals of the leaves)
@@ -480,15 +479,18 @@ impl<S: Scalar> TsqrFactors<S> {
         self.range.clone()
     }
 
-    /// `R` (`n x n`, upper triangular, real diagonal of either sign), bitwise identical on every PE. For wide input
-    /// (`m < n`) its rows from `m` on are zero: the economy `R` is the first `min(m, n)` rows (see the module's
-    /// accuracy and limits).
+    /// `R` (`p x n` with `p = min(m, n)`: `n x n` upper triangular for `m >= n`, upper trapezoidal for wide input;
+    /// real diagonal of either sign), bitwise identical on every PE.
     pub fn r(&self) -> &Mat<S> {
         &self.r
     }
-    /// Columns.
+    /// Columns `n` of `A`.
     pub fn cols(&self) -> usize {
         self.n
+    }
+    /// Columns of `Q` (and rows of `R`): `p = min(m, n)`, which is `n` unless the input is wide.
+    pub fn q_cols(&self) -> usize {
+        self.p
     }
     /// Rows on this PE.
     pub fn local_rows(&self) -> usize {
@@ -526,36 +528,43 @@ impl<S: Scalar> TsqrFactors<S> {
         for_each_chunk(out, chunk * kk, par, work);
     }
 
-    /// This PE's rows of the explicit thin `Q` (`local_rows x n`; for wide input only the first `min(m, n)` columns
-    /// are nonzero). Local.
+    /// This PE's rows of the explicit thin `Q` (`local_rows x p`, `p = min(m, n)`). Local.
     pub fn form_q(&self) -> Result<DistTallMat<S>, TsqrError> {
-        let mut out = vec![S::zero(); self.local_rows() * self.n];
+        let mut out = vec![S::zero(); self.local_rows() * self.p];
         self.form_q_into(&mut out)?;
-        DistTallMat::from_local(self.global_rows, self.range.clone(), self.n, out)
+        DistTallMat::from_local(self.global_rows, self.range.clone(), self.p, out)
             .map_err(dense_err)
     }
 
-    /// [`Self::form_q`] into a caller buffer of `local_rows * n` scalars. Local.
+    /// [`Self::form_q`] into a caller buffer of `local_rows * p` scalars (`p` = [`Self::q_cols`]). Local.
     pub fn form_q_into(&self, out: &mut [S]) -> Result<(), TsqrError> {
-        let n = self.n;
-        if out.len() != self.local_rows() * n {
+        let (n, p) = (self.n, self.p);
+        if out.len() != self.local_rows() * p {
             return Err(SolverError::Shape {
                 what: "q block",
-                expected: (self.local_rows() * n) as u64,
+                expected: (self.local_rows() * p) as u64,
                 got: out.len() as u64,
             });
         }
         let id = Mat::<S>::identity(n);
-        self.apply_q_raw(id.as_slice(), n, out, self.par);
+        if p == n {
+            self.apply_q_raw(id.as_slice(), n, out, self.par);
+        } else {
+            // wide input (small by definition): the n-column Q, whose columns from p on are zero, then its first p
+            let mut full = vec![S::zero(); self.local_rows() * n];
+            self.apply_q_raw(id.as_slice(), n, &mut full, self.par);
+            copy_cols(&full, n, p, out);
+        }
         Ok(())
     }
 
-    /// This PE's rows of `Q C` (`local_rows x kk`) for a replicated `n x kk` matrix `c`. Local.
+    /// This PE's rows of `Q C` (`local_rows x kk`) for a replicated `p x kk` matrix `c` (`p` = [`Self::q_cols`]).
+    /// Local.
     pub fn apply_q(&self, c: MatRef<'_, S>, out: &mut [S]) -> Result<(), TsqrError> {
-        if c.rows() != self.n {
+        if c.rows() != self.p {
             return Err(SolverError::Shape {
                 what: "c rows",
-                expected: self.n as u64,
+                expected: self.p as u64,
                 got: c.rows() as u64,
             });
         }
@@ -567,6 +576,15 @@ impl<S: Scalar> TsqrFactors<S> {
                 got: out.len() as u64,
             });
         }
+        if self.p < self.n {
+            // wide input: C padded with zero rows to n x kk (Q's columns from p on are zero)
+            let mut cp = vec![S::zero(); self.n * kk];
+            for i in 0..self.p {
+                cp[i * kk..(i + 1) * kk].copy_from_slice(c.row(i));
+            }
+            self.apply_q_raw(&cp, kk, out, self.par);
+            return Ok(());
+        }
         // a contiguous view is used as is; only a strided one is copied (n x kk)
         match c.as_slice() {
             Some(cs) => self.apply_q_raw(cs, kk, out, self.par),
@@ -575,7 +593,7 @@ impl<S: Scalar> TsqrFactors<S> {
         Ok(())
     }
 
-    /// **Collective.** `Q^H B` (`n x kk`, replicated, bitwise identical on every PE) for a distributed `B` with this
+    /// **Collective.** `Q^H B` (`p x kk` with `p` = [`Self::q_cols`], replicated, bitwise identical on every PE) for a distributed `B` with this
     /// PE's `local_rows x kk` block `b`: one all-reduce of `n kk` scalars in the fixed PE order, after an agreement
     /// on the shapes.
     pub fn apply_qh<C: Comm + ?Sized>(
@@ -628,7 +646,9 @@ impl<S: Scalar> TsqrFactors<S> {
         crate::scalar::push_words(&z, &mut w);
         comm.allreduce_sum(&mut w)?;
         crate::scalar::from_words_into(&w, &mut z);
-        Mat::from_row_major(n, kk, z).map_err(dense_err)
+        // wide input: the rows from p on (zero) are dropped
+        z.truncate(self.p * kk);
+        Mat::from_row_major(self.p, kk, z).map_err(dense_err)
     }
 }
 
@@ -639,6 +659,44 @@ fn disagree(e: CommError) -> TsqrError {
         }
         e => SolverError::from(e),
     }
+}
+
+/// `min(m, n)` for `m` global rows and `n` columns.
+fn econ(global_rows: u64, n: usize) -> usize {
+    global_rows.min(n as u64) as usize
+}
+
+/// The first `p` columns of the row-major `rows x n` matrix `src` into `dst` (`rows x p`).
+fn copy_cols<S: Copy>(src: &[S], n: usize, p: usize, dst: &mut [S]) {
+    for (d, s) in dst.chunks_mut(p.max(1)).zip(src.chunks(n.max(1))) {
+        d.copy_from_slice(&s[..p]);
+    }
+}
+
+/// The first `p` columns of a row-major `rows x n` buffer, in place (no copy when `p == n`).
+fn keep_cols<S: Copy>(mut data: Vec<S>, n: usize, p: usize) -> Vec<S> {
+    if p == n || n == 0 {
+        return data;
+    }
+    let rows = data.len() / n;
+    for i in 0..rows {
+        for j in 0..p {
+            data[i * p + j] = data[i * n + j];
+        }
+    }
+    data.truncate(rows * p);
+    data
+}
+
+/// The first `p` rows of `r` (no copy).
+fn keep_rows<S: Scalar>(r: Mat<S>, p: usize) -> Mat<S> {
+    if p == r.rows() {
+        return r;
+    }
+    let n = r.cols();
+    let mut d = r.into_vec();
+    d.truncate(p * n);
+    Mat::raw(p, n, d)
 }
 
 /// Run `work((index, chunk))` over the chunks of `data` (chunk length `len`, at least one element each), in
@@ -866,8 +924,8 @@ fn factor_leaves<S: Scalar>(
 /// [`tsqr_inplace`], which writes `Q` over `a` (no second block, `a` is borrowed); for `R` alone, [`tsqr_r`] (`a`
 /// borrowed and left unchanged). The three give bitwise the same `R`.
 ///
-/// `R` is `n x n` and bitwise identical on every PE; for wide input (`m < n`) the economy `R` is its first
-/// `min(m, n)` rows (see the [module documentation](self), which also covers the algorithm and determinism).
+/// `R` is `p x n` with `p = min(m, n)` (`n x n` unless the input is wide) and bitwise identical on every PE; `Q` has
+/// `p` columns (see the [module documentation](self), which also covers the algorithm and determinism).
 pub fn tsqr<S: Scalar, C: Comm + ?Sized>(
     comm: &mut C,
     a: DistTallMat<S>,
@@ -875,7 +933,10 @@ pub fn tsqr<S: Scalar, C: Comm + ?Sized>(
 ) -> Result<Outcome<TsqrFactors<S>, TsqrStats>, TsqrError> {
     let t0 = Instant::now();
     let chunk = entry(comm, &a, a.cols, &a.data, opts)?;
-    factor(comm, a, chunk, opts, t0).map_err(|(e, _)| e)
+    let mut out = factor(comm, a, chunk, opts, t0).map_err(|(e, _)| e)?;
+    let f = &mut out.result;
+    f.r = keep_rows(std::mem::replace(&mut f.r, Mat::zeros(0, 0)), f.p);
+    Ok(out)
 }
 
 /// After the entry agreement: the factorization. On an error the (partly factored) block is handed back.
@@ -906,6 +967,7 @@ fn factor<S: Scalar, C: Comm + ?Sized>(
         TsqrFactors {
             n,
             global_rows,
+            p: econ(global_rows, n),
             range,
             chunk,
             par: opts.par,
@@ -921,7 +983,7 @@ fn factor<S: Scalar, C: Comm + ?Sized>(
 }
 
 /// **Collective.** `R` only, from a borrowed block (one leaf copied at a time per worker; `a` is unchanged). `R` is
-/// `n x n`, bitwise equal to [`tsqr`]'s; for wide input (`m < n`) the economy `R` is its first `min(m, n)` rows.
+/// `p x n` (`p = min(m, n)`), bitwise equal to [`tsqr`]'s.
 pub fn tsqr_r<S: Scalar, C: Comm + ?Sized>(
     comm: &mut C,
     a: TallRef<'_, S>,
@@ -964,15 +1026,19 @@ pub fn tsqr_r<S: Scalar, C: Comm + ?Sized>(
     }
     stats.timings.leaves = t1.elapsed().as_secs_f64();
     let (_, r, _) = reduce(comm, leaf_rs, n, false, &mut stats)?;
-    Ok(Outcome::new(r, stats, false))
+    Ok(Outcome::new(
+        keep_rows(r, econ(a.global_rows, n)),
+        stats,
+        false,
+    ))
 }
 
 /// **Collective.** The TSQR of `a` in place, the memory-reuse form of [`tsqr`]: `a` is **borrowed mutably** and on
-/// return holds this PE's rows of the explicit thin `Q` (same shape, `local_rows x n`), and the result is `R`
-/// (`n x n`, bitwise identical on every PE and to [`tsqr`]'s). `Q` comes out bitwise equal to
+/// return holds this PE's rows of the explicit thin `Q` (`local_rows x p`, the same shape unless the input is wide),
+/// and the result is `R` (`p x n`, bitwise identical on every PE and to [`tsqr`]'s). `Q` comes out bitwise equal to
 /// [`TsqrFactors::form_q`], without a second `local_rows x n` block (transient memory: one leaf per worker), but no
 /// factors are kept, so `Q` cannot be applied to other matrices afterwards (use [`tsqr`] for that). For wide input
-/// (`m < n`) the economy factors are the first `min(m, n)` columns of `Q` (the others are zero) and rows of `R`.
+/// (`m < n`) `Q` and `R` are economy-sized: `a.cols()` becomes `p = min(m, n)` and `R` is `p x n`.
 ///
 /// On an argument error `a` is unchanged; on a later error (a non-finite `R`) it holds partial results.
 pub fn tsqr_inplace<S: Scalar, C: Comm + ?Sized>(
@@ -1002,9 +1068,11 @@ pub fn tsqr_inplace<S: Scalar, C: Comm + ?Sized>(
     } = out;
     let t0 = Instant::now();
     let root = std::mem::take(&mut f.x_pe);
-    a.data = q_times_into_storage(&mut f, root, opts.par);
+    // wide input: Q's columns from p on are zero and are dropped (a.cols becomes p)
+    a.data = keep_cols(q_times_into_storage(&mut f, root, opts.par), f.n, f.p);
+    a.cols = f.p;
     stats.timings.form_q = t0.elapsed().as_secs_f64();
-    Ok(Outcome::new(f.r, stats, false))
+    Ok(Outcome::new(keep_rows(f.r, f.p), stats, false))
 }
 
 /// Crate-internal **collective**: [`tsqr_inplace`] without its entry agreement, for a caller that agreed the column
@@ -1124,18 +1192,20 @@ impl TallSvdOpts {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct TallSvd<S> {
-    /// The `n` singular values, descending; bitwise identical on every PE. For wide input (`m < n`) the values from
-    /// `m` on are negligible (rounding level).
+    /// The `p = min(m, n)` singular values, descending; bitwise identical on every PE.
     pub sigma: Vec<f64>,
-    /// `n x n`, columns in the order of `sigma`, replicated (with `svd.compute_v`).
+    /// `n x p`, columns in the order of `sigma`, replicated (with `svd.compute_v`).
     pub v: Option<Mat<S>>,
-    /// This PE's rows of `U = Q U_R` (`local_rows x n`, with `svd.compute_u`). For wide input (`m < n`) only the
-    /// first `m` columns are meaningful.
+    /// This PE's rows of `U = Q U_R` (`local_rows x p`, with `svd.compute_u`).
     pub u: Option<DistTallMat<S>>,
-    /// `R` (with `keep_r`).
+    /// `R` (`p x n`, with `keep_r`).
     pub r: Option<Mat<S>>,
     /// The global row count `m`.
     pub global_rows: u64,
+    /// The column count `n` (for `RankTol::Roundoff`'s `max(m, n)`).
+    cols: usize,
+    /// Wide input with `svd.compute_v`: the orthogonal complement of `v` (`n x (n - p)`), for `null_space`.
+    v_rest: Option<Mat<S>>,
 }
 
 /// The relative singular-value cutoff of the reference TSQR analysis, `1e-11`: `sigma_i` counts toward the numerical
@@ -1175,14 +1245,14 @@ impl RankTol {
 }
 
 impl<S: Scalar> TallSvd<S> {
-    /// This PE's rows of `U` as a view (`local_rows x n`, contiguous row-major, no copy), or `None` without
+    /// This PE's rows of `U` as a view (`local_rows x p`, contiguous row-major, no copy), or `None` without
     /// `svd.compute_u`. Global row `i` of `U` is row `i - rows.start` of the view, `rows` being the field `u`'s
     /// [`DistTallMat::rows`]. For an owned matrix without a copy use [`Self::into_u`].
     pub fn u(&self) -> Option<MatRef<'_, S>> {
         self.u.as_ref().map(DistTallMat::local)
     }
 
-    /// This PE's rows of `U` as an owned `local_rows x n` matrix, moved out (no copy), or `None` without
+    /// This PE's rows of `U` as an owned `local_rows x p` matrix, moved out (no copy), or `None` without
     /// `svd.compute_u`. Consumes the result; to keep `sigma` and `V`, take them first
     /// (`let TallSvd { sigma, v, u, .. } = s;`), or use `s.u.take().map(DistTallMat::into_mat)`.
     pub fn into_u(self) -> Option<Mat<S>> {
@@ -1196,7 +1266,7 @@ impl<S: Scalar> TallSvd<S> {
         let Some(&s1) = self.sigma.first() else {
             return Ok(0);
         };
-        let n = self.sigma.len() as f64;
+        let n = self.cols as f64;
         let thr = match tol {
             RankTol::Relative(r) => r * s1,
             RankTol::Absolute(a) => a,
@@ -1208,17 +1278,29 @@ impl<S: Scalar> TallSvd<S> {
         Ok(self.sigma.iter().filter(|&&s| s > thr).count())
     }
 
-    /// The null space `V[:, rank..]` (`n x (n - rank)`), or `None` without `V`. Errors as [`Self::rank`].
+    /// The column count `n` of `A`.
+    pub fn cols(&self) -> usize {
+        self.cols
+    }
+
+    /// The null space (`n x (n - rank)`, orthonormal columns), or `None` without `V`: the columns `rank..p` of `V`,
+    /// and for wide input (`m < n`) also the `n - p` directions orthogonal to all of `V` (kept inside the result),
+    /// so it spans the whole null space. Errors as [`Self::rank`].
     pub fn null_space(&self, tol: RankTol) -> Result<Option<Mat<S>>, DenseError> {
         let r = self.rank(tol)?;
         let Some(v) = self.v.as_ref() else {
             return Ok(None);
         };
-        let n = v.rows();
+        let (n, p) = (v.rows(), v.cols());
+        let rest = self.v_rest.as_ref();
         let mut out = Mat::zeros(n, n - r);
         for i in 0..n {
             for j in r..n {
-                out.as_mut_slice()[i * (n - r) + (j - r)] = v.get(i, j);
+                let x = match rest {
+                    Some(w) if j >= p => w.get(i, j - p),
+                    _ => v.get(i, j),
+                };
+                out.as_mut_slice()[i * (n - r) + (j - r)] = x;
             }
         }
         Ok(Some(out))
@@ -1228,9 +1310,9 @@ impl<S: Scalar> TallSvd<S> {
 /// **Collective.** TSQR, then the SVD of `R` on every PE (redundant and bitwise identical, no further
 /// communication); `U = Q U_R` with `svd.compute_u`. `a` is consumed (`U` is written over its storage).
 ///
-/// Shapes: `n` singular values, `V` `n x n`, `U` `local_rows x n`. For wide input (`m < n`) only the first
-/// `min(m, n)` values and columns of `U` are the economy SVD (the other values are negligible, the other `U`
-/// columns must be ignored), while `V` is the full `n x n`, so [`TallSvd::null_space`] spans the whole null space.
+/// Shapes, with `p = min(m, n)` (`= n` unless the input is wide): `p` singular values, `V` `n x p`, `U`
+/// `local_rows x p`, `R` `p x n` (economy, like numpy `full_matrices=False`). [`TallSvd::null_space`] spans the
+/// whole null space even for wide input (with the orthogonal complement of `V`, kept inside the result).
 pub fn tall_svd<S: Scalar, C: Comm + ?Sized>(
     comm: &mut C,
     a: DistTallMat<S>,
@@ -1244,7 +1326,9 @@ pub fn tall_svd<S: Scalar, C: Comm + ?Sized>(
         mut stats,
         ..
     } = tsqr(comm, a, &opts.tsqr)?;
+    let (n, p) = (f.n, f.p);
     let t0 = Instant::now();
+    // the SVD of the p x n R: for m >= n the square one, for wide input the economy one (p values, V n x p)
     let small = svd(f.r.as_ref(), &opts.svd).map_err(dense_err)?;
     stats.counts.svd_sweeps = small.sweeps as u64;
     stats.timings.svd = t0.elapsed().as_secs_f64();
@@ -1252,25 +1336,28 @@ pub fn tall_svd<S: Scalar, C: Comm + ?Sized>(
     // U = Q U_R written over A's storage (the reflectors are consumed): one local block, not two
     let u = match &small.u {
         Some(ur) => {
-            let n = f.n;
+            // root = X_pe [U_R 0; 0 0] (n x n; U_R is p x p, the whole n x n unless the input is wide)
             let mut root = vec![S::zero(); n * n];
             for i in 0..n {
-                for l in 0..n {
+                for l in 0..p {
                     let x = f.x_pe[i * n + l];
-                    for j in 0..n {
-                        root[i * n + j] += x * ur.as_slice()[l * n + j];
+                    for j in 0..p {
+                        root[i * n + j] += x * ur.as_slice()[l * p + j];
                     }
                 }
             }
-            let out = q_times_into_storage(&mut f, root, opts.tsqr.par);
-            Some(
-                DistTallMat::from_local(global_rows, f.range.clone(), f.n, out)
-                    .map_err(dense_err)?,
-            )
+            // wide input: U's columns from p on (those of the zero singular values) are dropped
+            let out = keep_cols(q_times_into_storage(&mut f, root, opts.tsqr.par), n, p);
+            Some(DistTallMat::from_local(global_rows, f.range.clone(), p, out).map_err(dense_err)?)
         }
         None => None,
     };
     stats.timings.form_q = t1.elapsed().as_secs_f64();
+    // wide input: the null-space directions beyond the economy V (its orthogonal complement), for null_space
+    let v_rest = match &small.v {
+        Some(v) if p < n => Some(crate::dense::svd::orth_complement(v)),
+        _ => None,
+    };
     Ok(Outcome::new(
         TallSvd {
             sigma: small.sigma,
@@ -1278,6 +1365,8 @@ pub fn tall_svd<S: Scalar, C: Comm + ?Sized>(
             u,
             r: opts.keep_r.then_some(f.r),
             global_rows,
+            cols: n,
+            v_rest,
         },
         stats,
         false,
