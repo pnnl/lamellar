@@ -26,6 +26,10 @@
 
 #![forbid(unsafe_code)]
 
+pub mod wide;
+
+pub use wide::MongeAmpereWide;
+
 use crate::bc::{BoundaryData, FnData, Homogeneous};
 use crate::error::{PdeError, PdeLocalError, pde_error};
 #[cfg(feature = "lamellar")]
