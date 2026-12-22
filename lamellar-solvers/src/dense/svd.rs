@@ -4,7 +4,18 @@
 //! until every pair is orthogonal to `|a_i^H a_j| <= sqrt(n) u ||a_i|| ||a_j||`; then `sigma_i = ||a_i||`,
 //! `U = a_i / sigma_i` and `V` is the product of the rotations. Complex pairs remove the phase of `a_i^H a_j` first
 //! (a real rotation follows). The stopping test is on the normalised cosines, so `U` is orthonormal to about
-//! `sqrt(n) u` whatever the conditioning; columns that converge to exactly zero get an orthonormal completion.
+//! `sqrt(n) u` whatever the conditioning.
+//!
+//! **Negligible columns.** With `u = 2^-53` and the column norms at the start of each sweep, a column with
+//! `||a_j||^2 < (u max_k ||a_k||)^2` is negligible: no rotation of that sweep involves it, and if it is still
+//! negligible at the end (against the final largest norm, `sigma_1`) it gives `sigma_j = 0` exactly, with a column of
+//! an orthonormal completion in `U` (as an exactly zero column does). This is the usual treatment of negligible
+//! columns in one-sided Jacobi (cf. de Rijk 1989; Demmel and Veselić 1992): setting such a column to zero perturbs
+//! `A` by less than `u ||A||_2` per column, within the method's backward error. Without it, the
+//! rounding-noise columns of an exactly rank-deficient input (exact zero rows, say) are rotated against each other
+//! until their norms underflow, and the rotation `1/|a_i^H a_j|` overflows. The price: a singular value below
+//! `u sigma_1` is returned as 0 (no relative accuracy below that level).
+//!
 //! The input is scaled by a power of two first (exact). Deterministic (fixed pair order, stable sort).
 
 use super::{
@@ -83,8 +94,10 @@ pub struct Svd<S> {
 
 /// The SVD of a small dense matrix (any shape) by one-sided (Hestenes) Jacobi: the columns (after a Householder QR if
 /// `a` is tall, or of `a^H` if it is wide) are rotated in cyclic order until every pair is orthogonal to
-/// `sqrt(n) u`. `sigma` is descending; columns that converge to exactly zero get an orthonormal completion in `U`.
-/// Deterministic: fixed pair order and a stable sort.
+/// `sqrt(n) u`. `sigma` is descending. A column with `||a_j||^2 < (u max_k ||a_k||)^2` (`u = 2^-53`) is negligible: it
+/// is not rotated, and gives `sigma_j = 0` exactly (so a singular value below `u sigma_1` is returned as 0; see the
+/// module notes). Zero singular values get the columns of an orthonormal completion in `U`, so `U` is always
+/// orthonormal (as `tall_svd`'s `U = Q U_R` needs). Deterministic: fixed pair order and a stable sort.
 pub fn svd<S: Scalar>(a: MatRef<'_, S>, opts: &SvdOpts) -> Result<Svd<S>, DenseError> {
     opts.validate().map_err(DenseError::InvalidOpts)?;
     if !a.is_finite() {
@@ -168,6 +181,13 @@ fn jacobi<S: Scalar>(a: MatRef<'_, S>, opts: &SvdOpts) -> Result<Svd<S>, DenseEr
     }
     let tol = (n as f64).sqrt() * UNIT_ROUNDOFF;
     let mut sweeps = 0u32;
+    // `||a_j||^2 < (u max_k ||a_k||)^2`: negligible (no rotation; sigma_j = 0 at the end)
+    let neg_thr = |w: &[S]| {
+        let max2 = (0..n)
+            .map(|j| sumsq(&w[j * n..(j + 1) * n]))
+            .fold(0.0f64, f64::max);
+        UNIT_ROUNDOFF * UNIT_ROUNDOFF * max2
+    };
     if k.is_some() {
         loop {
             if sweeps >= opts.max_sweeps {
@@ -177,6 +197,7 @@ fn jacobi<S: Scalar>(a: MatRef<'_, S>, opts: &SvdOpts) -> Result<Svd<S>, DenseEr
                 });
             }
             sweeps += 1;
+            let thr = neg_thr(&w);
             let mut rotated = false;
             for i in 0..n - 1 {
                 for j in i + 1..n {
@@ -189,9 +210,12 @@ fn jacobi<S: Scalar>(a: MatRef<'_, S>, opts: &SvdOpts) -> Result<Svd<S>, DenseEr
                         bb += y.abs2();
                         g += x.conj() * *y;
                     }
+                    if aa < thr || bb < thr {
+                        continue;
+                    }
                     let ga = g.abs();
                     let big = ga > tol * aa.sqrt() * bb.sqrt();
-                    if aa == 0.0 || bb == 0.0 || !big {
+                    if !big {
                         continue;
                     }
                     rotated = true;
@@ -211,8 +235,14 @@ fn jacobi<S: Scalar>(a: MatRef<'_, S>, opts: &SvdOpts) -> Result<Svd<S>, DenseEr
             }
         }
     }
-    // singular values (unscaled), sorted descending (stable)
-    let raw: Vec<f64> = (0..n).map(|j| nrm2(&w[j * n..(j + 1) * n])).collect();
+    // singular values (unscaled; negligible columns give exactly 0), sorted descending (stable)
+    let thr = neg_thr(&w);
+    let raw: Vec<f64> = (0..n)
+        .map(|j| {
+            let c = &w[j * n..(j + 1) * n];
+            if sumsq(c) < thr { 0.0 } else { nrm2(c) }
+        })
+        .collect();
     let mut idx: Vec<usize> = (0..n).collect();
     idx.sort_by(|&x, &y| raw[y].total_cmp(&raw[x]));
     let sigma: Vec<f64> = idx
@@ -263,6 +293,11 @@ fn jacobi<S: Scalar>(a: MatRef<'_, S>, opts: &SvdOpts) -> Result<Svd<S>, DenseEr
         v,
         sweeps,
     })
+}
+
+/// `sum |x_i|^2`, accumulated as in the sweep (the inputs are scaled, so no overflow or harmful underflow).
+fn sumsq<S: Scalar>(c: &[S]) -> f64 {
+    c.iter().map(|x| x.abs2()).sum()
 }
 
 /// Two distinct columns (`i < j`) of a column-major `n x n` array.

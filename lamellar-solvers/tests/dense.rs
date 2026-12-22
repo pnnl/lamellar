@@ -194,6 +194,134 @@ fn svd_ill_conditioned_and_rank_deficient() {
     assert_eq!(&s[4..], &[0.0, 0.0]);
 }
 
+/// An `n x n` matrix of exact rank `<= p`: a random `p x n` block (upper trapezoidal if `trap`) with `n - p` exact
+/// zero rows (at the bottom if `trap`, else at random positions).
+fn zero_rows<S: Scalar>(rng: &mut Rng, n: usize, p: usize, trap: bool) -> Mat<S> {
+    let mut a: Mat<S> = Mat::zeros(n, n);
+    let mut keep: Vec<usize> = (0..n).collect();
+    if !trap {
+        // a deterministic shuffle, then the first p rows are the non-zero ones
+        for i in (1..n).rev() {
+            let j = ((rng.next() + 1.0) * 0.5 * (i + 1) as f64) as usize % (i + 1);
+            keep.swap(i, j);
+        }
+    }
+    for (r, &row) in keep[..p].iter().enumerate() {
+        for j in 0..n {
+            if !trap || j >= r {
+                a.as_mut_slice()[row * n + j] = rng.s();
+            }
+        }
+    }
+    a
+}
+
+/// The SVD of an exactly rank-deficient input: finite, `A = U S V^H` to a few `u ||A||`, `U` and `V` orthonormal,
+/// and the `n - rank` trailing singular values at the roundoff level (`check_svd`'s orthogonality bound). Returns
+/// (backward / (u ||A||_F), V defect / u).
+fn check_rank_deficient<S: Scalar>(a: &Mat<S>, rank: usize, what: &str) -> (f64, f64) {
+    let s = svd(a.as_ref(), &SvdOpts::new()).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let (u, v) = (s.u.unwrap(), s.v.unwrap());
+    assert!(
+        s.sigma.iter().all(|x| x.is_finite()),
+        "{what}: sigma not finite"
+    );
+    assert!(
+        u.as_slice().iter().all(|x| x.is_finite()),
+        "{what}: U not finite"
+    );
+    assert!(
+        v.as_slice().iter().all(|x| x.is_finite()),
+        "{what}: V not finite"
+    );
+    let n = a.cols() as f64;
+    let na = fro(a);
+    let back = diff(&diag_scaled(&u, &s.sigma, &v), a);
+    assert!(
+        back <= 4.0 * n * U * na,
+        "{what}: backward {:.1} u||A||",
+        back / (U * na)
+    );
+    assert!(
+        orth_defect(&v) <= 10.0 * n * U,
+        "{what}: V orth {:e}",
+        orth_defect(&v)
+    );
+    assert!(
+        orth_defect(&u) <= 10.0 * n * U,
+        "{what}: U orth {:e}",
+        orth_defect(&u)
+    );
+    assert!(s.sigma.windows(2).all(|w| w[0] >= w[1]), "{what}: order");
+    for &x in &s.sigma[rank..] {
+        assert!(x <= 4.0 * n * U * na, "{what}: trailing sigma {x:e}");
+    }
+    (back / (U * na.max(f64::MIN_POSITIVE)), orth_defect(&v) / U)
+}
+
+#[test]
+fn svd_exact_zero_rows_probe() {
+    // 80 random square inputs with exact zero rows (40 real, 40 complex): the one-sided Jacobi used to rotate the
+    // rounding-noise columns until their norms underflowed, then 1/|g| overflowed (inf in U and V, with Ok)
+    let mut rng = Rng(37);
+    let (mut worst_b, mut worst_v) = (0.0f64, 0.0f64);
+    for case in 0..80 {
+        let n = 3 + case % 8;
+        let p = 1 + (case / 8) % (n - 1);
+        let trap = case % 2 == 0;
+        let what = format!("case {case}: n {n} rank {p} trap {trap}");
+        let (b, v) = if case < 40 {
+            check_rank_deficient(&zero_rows::<f64>(&mut rng, n, p, trap), p, &what)
+        } else {
+            check_rank_deficient(&zero_rows::<c64>(&mut rng, n, p, trap), p, &what)
+        };
+        worst_b = worst_b.max(b);
+        worst_v = worst_v.max(v);
+    }
+    eprintln!("probe worst: backward {worst_b:.2} u||A||_F, V defect {worst_v:.2} u");
+}
+
+#[test]
+fn svd_zero_rows_all_zero_rank_one() {
+    // zero rows (the R of a wide input padded to square), real and complex
+    let mut rng = Rng(41);
+    let mut a: Mat<f64> = rng.mat(6, 6);
+    for j in 0..6 {
+        for i in [1, 4, 5] {
+            a.as_mut_slice()[i * 6 + j] = 0.0;
+        }
+    }
+    check_rank_deficient(&a, 3, "real 6x6, 3 zero rows");
+    let mut c: Mat<c64> = rng.mat(7, 7);
+    for i in 2..7 {
+        for j in 0..7 {
+            c.as_mut_slice()[i * 7 + j] = c64::new(0.0, 0.0);
+        }
+    }
+    check_rank_deficient(&c, 2, "complex 7x7, 5 zero rows");
+    // all zero: exact zeros, U and V the identity
+    let z: Mat<f64> = Mat::zeros(4, 4);
+    let s = svd(z.as_ref(), &SvdOpts::new()).unwrap();
+    assert_eq!(s.sigma, vec![0.0; 4]);
+    assert_eq!(orth_defect(&s.u.unwrap()), 0.0);
+    assert_eq!(orth_defect(&s.v.unwrap()), 0.0);
+    // rank 1 = x y^H, square and tall: one singular value ||x|| ||y||, the rest at the roundoff level
+    for (m, n) in [(5, 5), (9, 4), (4, 9)] {
+        let x: Mat<c64> = rng.mat(m, 1);
+        let y: Mat<c64> = rng.mat(n, 1);
+        let r1 = mul(&x, &y.adjoint());
+        let what = format!("rank 1 {m}x{n}");
+        let s = check_svd(&r1, &what);
+        assert!(
+            (s[0] - fro(&x) * fro(&y)).abs() <= 8.0 * U * s[0],
+            "{what}: sigma_1"
+        );
+        if m == n {
+            check_rank_deficient(&r1, 1, &what);
+        }
+    }
+}
+
 #[test]
 fn zero_and_subnormal_inputs() {
     // N1: all-zero inputs give exact zeros (no NaN), subnormal maxima are scaled exactly
