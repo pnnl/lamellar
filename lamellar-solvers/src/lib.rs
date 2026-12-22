@@ -43,6 +43,8 @@
 //!   ([`tsqr::tall_svd`]) of a matrix distributed by rows, with numerical rank and null space.
 //! - [`dense`]: small row-major matrices ([`dense::Mat`], [`dense::MatRef`], [`dense::MatMut`]) and local kernels:
 //!   Householder QR, one-sided Jacobi SVD, Hermitian eigenvalues and vectors.
+//! - [`optim`]: Riemannian L-BFGS on products of Stiefel manifolds (weighted metric, Polar or QR retraction, Armijo
+//!   or Wolfe line searches, exact-slot reductions: bitwise across PE counts and owner maps).
 //! - [`entropy`]: von Neumann entropy, relative entropy (with a defined `+inf`), Bregman divergence, the
 //!   sector-block split, and entanglement spectra.
 //!
@@ -181,6 +183,7 @@ pub mod linear;
 #[cfg(feature = "modp")]
 pub mod modp;
 pub mod nonlinear;
+pub mod optim;
 pub mod outcome;
 pub mod scalar;
 pub mod seed;
