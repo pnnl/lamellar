@@ -628,3 +628,140 @@ fn local_views_and_raw_slices() {
     o.as_mut().set(1, 1, 7.0);
     assert_eq!(o.get(1, 1), 7.0);
 }
+
+/// Wide input (`m < n` globally) pins the convention: `p = min(m, n)` meaningful rows of `R` / columns of `Q` and `U`,
+/// held in the uniform `n x n` / `local_rows x n` shapes. `R` (`n x n`) has exact zero rows from `m` on, so its first
+/// `p` rows are the economy `R` (LAPACK, numpy `mode='reduced'`); `Q`'s columns from `m` on are exact zeros;
+/// `tall_svd` gives `n` singular values (the last `n - p` negligible), a full `n x n` `V` (whose last columns span the
+/// null space), and `U` whose first `p` columns are the economy `U`. The local dense `qr` / `svd` return the economy
+/// shapes themselves.
+#[test]
+fn wide_input_convention() {
+    let (m, n) = (3usize, 5usize);
+    let p = m.min(n);
+    let a = Arc::new(rand_mat::<f64>(m, n, 41));
+    // 3 rows over 4 PEs: one empty PE and a short one
+    let off = vec![0usize, 1, 1, 3, 3];
+    let (a2, off2) = (a.clone(), off.clone());
+    let out = sim(4, move |c| {
+        let me = c.rank();
+        let opts = TsqrOpts::new();
+        let f = tsqr(c, local(&a2, n, &off2, me), &opts).unwrap().result;
+        let q = f.form_q().unwrap();
+        let mut inpl = local(&a2, n, &off2, me);
+        let r2 = tsqr_inplace(c, &mut inpl, &opts).unwrap().result;
+        let r3 = tsqr_r(c, local(&a2, n, &off2, me).as_tall_ref(), &opts)
+            .unwrap()
+            .result;
+        assert!(lamellar_solvers::scalar::slices_bits_eq(
+            r2.as_slice(),
+            f.r().as_slice()
+        ));
+        assert!(lamellar_solvers::scalar::slices_bits_eq(
+            r3.as_slice(),
+            f.r().as_slice()
+        ));
+        assert_eq!(inpl.cols(), n);
+        assert!(lamellar_solvers::scalar::slices_bits_eq(
+            inpl.local().as_slice().unwrap(),
+            q.local().as_slice().unwrap()
+        ));
+        let o = TallSvdOpts::new().with_compute_u(true).with_keep_r(true);
+        let s = tall_svd(c, local(&a2, n, &off2, me), &o).unwrap().result;
+        (f.r().clone(), q.into_local(), s)
+    });
+    let r = &out[0].0;
+    // R: n x n, rows p.. exactly zero, R^H R = A^H A
+    assert_eq!((r.rows(), r.cols()), (n, n));
+    assert!((p..n).all(|i| r.row(i).iter().all(|&x| x == 0.0)));
+    let e: Vec<f64> = gram(r.as_slice(), n, n)
+        .iter()
+        .zip(&gram(&a, m, n))
+        .map(|(x, y)| x - y)
+        .collect();
+    assert!(fro(&e) <= 1e-14 * fro(&a).powi(2));
+    // Q: m x n, columns p.. exactly zero, the first p orthonormal, A = Q R
+    let q: Vec<f64> = out.iter().flat_map(|o| o.1.iter().copied()).collect();
+    assert_eq!(q.len(), m * n);
+    assert!((0..m).all(|i| (p..n).all(|j| q[i * n + j] == 0.0)));
+    let mut qq = gram(&q, m, n);
+    for i in 0..p {
+        qq[i * n + i] -= 1.0;
+    }
+    assert!(fro(&qq) <= 1e-14, "Q orth {:e}", fro(&qq));
+    let mut res = 0.0f64;
+    for i in 0..m {
+        for j in 0..n {
+            let x: f64 = (0..n).map(|l| q[i * n + l] * r.get(l, j)).sum();
+            res += (x - a[i * n + j]).powi(2);
+        }
+    }
+    assert!(res.sqrt() <= 1e-14 * fro(&a));
+    // the local dense kernels return the economy shapes: Q m x p, R p x n, p singular values
+    let am = MatRef::from_slice(m, n, &a).unwrap();
+    let (dq, dr) = lamellar_solvers::dense::qr(am).unwrap();
+    assert_eq!((dq.rows(), dq.cols(), dr.rows(), dr.cols()), (m, p, p, n));
+    let ds = lamellar_solvers::dense::svd(am, &SvdOpts::new()).unwrap();
+    assert_eq!(ds.sigma.len(), p);
+    assert_eq!(ds.u.as_ref().map(|u| (u.rows(), u.cols())), Some((m, p)));
+    assert_eq!(ds.v.as_ref().map(|v| (v.rows(), v.cols())), Some((n, p)));
+    // tall_svd: n values, the first p equal to the economy SVD's, the rest negligible
+    let s = &out[0].2;
+    assert_eq!(s.sigma.len(), n);
+    let s1 = s.sigma[0];
+    assert!((0..p).all(|i| (s.sigma[i] - ds.sigma[i]).abs() <= 1e-14 * s1));
+    assert!(s.sigma[p..].iter().all(|&x| x <= 1e-14 * s1));
+    assert_eq!(s.rank(RankTol::Roundoff).unwrap(), p);
+    assert_eq!(s.rank(RankTol::Relative(1e-11)).unwrap(), p);
+    // V: n x n orthonormal; its last n - p columns are the null space of A
+    let v = s.v.as_ref().unwrap();
+    assert_eq!((v.rows(), v.cols()), (n, n));
+    let ns = s.null_space(RankTol::Roundoff).unwrap().unwrap();
+    assert_eq!((ns.rows(), ns.cols()), (n, n - p));
+    let mut an = 0.0f64;
+    for i in 0..m {
+        for j in 0..n - p {
+            let x: f64 = (0..n).map(|k| a[i * n + k] * ns.get(k, j)).sum();
+            an += x * x;
+        }
+    }
+    assert!(an.sqrt() <= 1e-14 * fro(&a));
+    // U: local_rows x n per PE; the first p columns are the economy U (orthonormal, A = U_p S_p V_p^H)
+    let u: Vec<f64> = out
+        .iter()
+        .flat_map(|o| o.2.u.as_ref().unwrap().local().to_mat().into_vec())
+        .collect();
+    assert_eq!(u.len(), m * n);
+    let mut uu = gram(&u, m, n);
+    for i in 0..p {
+        uu[i * n + i] -= 1.0;
+    }
+    let up: f64 = (0..p)
+        .flat_map(|i| (0..p).map(move |j| (i, j)))
+        .map(|(i, j)| uu[i * n + j].powi(2))
+        .sum();
+    assert!(up.sqrt() <= 1e-14, "U_p orth {:e}", up.sqrt());
+    let mut res = 0.0f64;
+    for i in 0..m {
+        for j in 0..n {
+            let x: f64 = (0..p)
+                .map(|k| u[i * n + k] * s.sigma[k] * v.get(j, k))
+                .sum();
+            res += (x - a[i * n + j]).powi(2);
+        }
+    }
+    assert!(res.sqrt() <= 1e-14 * fro(&a));
+    // replicated results are bitwise identical on every PE
+    for o in &out {
+        assert!(lamellar_solvers::scalar::slices_bits_eq(
+            o.0.as_slice(),
+            r.as_slice()
+        ));
+        assert!(
+            o.2.sigma
+                .iter()
+                .zip(&s.sigma)
+                .all(|(x, y)| x.to_bits() == y.to_bits())
+        );
+    }
+}

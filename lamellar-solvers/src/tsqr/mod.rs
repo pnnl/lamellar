@@ -41,9 +41,20 @@
 //! - Backward error and loss of orthogonality are at LAPACK level for `P <= m / n`. In the short-PE regime
 //!   (`P > m / n`, many PEs with fewer than `n` rows) they are about twice LAPACK's on small matrices: still a few
 //!   `u`, far inside the `sqrt(m n) u` bounds.
-//! - **Wide input** (`m < n` globally): `R` is `min(m, n) x n` padded to `n x n` (its rows from `m` on are zero) and
-//!   `R^H R = A^H A` holds, but only the first `m` columns of the explicit `Q` (and of `tall_svd`'s `U`) are
-//!   orthonormal; the others are zero. TSQR is meant for `m >= n`.
+//! - **Wide input** (`m < n` globally; TSQR is meant for `m >= n`). The factorization is the economy one (LAPACK, numpy
+//!   `mode='reduced'`): `p = min(m, n)` rows of `R` and columns of `Q` / `U` are meaningful. They are held in the
+//!   uniform shapes of the tall case, the same on every PE whatever `m`:
+//!   - `R` is `n x n`; its rows from `p` on are exact zeros, so `R[..p, ..]` is the economy `p x n` `R`, and
+//!     `R^H R = A^H A`.
+//!   - The explicit `Q` ([`TsqrFactors::form_q`], [`tsqr_inplace`]) is `local_rows x n`; its first `p` columns are
+//!     orthonormal and the others exact zeros, so `A = Q R`.
+//!   - [`tall_svd`]: `n` singular values, the last `n - p` negligible (at rounding level, not exact zeros); `V` is the
+//!     full `n x n` (its last `n - p` columns span the null space, as [`TallSvd::null_space`] returns); only the first
+//!     `p` columns of `U` are the economy `U` (orthonormal, `A = U[.., ..p] diag(sigma[..p]) V[.., ..p]^H`); the other
+//!     columns of `U` are neither zero nor orthonormal and must be ignored.
+//!
+//!   The local [`crate::dense::qr`] and [`crate::dense::svd`] return the economy shapes (`m x p`, `p x n`, `p`
+//!   values) themselves.
 //!
 //! # Usage notes
 //!
@@ -464,7 +475,9 @@ impl<S: Scalar> TsqrFactors<S> {
         self.range.clone()
     }
 
-    /// `R` (`n x n`, upper triangular, real diagonal of either sign), bitwise identical on every PE.
+    /// `R` (`n x n`, upper triangular, real diagonal of either sign), bitwise identical on every PE. For wide input
+    /// (`m < n`) its rows from `m` on are zero: the economy `R` is the first `min(m, n)` rows (see the module's
+    /// accuracy and limits).
     pub fn r(&self) -> &Mat<S> {
         &self.r
     }
@@ -508,7 +521,8 @@ impl<S: Scalar> TsqrFactors<S> {
         for_each_chunk(out, chunk * kk, par, work);
     }
 
-    /// This PE's rows of the explicit thin `Q` (`local_rows x n`). Local.
+    /// This PE's rows of the explicit thin `Q` (`local_rows x n`; for wide input only the first `min(m, n)` columns
+    /// are nonzero). Local.
     pub fn form_q(&self) -> Result<DistTallMat<S>, TsqrError> {
         let mut out = vec![S::zero(); self.local_rows() * self.n];
         self.form_q_into(&mut out)?;
@@ -840,8 +854,9 @@ fn factor_leaves<S: Scalar>(
     res.into_iter().unzip()
 }
 
-/// **Collective.** The TSQR of `a` (consumed: its storage holds the Householder vectors). `R` is bitwise identical on
-/// every PE. See the [module documentation](self).
+/// **Collective.** The TSQR of `a` (consumed: its storage holds the Householder vectors). `R` is `n x n` and bitwise
+/// identical on every PE; for wide input (`m < n`) the economy `R` is its first `min(m, n)` rows. See the
+/// [module documentation](self).
 pub fn tsqr<S: Scalar, C: Comm + ?Sized>(
     comm: &mut C,
     a: DistTallMat<S>,
@@ -894,7 +909,8 @@ fn factor<S: Scalar, C: Comm + ?Sized>(
     ))
 }
 
-/// **Collective.** `R` only, from a borrowed block (one leaf copied at a time per worker).
+/// **Collective.** `R` only, from a borrowed block (one leaf copied at a time per worker). For wide input (`m < n`)
+/// the economy `R` is its first `min(m, n)` rows.
 pub fn tsqr_r<S: Scalar, C: Comm + ?Sized>(
     comm: &mut C,
     a: TallRef<'_, S>,
@@ -941,8 +957,10 @@ pub fn tsqr_r<S: Scalar, C: Comm + ?Sized>(
 }
 
 /// **Collective.** The TSQR of `a` in place: on return `a` holds this PE's rows of the explicit thin `Q`, and the
-/// result is `R` (bitwise identical on every PE). Transient memory: one leaf per worker. On an argument error `a`
-/// is unchanged; on a later error (a non-finite `R`) it holds partial results.
+/// result is `R` (bitwise identical on every PE). Transient memory: one leaf per worker. For wide input (`m < n`)
+/// the economy factors are the first `min(m, n)` columns of `Q` (the others are zero) and rows of `R`.
+///
+/// On an argument error `a` is unchanged; on a later error (a non-finite `R`) it holds partial results.
 pub fn tsqr_inplace<S: Scalar, C: Comm + ?Sized>(
     comm: &mut C,
     a: &mut DistTallMat<S>,
@@ -1062,11 +1080,13 @@ impl TallSvdOpts {
 #[derive(Clone, Debug)]
 #[non_exhaustive]
 pub struct TallSvd<S> {
-    /// The `n` singular values, descending; bitwise identical on every PE.
+    /// The `n` singular values, descending; bitwise identical on every PE. For wide input (`m < n`) the values from
+    /// `m` on are negligible (rounding level).
     pub sigma: Vec<f64>,
     /// `n x n`, columns in the order of `sigma`, replicated (with `svd.compute_v`).
     pub v: Option<Mat<S>>,
-    /// This PE's rows of `U = Q U_R` (with `svd.compute_u`).
+    /// This PE's rows of `U = Q U_R` (`local_rows x n`, with `svd.compute_u`). For wide input (`m < n`) only the
+    /// first `m` columns are meaningful.
     pub u: Option<DistTallMat<S>>,
     /// `R` (with `keep_r`).
     pub r: Option<Mat<S>>,
@@ -1142,6 +1162,10 @@ impl<S: Scalar> TallSvd<S> {
 
 /// **Collective.** TSQR, then the SVD of `R` on every PE (redundant and bitwise identical, no further
 /// communication); `U = Q U_R` with `svd.compute_u`.
+///
+/// Shapes: `n` singular values, `V` `n x n`, `U` `local_rows x n`. For wide input (`m < n`) only the first
+/// `min(m, n)` values and columns of `U` are the economy SVD (the other values are negligible, the other `U`
+/// columns must be ignored), while `V` is the full `n x n`, so [`TallSvd::null_space`] spans the whole null space.
 pub fn tall_svd<S: Scalar, C: Comm + ?Sized>(
     comm: &mut C,
     a: DistTallMat<S>,
