@@ -15,6 +15,18 @@ pub trait Preconditioner<S: Scalar>: DistOperator {
     type Error: std::error::Error + Send + Sync + 'static;
     /// `z = M^{-1} r` on this PE's block; `z` fully overwritten; all-or-none on error.
     fn apply_inv(&mut self, r: &[S], z: &mut [S]) -> Result<(), Self::Error>;
+    /// `Z = M^{-1} R` for `b` columns, row-major `local_len x b` (`r[i * b + j]`). **Collective.** Provided: the column
+    /// loop over [`apply_inv`](Self::apply_inv). An override must give the same bits and make the same collective
+    /// calls on every PE for the same `b` (the rule of [`LinearOperator::apply_block`]).
+    fn apply_inv_block(&mut self, b: usize, r: &[S], z: &mut [S]) -> Result<(), Self::Error> {
+        let n = self.local_len();
+        crate::layout::column_loop(n, b, S::zero(), r, z, |rc, zc| self.apply_inv(rc, zc))
+    }
+    /// `M = I` exactly, so that a method may use `r` in place of `z = M^{-1} r` and save a vector (default `false`;
+    /// [`Identity`] says `true`).
+    fn is_identity(&self) -> bool {
+        false
+    }
     /// The same linear map at every call (GMRES needs it; only a flexible method accepts `false`).
     fn is_fixed(&self) -> bool {
         true
@@ -34,6 +46,12 @@ impl<S: Scalar, M: Preconditioner<S> + ?Sized> Preconditioner<S> for &mut M {
     type Error = M::Error;
     fn apply_inv(&mut self, r: &[S], z: &mut [S]) -> Result<(), Self::Error> {
         (**self).apply_inv(r, z)
+    }
+    fn apply_inv_block(&mut self, b: usize, r: &[S], z: &mut [S]) -> Result<(), Self::Error> {
+        (**self).apply_inv_block(b, r, z)
+    }
+    fn is_identity(&self) -> bool {
+        (**self).is_identity()
     }
     fn is_fixed(&self) -> bool {
         (**self).is_fixed()
@@ -77,6 +95,13 @@ impl<S: Scalar> Preconditioner<S> for Identity {
     fn apply_inv(&mut self, r: &[S], z: &mut [S]) -> Result<(), Infallible> {
         z.copy_from_slice(r);
         Ok(())
+    }
+    fn apply_inv_block(&mut self, _b: usize, r: &[S], z: &mut [S]) -> Result<(), Infallible> {
+        z.copy_from_slice(r);
+        Ok(())
+    }
+    fn is_identity(&self) -> bool {
+        true
     }
     fn is_hpd(&self) -> bool {
         true
@@ -177,6 +202,18 @@ impl<S: Scalar> Preconditioner<S> for Jacobi<S> {
     type Error = Infallible;
     fn apply_inv(&mut self, r: &[S], z: &mut [S]) -> Result<(), Infallible> {
         Host.mul_into(&self.inv, r, z, self.par);
+        Ok(())
+    }
+    /// Row by row: `z[i b + j] = inv[i] r[i b + j]`, the product of the column loop.
+    fn apply_inv_block(&mut self, b: usize, r: &[S], z: &mut [S]) -> Result<(), Infallible> {
+        if b == 0 {
+            return Ok(());
+        }
+        for ((zr, rr), d) in z.chunks_mut(b).zip(r.chunks(b)).zip(&self.inv) {
+            for (zo, ri) in zr.iter_mut().zip(rr) {
+                *zo = *d * *ri;
+            }
+        }
         Ok(())
     }
     /// Real positive diagonal on this PE (the solvers agree on it across PEs).
