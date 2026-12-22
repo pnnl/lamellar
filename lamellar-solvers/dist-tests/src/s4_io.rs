@@ -12,6 +12,8 @@ pub enum Json {
     Null,
     Bool(bool),
     Num(f64),
+    /// An integer, written without a decimal point (counts: PEs, threads, ranks).
+    Int(i64),
     Str(String),
     Arr(Vec<Json>),
     Obj(Vec<(String, Json)>),
@@ -30,6 +32,7 @@ impl Json {
     pub fn num(&self) -> Result<f64, String> {
         match self {
             Json::Num(x) => Ok(*x),
+            Json::Int(i) => Ok(*i as f64),
             j => Err(format!("not a number: {j:?}")),
         }
     }
@@ -60,6 +63,9 @@ impl Json {
     pub fn f(x: f64) -> Json {
         Json::Num(x)
     }
+    pub fn i(x: i64) -> Json {
+        Json::Int(x)
+    }
     pub fn list(v: &[f64]) -> Json {
         Json::Arr(v.iter().map(|&x| Json::Num(x)).collect())
     }
@@ -68,6 +74,9 @@ impl Json {
         match self {
             Json::Null => out.push_str("null"),
             Json::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+            Json::Int(i) => {
+                let _ = write!(out, "{i}");
+            }
             Json::Num(x) => {
                 if x.is_nan() {
                     out.push_str("\"nan\"");

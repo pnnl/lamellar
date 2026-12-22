@@ -5,7 +5,7 @@
 //! ```text
 //! solvers-dist [all | fold | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
 //!               | ckpt DIR full|die:K|resume | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR | modp-kill DIR full|run|resume
-//!               | s4-oracle ROOT OUT case|even [GROUPS] | s4-bench weak|strong ROWS N r|c REPS [factors|inplace]]
+//!               | s4-oracle ROOT OUT case|even [GROUPS] [tsqr|tall_svd] | s4-bench weak|strong ROWS N r|c REPS [factors|inplace]]
 //!               -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 

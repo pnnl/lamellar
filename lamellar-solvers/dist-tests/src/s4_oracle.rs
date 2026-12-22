@@ -4,7 +4,7 @@
 //! over the PEs; PE 0 writes the file. The local kernels are checked to give the same bits on every PE.
 //!
 //! ```text
-//! solvers-dist s4-oracle <oracle repo root> <results.json> <case|even> [tsqr,edge,physics]
+//! solvers-dist s4-oracle <oracle repo root> <results.json> <case|even> [tsqr,edge,physics] [tsqr|tall_svd]
 //! ```
 //!
 //! `case`: the TSQR cases whose `row_blocks` count equals the PE count, with those blocks; `even`: every TSQR case
@@ -19,7 +19,9 @@ use lamellar_solvers::entropy::{
     RelEntOpts, SpectrumMethod, block_split, entropy_of_spectrum, relative_entropy, state_spectrum,
 };
 use lamellar_solvers::scalar::Scalar;
-use lamellar_solvers::tsqr::{DistTallMat, TallRef, TsqrOpts, tsqr_inplace, tsqr_r};
+use lamellar_solvers::tsqr::{
+    DistTallMat, TallRef, TallSvdOpts, TsqrOpts, tall_svd, tsqr_inplace, tsqr_r,
+};
 use lamellar_solvers_dist_tests::digest_u64;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -129,6 +131,9 @@ pub struct Driver {
     /// bit patterns of every reported local-kernel number, checked equal on every PE at the end
     bits: Vec<u64>,
     pub timings: Vec<(String, f64)>,
+    /// `tall_svd`: sigma, V and U of the TSQR cases from `tall_svd` (U applied by the library), Q from
+    /// `tsqr_inplace`; otherwise (`tsqr`) all from `tsqr_inplace` and the small SVD of R.
+    pub tall_svd: bool,
 }
 
 fn mat_json<S: Scalar>(m: &Mat<S>) -> Json {
@@ -163,6 +168,7 @@ impl Driver {
             opts: TsqrOpts::new().with_par(true),
             bits: Vec::new(),
             timings: Vec::new(),
+            tall_svd: false,
         }
     }
 
@@ -227,8 +233,31 @@ impl Driver {
             .map_err(e2s)?;
         let r = tsqr_inplace(comm, &mut dm, &self.opts).map_err(e2s)?.result;
         let q = dm.local();
+        // tall_svd path: sigma, V and U (rows of the library's U block) from tall_svd on a second read of A; its R
+        // must equal tsqr_inplace's bit for bit
+        let ts = if self.tall_svd {
+            let a2 = DistTallMat::from_local(m as u64, lo as u64..hi as u64, n, read(npy, lo..hi)?)
+                .map_err(e2s)?;
+            let o = TallSvdOpts::new()
+                .with_tsqr(self.opts.clone())
+                .with_compute_u(true)
+                .with_keep_r(true);
+            let t = tall_svd(comm, a2, &o).map_err(e2s)?.result;
+            let tr = t.r.as_ref().ok_or("tall_svd: no R")?;
+            if !lamellar_solvers::scalar::slices_bits_eq(tr.as_slice(), r.as_slice()) {
+                return Err("tall_svd R differs from tsqr_inplace R".into());
+            }
+            Some(t)
+        } else {
+            None
+        };
         let sv = svd(r.as_ref(), &SvdOpts::new()).map_err(e2s)?;
         let (ur, v) = (sv.u.ok_or("no U")?, sv.v.ok_or("no V")?);
+        let (sigma, v) = match &ts {
+            Some(t) => (t.sigma.clone(), t.v.clone().ok_or("tall_svd: no V")?),
+            None => (sv.sigma.clone(), v),
+        };
+        let ublk = ts.as_ref().and_then(|t| t.u.as_ref()).map(|u| u.local());
         // distributed measures: |A|^2, |A - QR|^2, |A - U S V^H|^2, Q^H Q, U^H U (one all-reduce). The local sums
         // run over up to 1e5 rows: they are compensated (Neumaier), so that the measure is not dominated by its own
         // summation error (a plain sum of 1e5 terms has an error of order sqrt(m) u, comparable to what is measured).
@@ -244,12 +273,17 @@ impl Driver {
             for (bi, ai) in ablk.chunks(n).enumerate() {
                 let i = b0 - lo + bi;
                 let qi = q.row(i);
-                for (c, uc) in ui.iter_mut().enumerate() {
-                    let mut x = S::zero();
-                    for (l, &ql) in qi.iter().enumerate() {
-                        x += ql * ur.get(l, c);
+                match &ublk {
+                    Some(ub) => ui.copy_from_slice(ub.row(i)),
+                    None => {
+                        for (c, uc) in ui.iter_mut().enumerate() {
+                            let mut x = S::zero();
+                            for (l, &ql) in qi.iter().enumerate() {
+                                x += ql * ur.get(l, c);
+                            }
+                            *uc = x;
+                        }
                     }
-                    *uc = x;
                 }
                 for (j, &aij) in ai.iter().enumerate() {
                     acc.add(0, aij.abs2());
@@ -257,7 +291,7 @@ impl Driver {
                     let mut t = S::zero();
                     for l in 0..n {
                         s += qi[l] * r.get(l, j);
-                        t += ui[l].mul_real(sv.sigma[l]) * v.get(j, l).conj();
+                        t += ui[l].mul_real(sigma[l]) * v.get(j, l).conj();
                     }
                     acc.add(1, (aij - s).abs2());
                     acc.add(2, (aij - t).abs2());
@@ -305,18 +339,18 @@ impl Driver {
         check_agreement(comm, &[digest_u64(&rb)])
             .map_err(|e| format!("R differs between PEs: {e}"))?;
         let rank = {
-            let s1 = sv.sigma.first().copied().unwrap_or(0.0);
-            sv.sigma.iter().filter(|&&s| s > 1e-11 * s1).count()
+            let s1 = sigma.first().copied().unwrap_or(0.0);
+            sigma.iter().filter(|&&s| s > 1e-11 * s1).count()
         };
         Ok(Json::obj_of(vec![
-            ("sigma", Json::list(&sv.sigma)),
+            ("sigma", Json::list(&sigma)),
             ("R", mat_json(&r)),
             ("V", mat_json(&v)),
             ("qr_backward", Json::f(buf[1].sqrt() / na)),
             ("qr_orth", Json::f(defect(3))),
             ("svd_backward", Json::f(buf[2].sqrt() / na)),
             ("svd_orth", Json::f(defect(3 + n * n * w))),
-            ("rank", Json::f(rank as f64)),
+            ("rank", Json::i(rank as i64)),
         ]))
     }
 
@@ -639,7 +673,7 @@ impl Driver {
             self.note(&ev);
             sig_mu.push((name.clone(), Json::list(&s)));
             ev_mu.push((name.clone(), Json::list(&ev)));
-            rank_mu.push((name.clone(), Json::f(keep.len() as f64)));
+            rank_mu.push((name.clone(), Json::i(keep.len() as i64)));
         }
         self.note(&[p0, mc2, ssig, aarea, sb, sa]);
         Ok(Json::obj_of(vec![
@@ -680,6 +714,11 @@ pub fn run<C: Comm>(comm: &mut C, args: &[String]) -> R<()> {
         .map_err(e2s)?;
     let (me, np) = (comm.rank(), comm.size());
     let mut dr = Driver::new(&root, me, np);
+    let method = args.get(4).map(String::as_str).unwrap_or("tsqr");
+    if !["tsqr", "tall_svd"].contains(&method) {
+        return Err(format!("method {method}: tsqr or tall_svd"));
+    }
+    dr.tall_svd = method == "tall_svd";
     let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "unknown".into());
     let imp = Json::obj_of(vec![
         (
@@ -690,8 +729,9 @@ pub fn run<C: Comm>(comm: &mut C, args: &[String]) -> R<()> {
         ("lamellar_commit", Json::Str(env("S4_COMMIT"))),
         ("provider", Json::Str(env("S4_PROVIDER"))),
         ("device", Json::Str("cpu".into())),
-        ("pes", Json::f(np as f64)),
-        ("threads", Json::f(threads as f64)),
+        ("pes", Json::i(np as i64)),
+        ("threads", Json::i(threads as i64)),
+        ("tsqr_method", Json::Str(method.to_string())),
         ("lamellar_threads", Json::Str(env("LAMELLAR_THREADS"))),
         ("layout", Json::Str(layout.clone())),
         ("chunk_rows", Json::Str("auto".into())),
