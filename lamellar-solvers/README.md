@@ -41,7 +41,7 @@ in the rustdoc (`cargo doc --open --features lamellar,modp`).
 
 | Feature | Default | What |
 |---|---|---|
-| `rayon` | yes | thread-parallel local kernels (every `par` option); without it `par` is a no-op; results never depend on it or on the thread count |
+| `rayon` | yes | thread-parallel local kernels (every `par` option, off by default: enable it inside `pool.install`); without the feature `par` is a no-op; results never depend on it or on the thread count |
 | `lamellar` | no | `TeamComm`, `dist`; depends on `lamellar` 0.9.1 **without** default features |
 | `modp` | no | `modp`; adds `num-bigint`, `num-integer`, `num-traits`, `sha2`; with `lamellar`, its distributed parts |
 

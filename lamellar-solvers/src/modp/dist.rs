@@ -51,18 +51,18 @@ pub struct SpmvOpts {
     pub transpose: Transpose,
     /// The largest single get, in rows (as in [`HaloOpts`]).
     pub get_piece: usize,
-    /// rayon in the local products. A no-op without the `rayon` feature; never changes results.
+    /// rayon in the local products. A no-op without the `rayon` feature; never changes results. Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
 }
 
 impl SpmvOpts {
-    /// Width `block`, `ScatterAdd`, default get size, `par = true`.
+    /// Width `block`, `ScatterAdd`, default get size, `par = false`.
     pub fn new(block: usize) -> Self {
         Self {
             block,
             transpose: Transpose::ScatterAdd,
             get_piece: HaloOpts::default().get_piece,
-            par: true,
+            par: false,
         }
     }
 

@@ -554,7 +554,7 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
             stencil,
             bc,
             width,
-            par: true,
+            par: false,
             #[cfg(feature = "lamellar")]
             dist: None,
             _s: PhantomData,
@@ -607,7 +607,7 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
             stencil,
             bc,
             width,
-            par: true,
+            par: false,
             dist: Some(DistPart {
                 team: team.clone(),
                 opts,
@@ -648,7 +648,7 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
         Ok(self)
     }
 
-    /// Use the rayon pool for the interior (default `true`; never changes results).
+    /// Use the rayon pool for the interior (never changes results). Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     #[must_use]
     pub fn with_par(mut self, par: bool) -> Self {
         self.par = par;
