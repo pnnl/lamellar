@@ -257,7 +257,7 @@ impl Driver {
             Some(t) => (t.sigma.clone(), t.v.clone().ok_or("tall_svd: no V")?),
             None => (sv.sigma.clone(), v),
         };
-        let ublk = ts.as_ref().and_then(|t| t.u.as_ref()).map(|u| u.local());
+        let ublk = ts.as_ref().and_then(|t| t.u());
         // distributed measures: |A|^2, |A - QR|^2, |A - U S V^H|^2, Q^H Q, U^H U (one all-reduce). The local sums
         // run over up to 1e5 rows: they are compensated (Neumaier), so that the measure is not dominated by its own
         // summation error (a plain sum of 1e5 terms has an error of order sqrt(m) u, comparable to what is measured).

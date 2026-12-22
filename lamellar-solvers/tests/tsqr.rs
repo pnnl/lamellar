@@ -765,3 +765,71 @@ fn wide_input_convention() {
         );
     }
 }
+
+/// `TallSvd::u()` views this PE's rows of U without a copy, `into_u()` moves them out as a `Mat`, and
+/// `DistTallMat::into_mat` is the same move for any block.
+#[test]
+fn tall_svd_u_accessors() {
+    let (m, n) = (300usize, 4usize);
+    let off = vec![0usize, 120, 120, 300];
+    let a = Arc::new(rand_mat::<c64>(m, n, 53));
+    let a2 = a.clone();
+    let out = sim(3, move |c| {
+        let me = c.rank();
+        let (lo, hi) = (off[me], off[me + 1]);
+        let o = TallSvdOpts::new().with_compute_u(true);
+        let s = tall_svd(c, local(&a2, n, &off, me), &o).unwrap().result;
+        let field = s.u.as_ref().unwrap().local().to_mat();
+        let view = s.u().unwrap();
+        assert_eq!((view.rows(), view.cols()), (hi - lo, n));
+        // a view of the stored block itself: the same memory, no copy
+        let stored = s.u.as_ref().unwrap().local().as_slice().unwrap().as_ptr();
+        assert_eq!(view.as_slice().unwrap().as_ptr(), stored);
+        assert!(lamellar_solvers::scalar::slices_bits_eq(
+            view.as_slice().unwrap(),
+            field.as_slice()
+        ));
+        let sigma = s.sigma.clone();
+        let owned = s.into_u().unwrap();
+        // moved, not copied
+        assert_eq!(owned.as_slice().as_ptr(), stored);
+        assert_eq!((owned.rows(), owned.cols()), (hi - lo, n));
+        assert!(lamellar_solvers::scalar::slices_bits_eq(
+            owned.as_slice(),
+            field.as_slice()
+        ));
+        // without compute_u there is no U
+        let s2 = tall_svd(c, local(&a2, n, &off, me), &TallSvdOpts::new())
+            .unwrap()
+            .result;
+        assert!(s2.u().is_none());
+        assert!(
+            s2.sigma
+                .iter()
+                .zip(&sigma)
+                .all(|(x, y)| x.to_bits() == y.to_bits())
+        );
+        assert!(s2.into_u().is_none());
+        // DistTallMat::into_mat: the block moves into a Mat
+        let d = local(&a2, n, &off, me);
+        let p0 = d.local().as_slice().unwrap().as_ptr();
+        let dm = d.into_mat();
+        assert_eq!((dm.rows(), dm.cols()), (hi - lo, n));
+        assert_eq!(dm.as_slice().as_ptr(), p0);
+        assert!(lamellar_solvers::scalar::slices_bits_eq(
+            dm.as_slice(),
+            &a2[lo * n..hi * n]
+        ));
+        owned
+    });
+    // the blocks stack to an orthonormal U
+    let u: Vec<c64> = out
+        .iter()
+        .flat_map(|b| b.as_slice().iter().copied())
+        .collect();
+    let mut uu = gram(&u, m, n);
+    for i in 0..n {
+        uu[i * n + i] -= c64::new(1.0, 0.0);
+    }
+    assert!(fro(&uu) <= 1e-13, "U orth {:e}", fro(&uu));
+}

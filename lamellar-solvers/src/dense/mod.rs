@@ -143,6 +143,12 @@ impl<S: Scalar> Mat<S> {
         Ok(Self { rows, cols, data })
     }
 
+    /// From row-major data without the check (crate-internal: the caller guarantees `data.len() == rows * cols`).
+    pub(crate) fn raw(rows: usize, cols: usize, data: Vec<S>) -> Self {
+        debug_assert_eq!(data.len(), rows * cols);
+        Self { rows, cols, data }
+    }
+
     /// Rows.
     pub fn rows(&self) -> usize {
         self.rows

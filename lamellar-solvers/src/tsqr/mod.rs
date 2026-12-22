@@ -381,6 +381,11 @@ impl<S: Scalar> DistTallMat<S> {
     pub fn into_local(self) -> Vec<S> {
         self.data
     }
+    /// The block as an owned `local_rows x cols` matrix (no copy: the storage moves into the [`Mat`]).
+    pub fn into_mat(self) -> Mat<S> {
+        // the block length is local_rows * cols by construction (checked by every constructor)
+        Mat::raw(self.local_rows(), self.cols, self.data)
+    }
     /// A borrowed view.
     pub fn as_tall_ref(&self) -> TallRef<'_, S> {
         TallRef {
@@ -1133,6 +1138,20 @@ impl RankTol {
 }
 
 impl<S: Scalar> TallSvd<S> {
+    /// This PE's rows of `U` as a view (`local_rows x n`, contiguous row-major, no copy), or `None` without
+    /// `svd.compute_u`. Global row `i` of `U` is row `i - rows.start` of the view, `rows` being the field `u`'s
+    /// [`DistTallMat::rows`]. For an owned matrix without a copy use [`Self::into_u`].
+    pub fn u(&self) -> Option<MatRef<'_, S>> {
+        self.u.as_ref().map(DistTallMat::local)
+    }
+
+    /// This PE's rows of `U` as an owned `local_rows x n` matrix, moved out (no copy), or `None` without
+    /// `svd.compute_u`. Consumes the result; to keep `sigma` and `V`, take them first
+    /// (`let TallSvd { sigma, v, u, .. } = s;`), or use `s.u.take().map(DistTallMat::into_mat)`.
+    pub fn into_u(self) -> Option<Mat<S>> {
+        self.u.map(DistTallMat::into_mat)
+    }
+
     /// The numerical rank: the count of `sigma_i` above the threshold (0 if `sigma_1 = 0`). Local, deterministic.
     /// `InvalidOpts` if the tolerance fails [`RankTol::validate`].
     pub fn rank(&self, tol: RankTol) -> Result<usize, DenseError> {
