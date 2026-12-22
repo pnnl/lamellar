@@ -639,10 +639,10 @@ impl<const D: usize> lamellar_solvers::checkpoint::RegionMap for GridLayout<D> {
             let oext: [usize; D] = std::array::from_fn(|d| (ohi[d] - olo[d]) as usize);
             let ost = field::strides(oext);
             let run = hi[D - 1] - lo[D - 1];
-            let mut rlo: [usize; D] = std::array::from_fn(|d| lo[d] as usize);
+            // one piece per row: the rows' first points (the last dimension pinned to lo; `run` points each)
+            let rlo: [usize; D] = std::array::from_fn(|d| lo[d] as usize);
             let mut rhi: [usize; D] = std::array::from_fn(|d| hi[d] as usize);
             rhi[D - 1] = rlo[D - 1] + 1;
-            rlo[D - 1] = lo[D - 1] as usize;
             field::for_each_index(rlo, rhi, |i| {
                 let (mut o, mut n) = (0u64, 0u64);
                 for d in 0..D {
