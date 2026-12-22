@@ -1108,7 +1108,14 @@ pub struct TallSvd<S> {
     pub global_rows: u64,
 }
 
-/// The numerical-rank threshold (no default: the caller states it).
+/// The relative singular-value cutoff of the reference TSQR analysis, `1e-11`: `sigma_i` counts toward the numerical
+/// rank when `sigma_i > RANK_RTOL * sigma_1`, so directions with a condition number above `1e11` count as null. It is
+/// about `4.5e4 eps`, well above the TSQR backward error (`sqrt(m n) u`, which reaches it only at `m n` near `8e9`),
+/// and it is the threshold of the S4 oracle's `rank` field. Not a default (a silent default would decide science
+/// results): pass it explicitly as `RankTol::Relative(RANK_RTOL)`.
+pub const RANK_RTOL: f64 = 1e-11;
+
+/// The numerical-rank threshold (no default: the caller states it; [`RANK_RTOL`] is the reference relative cutoff).
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum RankTol {

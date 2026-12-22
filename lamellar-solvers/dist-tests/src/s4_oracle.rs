@@ -20,7 +20,7 @@ use lamellar_solvers::entropy::{
 };
 use lamellar_solvers::scalar::Scalar;
 use lamellar_solvers::tsqr::{
-    DistTallMat, TallRef, TallSvdOpts, TsqrOpts, tall_svd, tsqr_inplace, tsqr_r,
+    DistTallMat, RANK_RTOL, TallRef, TallSvdOpts, TsqrOpts, tall_svd, tsqr_inplace, tsqr_r,
 };
 use lamellar_solvers_dist_tests::digest_u64;
 use std::collections::BTreeMap;
@@ -340,7 +340,7 @@ impl Driver {
             .map_err(|e| format!("R differs between PEs: {e}"))?;
         let rank = {
             let s1 = sigma.first().copied().unwrap_or(0.0);
-            sigma.iter().filter(|&&s| s > 1e-11 * s1).count()
+            sigma.iter().filter(|&&s| s > RANK_RTOL * s1).count()
         };
         Ok(Json::obj_of(vec![
             ("sigma", Json::list(&sigma)),
@@ -651,7 +651,7 @@ impl Driver {
             }
             let s0 = s.first().copied().unwrap_or(0.0);
             let keep: Vec<f64> = if s0 > 0.0 {
-                s.iter().copied().filter(|&v| v > 1e-11 * s0).collect()
+                s.iter().copied().filter(|&v| v > RANK_RTOL * s0).collect()
             } else {
                 Vec::new()
             };

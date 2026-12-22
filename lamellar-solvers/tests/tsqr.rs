@@ -6,8 +6,8 @@ use lamellar_solvers::comm::{Comm, CommError, ReduceOp, SerialComm};
 use lamellar_solvers::dense::{DenseError, Mat, MatMut, MatRef, SvdOpts, UNIT_ROUNDOFF as U};
 use lamellar_solvers::scalar::Scalar;
 use lamellar_solvers::tsqr::{
-    DistTallMat, RankTol, TallRef, TallSvdOpts, TsqrError, TsqrFailure, TsqrOpts, tall_svd, tsqr,
-    tsqr_inplace, tsqr_r,
+    DistTallMat, RANK_RTOL, RankTol, TallRef, TallSvdOpts, TsqrError, TsqrFailure, TsqrOpts,
+    tall_svd, tsqr, tsqr_inplace, tsqr_r,
 };
 use std::sync::{Arc, Barrier, Mutex};
 
@@ -392,7 +392,9 @@ fn tall_svd_rank_null_space() {
         (s, u)
     });
     let s = &out[0].0;
-    assert_eq!(s.rank(RankTol::Relative(1e-11)).unwrap(), 3);
+    // the reference relative cutoff is exactly 1e-11
+    assert_eq!(RANK_RTOL.to_bits(), 1e-11f64.to_bits());
+    assert_eq!(s.rank(RankTol::Relative(RANK_RTOL)).unwrap(), 3);
     assert_eq!(s.rank(RankTol::Roundoff).unwrap(), 3);
     // invalid tolerances are errors, not rank 0 or n
     for t in [
@@ -411,7 +413,7 @@ fn tall_svd_rank_null_space() {
     // Absolute(0) is a valid tolerance (it counts every nonzero sigma, rounding noise included)
     assert!(s.rank(RankTol::Absolute(0.0)).unwrap() >= 3);
     assert_eq!(s.global_rows, m as u64);
-    let ns = s.null_space(RankTol::Relative(1e-11)).unwrap().unwrap();
+    let ns = s.null_space(RankTol::Relative(RANK_RTOL)).unwrap().unwrap();
     assert_eq!((ns.rows(), ns.cols()), (n, 3));
     // A N = 0 to rounding
     let mut an = 0.0f64;
@@ -586,7 +588,7 @@ fn serial_comm_and_views() {
         .unwrap()
         .result;
     assert_eq!(s.sigma, vec![0.0; 4]);
-    assert_eq!(s.rank(RankTol::Relative(1e-11)).unwrap(), 0);
+    assert_eq!(s.rank(RankTol::Relative(RANK_RTOL)).unwrap(), 0);
 }
 
 /// `local()` -> `MatRef`, `local_mut()` -> `MatMut` (row-major, contiguous), and the raw slices of both.
@@ -712,7 +714,7 @@ fn wide_input_convention() {
     assert!((0..p).all(|i| (s.sigma[i] - ds.sigma[i]).abs() <= 1e-14 * s1));
     assert!(s.sigma[p..].iter().all(|&x| x <= 1e-14 * s1));
     assert_eq!(s.rank(RankTol::Roundoff).unwrap(), p);
-    assert_eq!(s.rank(RankTol::Relative(1e-11)).unwrap(), p);
+    assert_eq!(s.rank(RankTol::Relative(RANK_RTOL)).unwrap(), p);
     // V: n x n orthonormal; its last n - p columns are the null space of A
     let v = s.v.as_ref().unwrap();
     assert_eq!((v.rows(), v.cols()), (n, n));
