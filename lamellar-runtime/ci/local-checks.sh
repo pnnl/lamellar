@@ -39,6 +39,12 @@ STEPS=(
   "lint|lint|cd impl && cargo clippy --all-features --tests -- -D warnings"
   "doc|doc|RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --lib"
   "clippy-ratchet|clippy-ratchet|cargo check --lib && { cargo clippy --lib --message-format=json > \"\$RUN_LOCAL_TMP/clippy.json\" || true; } && python3 ci/clippy-ratchet.py \"\$RUN_LOCAL_TMP/clippy.json\" --check ci/clippy-baseline.json"
+  # Per backend: the sites that appear only with that backend's feature, each against its own baseline
+  # (ci/clippy-baseline-<name>.json). Default features include no network backend, so the step above never sees them.
+  "clippy-ucx|clippy-backends|ci/clippy-backend.sh ucx enable-ucx"
+  "clippy-ucx-basic|clippy-backends|ci/clippy-backend.sh ucx-basic enable-ucx-basic"
+  "clippy-libfabric|clippy-backends|ci/clippy-backend.sh libfabric enable-libfabric"
+  "clippy-rofi-c|clippy-backends|ci/clippy-backend.sh rofi-c enable-rofi-c"
   "deny|deny|cargo deny --all-features check licenses bans sources"
   "deny-advisories|deny|cargo deny --all-features check advisories"
   # opt-in (not part of "every step"): the separate lamellar-solvers workspace and its own checks
