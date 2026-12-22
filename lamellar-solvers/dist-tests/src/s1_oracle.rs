@@ -11,20 +11,29 @@
 //! The tolerance passed is the case's `eta` (`ResidualTol::Absolute`), the kernel threshold its `tau`
 //! (`KernelTol::Absolute`); the solvers converge at `eta / 2` and verify at `eta` (T2). Environment:
 //! `S1_RAYON_THREADS` (rayon pool per PE, default 1), `S1_COMMIT` and `S1_PROVIDER` (recorded in the
-//! `implementation` block), `S1_SEED` (default 1).
+//! `implementation` block), `S1_SEED` (default 1), `S1_LOBPCG_EVERY` (LOBPCG's `ckpt_every`, default 50).
+//!
+//! Cross-process checkpointing (`S1_CKPT_DIR`): every boundary of the solve is written to `<dir>/<case>/` by a
+//! [`Checkpointer`] (the state block padded to a fixed width, the cursor and the counts as state entries);
+//! `S1_CKPT_ABORT=k` aborts the process right after checkpoint `k` is published (a kill at a boundary);
+//! `S1_CKPT_RESUME=1` resumes every case from its latest checkpoint, at this PE count or another
+//! (`load_blocks_remap`). The results then carry the counts' bit patterns (`counts_bits`) and `resumed`.
 
 use crate::s1_io::{NpzScalar, csr_rows, read_part, write_npy};
 use crate::s4_io::{Json, read_json};
-use lamellar_solvers::c64;
+use lamellar_solvers::checkpoint::{
+    BlockElem, BlockResume, CheckpointConfig, Checkpointer, Contiguous,
+};
 use lamellar_solvers::comm::{Comm, TeamComm};
 use lamellar_solvers::eigen::{
-    BlockJacobi, BlockReduction, ChFsiOpts, EigOpts, KernelTol, LanczosOpts, LobpcgOpts, Method,
-    Problem, ResidualTol, solve,
+    BlockJacobi, BlockReduction, ChFsiOpts, EigCounts, EigCursor, EigOpts, EigStep, KernelTol,
+    LanczosOpts, LobpcgOpts, Method, Problem, ResidualTol, Route, solve, solve_resumable,
 };
 use lamellar_solvers::layout::{DistOperator, Partition};
 use lamellar_solvers::linear::OpProps;
 use lamellar_solvers::scalar::Scalar;
 use lamellar_solvers::sparse::{CsrMatrix, CsrOperator};
+use lamellar_solvers::{CallbackError, Start, c64};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -47,7 +56,13 @@ fn method_of(name: &str) -> R<Method> {
     Ok(match name {
         "auto" => Method::Auto,
         "chfsi" => Method::ChFsi(ChFsiOpts::new()),
-        "lobpcg" => Method::Lobpcg(LobpcgOpts::new()),
+        "lobpcg" => {
+            let every: u64 = std::env::var("S1_LOBPCG_EVERY")
+                .ok()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(50);
+            Method::Lobpcg(LobpcgOpts::new().with_ckpt_every(every))
+        }
         "lanczos" => Method::Lanczos(LanczosOpts::new()),
         m => return Err(format!("method {m}: auto, chfsi, lobpcg or lanczos")),
     })
@@ -81,6 +96,244 @@ fn gather<S: Scalar>(
     }
 }
 
+/// The counters as checkpoint state entries (`s1k_*`, floats as bit patterns): [`EigCounts`] has no encoding of its
+/// own, and a cross-process resume needs every field bitwise.
+fn counts_entries(c: &EigCounts) -> Vec<(String, String)> {
+    let u = |k: &str, v: u64| (format!("s1k_{k}"), format!("{v:x}"));
+    let f = |k: &str, v: f64| (format!("s1k_{k}"), format!("{:x}", v.to_bits()));
+    vec![
+        u("iterations", c.iterations),
+        u("restarts", c.restarts),
+        u("products_a", c.products_a),
+        u("products_b", c.products_b),
+        u("precond_applies", c.precond_applies),
+        u("tsqr_calls", c.tsqr_calls),
+        u("svqb_dropped", c.svqb_dropped),
+        u("locked", c.locked),
+        u("block", c.block),
+        u("growths", c.growths),
+        u("degree", u64::from(c.degree)),
+        f("bounds_lo", c.bounds.0),
+        f("bounds_hi", c.bounds.1),
+        u("bound_raises", c.bound_raises),
+        u("reorth", c.reorth),
+        f("delta", c.delta),
+        u("deflation_restarts", c.deflation_restarts),
+        f("max_residual", c.max_residual),
+        ("s1k_route".into(), format!("{:?}", c.route)),
+        f("ker_b_ratio", c.ker_b_ratio),
+    ]
+}
+
+/// The inverse of [`counts_entries`].
+fn counts_from(e: &[(String, String)]) -> R<EigCounts> {
+    let get = |k: &str| -> R<&str> {
+        let key = format!("s1k_{k}");
+        e.iter()
+            .find(|(a, _)| *a == key)
+            .map(|(_, v)| v.as_str())
+            .ok_or(format!("checkpoint: no {key}"))
+    };
+    let u = |k: &str| -> R<u64> { u64::from_str_radix(get(k)?, 16).map_err(e2s) };
+    let f = |k: &str| -> R<f64> { u(k).map(f64::from_bits) };
+    let mut c = EigCounts::default();
+    c.iterations = u("iterations")?;
+    c.restarts = u("restarts")?;
+    c.products_a = u("products_a")?;
+    c.products_b = u("products_b")?;
+    c.precond_applies = u("precond_applies")?;
+    c.tsqr_calls = u("tsqr_calls")?;
+    c.svqb_dropped = u("svqb_dropped")?;
+    c.locked = u("locked")?;
+    c.block = u("block")?;
+    c.growths = u("growths")?;
+    c.degree = u32::try_from(u("degree")?).map_err(e2s)?;
+    c.bounds = (f("bounds_lo")?, f("bounds_hi")?);
+    c.bound_raises = u("bound_raises")?;
+    c.reorth = u("reorth")?;
+    c.delta = f("delta")?;
+    c.deflation_restarts = u("deflation_restarts")?;
+    c.max_residual = f("max_residual")?;
+    let r = get("route")?;
+    let routes = [
+        Route::ChFsi,
+        Route::ChFsiReduced,
+        Route::Lobpcg,
+        Route::Lanczos,
+    ];
+    c.route = if r == "None" {
+        None
+    } else {
+        Some(
+            routes
+                .into_iter()
+                .find(|x| format!("{:?}", Some(*x)) == r)
+                .ok_or(format!("checkpoint: route {r}"))?,
+        )
+    };
+    c.ker_b_ratio = f("ker_b_ratio")?;
+    Ok(c)
+}
+
+/// The checkpointing settings of the run (environment).
+#[derive(Clone)]
+struct CkptEnv {
+    dir: PathBuf,
+    abort_at: Option<u64>,
+    resume: bool,
+}
+
+/// One case's checkpointing: the state block padded to `w` columns, so that the checkpointer's block length is
+/// fixed (`n_local * w` elements at global offset `row * w`, any PE count).
+struct CkRun {
+    cp: Checkpointer,
+    w: usize,
+    nl: usize,
+    lo: u64,
+    me: usize,
+    abort_at: Option<u64>,
+    resume: bool,
+    written: u64,
+}
+
+impl CkRun {
+    fn open(
+        comm: &mut TeamComm,
+        env: &CkptEnv,
+        id: &str,
+        opts: &EigOpts,
+        range: std::ops::Range<u64>,
+        n: u64,
+    ) -> R<Self> {
+        let w = 4 * opts.block_for() + 2;
+        let nl = (range.end - range.start) as usize;
+        let mut identity = opts.identity_entries();
+        identity.push(("case_id".into(), id.into()));
+        identity.push(("case_w".into(), w.to_string()));
+        let ident = id.bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+            (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+        });
+        let w64 = w as u64;
+        let cp = Checkpointer::with_identity(
+            comm,
+            CheckpointConfig::new(env.dir.join(id), ident),
+            range.start * w64,
+            nl * w,
+            n * w64,
+            identity,
+        )
+        .map_err(e2s)?;
+        Ok(Self {
+            cp,
+            w,
+            nl,
+            lo: range.start * w64,
+            me: comm.rank(),
+            abort_at: env.abort_at,
+            resume: env.resume,
+            written: 0,
+        })
+    }
+
+    /// The start of a resumed run (from the latest checkpoint, redistributed if it was written at another P).
+    fn start<S: Scalar + BlockElem>(
+        &mut self,
+        comm: &mut TeamComm,
+    ) -> R<Option<Start<EigCursor<S>, EigCounts>>> {
+        if !self.resume {
+            return Ok(None);
+        }
+        let mut buf = vec![S::zero(); self.nl * self.w];
+        let map = Contiguous {
+            lo: self.lo,
+            len: buf.len() as u64,
+        };
+        let (state, step, from) = match self
+            .cp
+            .load_blocks_remap(comm, &map, &mut buf)
+            .map_err(e2s)?
+        {
+            BlockResume::Resumed { state, step, .. } => (state, step, comm.size()),
+            BlockResume::Remapped {
+                state,
+                step,
+                from_np,
+                ..
+            } => (state, step, from_np),
+            r => return Err(format!("no checkpoint to resume: {r:?}")),
+        };
+        let b = state
+            .iter()
+            .find(|(k, _)| k == "eigc_block")
+            .and_then(|(_, v)| usize::from_str_radix(v, 16).ok())
+            .ok_or("checkpoint: no block width")?;
+        if b > self.w {
+            return Err(format!("checkpoint: block {b} wider than {}", self.w));
+        }
+        let mut st = vec![S::zero(); self.nl * b];
+        for i in 0..self.nl {
+            st[i * b..(i + 1) * b].copy_from_slice(&buf[i * self.w..i * self.w + b]);
+        }
+        if self.me == 0 {
+            println!("CKPT resumed step {step} (written at {from} PEs, block {b})");
+        }
+        let cursor = EigCursor::from_entries(&state, st).map_err(e2s)?;
+        Ok(Some(Start::new(cursor, counts_from(&state)?)))
+    }
+
+    /// The checkpoint callback: write this boundary; abort the process after checkpoint `abort_at`.
+    fn write<S: Scalar + BlockElem, C: Comm>(
+        &mut self,
+        comm: &mut C,
+        step: EigStep<'_, S>,
+    ) -> Result<(), CallbackError> {
+        let cur = step.cursor();
+        let b = cur.block;
+        if b > self.w {
+            return Err(format!("state block {b} wider than {}", self.w).into());
+        }
+        let mut pad = vec![S::zero(); self.nl * self.w];
+        for i in 0..self.nl {
+            pad[i * self.w..i * self.w + b].copy_from_slice(&cur.state[i * b..(i + 1) * b]);
+        }
+        let mut entries = cur.entries();
+        entries.extend(counts_entries(step.counts()));
+        let n = self.cp.next_step();
+        self.cp
+            .write_blocks(comm, &pad, &entries, None)
+            .map_err(|e| format!("checkpoint write: {e:?}"))?;
+        self.written += 1;
+        if self.abort_at == Some(self.written) {
+            comm.barrier().map_err(|e| format!("{e:?}"))?;
+            if self.me == 0 {
+                println!(
+                    "CKPT abort after checkpoint {n} (iteration {}, block {b})",
+                    cur.iteration
+                );
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+            }
+            std::process::abort();
+        }
+        Ok(())
+    }
+}
+
+/// `solve`, or with checkpointing `solve_resumable` with the [`CkRun`] callback (and its start).
+macro_rules! solve_ck {
+    ($comm:expr, $p:expr, $opts:expr, $ck:expr) => {{
+        let mut p = $p;
+        match $ck {
+            None => solve($comm, &mut p, $opts).map_err(e2s)?,
+            Some(ck) => {
+                let start = ck.start($comm)?;
+                solve_resumable($comm, &mut p, $opts, start, |_, c, step| ck.write(c, step))
+                    .map_err(e2s)?
+            }
+        }
+    }};
+}
+
 struct Driver {
     root: PathBuf,
     out_dir: PathBuf,
@@ -92,6 +345,8 @@ struct Driver {
     threads: usize,
     /// a partitioned variant (`block_sorted`, `original`) instead of the whole files
     variant: Option<String>,
+    /// cross-process checkpointing
+    ckpt: Option<CkptEnv>,
 }
 
 impl Driver {
@@ -191,7 +446,11 @@ impl Driver {
         ))
     }
 
-    fn run_case<S: Scalar + NpzScalar>(&self, comm: &mut TeamComm, cs: &Case) -> R<Json> {
+    fn run_case<S: Scalar + NpzScalar + BlockElem>(
+        &self,
+        comm: &mut TeamComm,
+        cs: &Case,
+    ) -> R<Json> {
         let c = cs.c;
         let n = c.at("n")?.num()? as u64;
         let k = c.at("k")?.num()? as usize;
@@ -210,9 +469,13 @@ impl Driver {
             .with_seed(self.seed)
             .with_par(self.threads > 1);
         let mut extra: Vec<(&str, Json)> = Vec::new();
+        let mut ck = match &self.ckpt {
+            Some(env) => Some(CkRun::open(comm, env, &cs.id, &opts, range.clone(), n)?),
+            None => None,
+        };
         let t0 = Instant::now();
         let out = match lb {
-            None => solve(comm, &mut Problem::standard(&mut a), &opts).map_err(e2s)?,
+            None => solve_ck!(comm, Problem::standard(&mut a), &opts, ck.as_mut()),
             Some(lb) => {
                 let spd = !matches!(c.get("B_singular"), Some(Json::Bool(true)));
                 let mut b = CsrOperator::from_local_rows(
@@ -259,19 +522,28 @@ impl Driver {
                         BlockJacobi::new(&a, Some(&b), map.as_deref(), 64, delta).map_err(e2s)?;
                     extra.push(("bj_delta", Json::f(delta)));
                     extra.push(("bj_singular_blocks", Json::i(bj.singular_blocks() as i64)));
-                    solve(
+                    solve_ck!(
                         comm,
-                        &mut Problem::pencil(&mut a, &mut b, kind).with_precond(&mut bj),
+                        Problem::pencil(&mut a, &mut b, kind).with_precond(&mut bj),
                         &opts,
+                        ck.as_mut()
                     )
-                    .map_err(e2s)?
                 } else {
-                    solve(comm, &mut Problem::pencil_csr(&mut a, &mut b, kind), &opts)
-                        .map_err(e2s)?
+                    solve_ck!(
+                        comm,
+                        Problem::pencil_csr(&mut a, &mut b, kind),
+                        &opts,
+                        ck.as_mut()
+                    )
                 }
             }
         };
         let secs = t0.elapsed().as_secs_f64();
+        if let Some(c) = &ck
+            && self.me == 0
+        {
+            println!("CKPT case {} wrote {} checkpoints", cs.id, c.written);
+        }
         let x = out.result.x().ok_or("no vectors")?;
         let xl = x.local();
         let local: Vec<S> = xl.as_slice().ok_or("X is not contiguous")?.to_vec();
@@ -315,6 +587,14 @@ impl Driver {
             ),
             ("seconds", Json::f(secs)),
         ];
+        if self.ckpt.is_some() {
+            let bits: Vec<String> = counts_entries(ct)
+                .into_iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            fields.push(("counts_bits", Json::Str(bits.join(","))));
+            fields.push(("resumed", Json::Bool(out.resumed)));
+        }
         fields.extend(extra);
         if self.variant.as_deref() == Some("block_sorted") {
             fields.push(("layout", Json::Str("block_sorted".into())));
@@ -367,6 +647,13 @@ pub fn run(comm: &mut TeamComm, args: &[String]) -> R<()> {
         seed,
         threads,
         variant: sel.strip_prefix("part-").map(str::to_string),
+        ckpt: std::env::var("S1_CKPT_DIR").ok().map(|d| CkptEnv {
+            dir: PathBuf::from(d),
+            abort_at: std::env::var("S1_CKPT_ABORT")
+                .ok()
+                .and_then(|s| s.parse().ok()),
+            resume: std::env::var("S1_CKPT_RESUME").is_ok_and(|v| v == "1"),
+        }),
     };
     let base = root.join("runs/hpc/oracles/s1/reference");
     let refs = [
