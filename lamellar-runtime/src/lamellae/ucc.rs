@@ -312,6 +312,7 @@ impl UccContext {
             my_pe: ucx_alloc.my_pe(),
             pes: (0..ucx_alloc.num_pes()).collect(),
             ucx_alloc: Some(ucx_alloc.clone()),
+            pmi: oob_pmi(),
         });
         let ctx_params = ucc_context_params_t {
             mask: (ucc_context_params_field_UCC_CONTEXT_PARAM_FIELD_TYPE
@@ -391,6 +392,17 @@ pub(crate) struct UccTeamParams {
     pub(crate) my_pe: usize,
     pub(crate) pes: Vec<usize>,
     pub(crate) ucx_alloc: Option<Arc<dyn UccOobAlloc>>,
+    /// The PMI session for `LAMELLAR_UCC_OOB=pmi`, taken when the context or team is created and kept for its whole
+    /// life: UCC runs one more OOB allgather inside `ucc_context_destroy`, after the world has released its own
+    /// reference to the session, and asking `pmi_session` then would open (and never finalize) a second session.
+    pub(crate) pmi: Option<Arc<dyn pmi::pmi::Pmi>>,
+}
+
+/// The PMI session if this process uses `LAMELLAR_UCC_OOB=pmi`, else `None`.
+fn oob_pmi() -> Option<Arc<dyn pmi::pmi::Pmi>> {
+    (oob_mode() == OobMode::Pmi)
+        .then(crate::pmi_session::get)
+        .and_then(Result::ok)
 }
 
 impl UccTeam {
@@ -409,6 +421,7 @@ impl UccTeam {
             my_pe,
             pes: pes.to_vec(),
             ucx_alloc: Some(ucx_alloc.clone()),
+            pmi: oob_pmi(),
         });
         let ucc_coll_info = ucc_oob_coll_t {
             allgather: Some(oob_collective),
@@ -608,6 +621,7 @@ impl UccTeam {
             my_pe,
             pes: pes.to_vec(),
             ucx_alloc: None, // OOB is at context level; no per-team ucx_alloc needed
+            pmi: None,
         });
         Ok(Self {
             handle,
@@ -900,7 +914,9 @@ mod oob_tests {
     #[test]
     fn ring_allgather_gathers_every_block_in_place() {
         for n in [1usize, 2, 3, 7] {
-            let sizes = [8usize, 300, 1, 64, 300];
+            // blocks of different sizes back to back, as UCC's bootstrap has (8, 2016, 4, then 1 at teardown): the
+            // two parities' data areas must not overlap whatever the sizes
+            let sizes = [8usize, 300, 1, 64, 300, 2, 300, 4].repeat(5);
             let per_pe = 2 * 300 * n + ring_flags_bytes(n);
             let bufs: Arc<Vec<Box<[AtomicU8]>>> = Arc::new(
                 (0..n)
@@ -916,6 +932,7 @@ mod oob_tests {
                             my_pe: pe,
                             pes: (0..n).collect(),
                             ucx_alloc: Some(alloc),
+                            pmi: None,
                         };
                         for (seq, &size) in sizes.iter().enumerate() {
                             let seq = seq as u64 + 5;
@@ -951,6 +968,7 @@ mod oob_tests {
             my_pe: 0,
             pes: vec![0, 1],
             ucx_alloc: Some(Arc::new(MockRing { pe: 0, bufs })),
+            pmi: None,
         };
         let mut dst = [0u8; 64];
         let st = oob_allgather_ring(&params, 0, 0, &[1u8; 32], &mut dst, 32);
@@ -1426,10 +1444,10 @@ unsafe extern "C" fn oob_collective(
     let seq = OOB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let t0 = std::time::Instant::now();
     let (used, status) = match oob_mode() {
-        OobMode::Pmi => match world_pmi(&params.pes) {
+        OobMode::Pmi => match world_pmi(params) {
             Some(pmi) => (
                 OobMode::Pmi,
-                oob_allgather_pmi(pmi.as_ref(), seq, my_team_idx, src_buf, dst_addr),
+                oob_allgather_pmi(pmi, seq, my_team_idx, src_buf, dst_addr),
             ),
             None => (
                 OobMode::Root,
@@ -1465,10 +1483,11 @@ unsafe extern "C" fn oob_collective(
     status
 }
 
-/// The process's PMI session, if `pes` is the whole job in rank order (a PMI fence is job-wide, so only a world-sized
-/// team can use it).
-fn world_pmi(pes: &[usize]) -> Option<Arc<dyn pmi::pmi::Pmi>> {
-    let pmi = crate::pmi_session::get().ok()?;
+/// The PMI session of `params`, if its `pes` are the whole job in rank order (a PMI fence is job-wide, so only a
+/// world-sized team can use it).
+fn world_pmi(params: &UccTeamParams) -> Option<&dyn pmi::pmi::Pmi> {
+    let pmi = params.pmi.as_deref()?;
+    let pes = &params.pes;
     let world = pmi.ranks().len() == pes.len() && pes.iter().enumerate().all(|(i, &pe)| i == pe);
     world.then_some(pmi)
 }
@@ -1587,9 +1606,10 @@ fn ring_flag_load<A: UccOobAlloc + ?Sized>(alloc: &A, offset: usize) -> u32 {
 /// at the same offsets as the root path.
 ///
 /// Layout of each PE's local bytes: [`ring_flags_bytes`] of flags (u32 per step, for parity 0 then parity 1), then two
-/// data areas of N blocks, one per allgather parity. A neighbour can be at most one allgather ahead (it cannot finish
-/// allgather `k + 1` before this PE has sent its own block in it), so it never writes the area or the flags this PE is
-/// still reading, and flags carry the epoch of their allgather, so nothing needs re-arming between allgathers.
+/// data areas of equal, fixed size (half of the rest each), one per allgather parity, each holding N blocks. A
+/// neighbour can be at most one allgather ahead (it cannot finish allgather `k + 1` before this PE has sent its own
+/// block in it), so it never writes the area or the flags this PE is still reading, and flags carry the epoch of their
+/// allgather, so nothing needs re-arming between allgathers.
 fn oob_allgather_ring(
     params: &UccTeamParams,
     me: usize,
@@ -1608,15 +1628,14 @@ fn oob_allgather_ring(
     };
     let alloc = alloc.as_ref();
     let flags = ring_flags_bytes(n);
-    let need = 2usize
-        .checked_mul(n)
-        .and_then(|v| v.checked_mul(size))
-        .and_then(|v| v.checked_add(flags));
-    if need.is_none_or(|need| need > alloc.flags_len()) {
+    // Each parity's data area starts at a fixed offset, half-way through the bytes after the flags: the blocks of
+    // consecutive allgathers differ in size, so an area placed by `size` would overlap the other parity's.
+    let half = alloc.flags_len().saturating_sub(flags) / 2;
+    let need = n.checked_mul(size);
+    if need.is_none_or(|need| need > half) {
         eprintln!(
-            "lamellar: the UCC OOB ring needs {need:?} bytes per PE for {n} PEs x {size} bytes but the OOB buffer has {}; \
-             raise LAMELLAR_UCC_OOB_INIT_BUFFER_SIZE",
-            alloc.flags_len()
+            "lamellar: the UCC OOB ring needs {need:?} bytes per data area for {n} PEs x {size} bytes but the OOB \
+             buffer has {half} (two areas after {flags} flag bytes); raise LAMELLAR_UCC_OOB_INIT_BUFFER_SIZE"
         );
         return ucc_status_t_UCC_ERR_NO_MEMORY;
     }
@@ -1624,7 +1643,7 @@ fn oob_allgather_ring(
         return ucc_status_t_UCC_ERR_INVALID_PARAM;
     }
     let parity = usize::from(seq % 2 == 1);
-    let data = flags + parity * n * size;
+    let data = flags + parity * half;
     let flag_of = |step: usize| (parity * (n - 1) + step) * std::mem::size_of::<u32>();
     let epoch = ring_epoch(seq);
     let epoch_bytes = epoch.to_le_bytes();
