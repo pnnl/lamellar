@@ -98,11 +98,25 @@ pub struct Svd<S> {
 /// is not rotated, and gives `sigma_j = 0` exactly (so a singular value below `u sigma_1` is returned as 0; see the
 /// module notes). Zero singular values get the columns of an orthonormal completion in `U`, so `U` is always
 /// orthonormal (as `tall_svd`'s `U = Q U_R` needs). Deterministic: fixed pair order and a stable sort.
+///
+/// [`DenseError::NonFinite`] if the input has a NaN or infinite entry (`"svd input"`), or if any output (`sigma`,
+/// `U` or `V`) is not finite (`"svd output"`; for example `sigma_1` overflows when `||A||_2` exceeds `f64::MAX`), so
+/// no infinity or NaN is returned with `Ok`.
 pub fn svd<S: Scalar>(a: MatRef<'_, S>, opts: &SvdOpts) -> Result<Svd<S>, DenseError> {
     opts.validate().map_err(DenseError::InvalidOpts)?;
     if !a.is_finite() {
         return Err(DenseError::NonFinite { what: "svd input" });
     }
+    let out = svd_any(a, opts)?;
+    let finite = |m: &Option<Mat<S>>| m.as_ref().is_none_or(|m| m.as_ref().is_finite());
+    if !(out.sigma.iter().all(|x| x.is_finite()) && finite(&out.u) && finite(&out.v)) {
+        return Err(DenseError::NonFinite { what: "svd output" });
+    }
+    Ok(out)
+}
+
+/// [`svd`] of a finite input, by shape (no output check).
+fn svd_any<S: Scalar>(a: MatRef<'_, S>, opts: &SvdOpts) -> Result<Svd<S>, DenseError> {
     let (m, n) = (a.rows(), a.cols());
     if m < n {
         // A^H = U2 S V2^H, so A = V2 S U2^H (A^H built once, then factored in place)

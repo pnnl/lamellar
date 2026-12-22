@@ -323,6 +323,46 @@ fn svd_zero_rows_all_zero_rank_one() {
 }
 
 #[test]
+fn svd_non_finite() {
+    // a NaN or an infinity anywhere in the input, every shape path (square, tall, wide), real and complex
+    let mut rng = Rng(43);
+    for (m, n) in [(4, 4), (7, 3), (3, 7)] {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut a: Mat<f64> = rng.mat(m, n);
+            a.as_mut_slice()[m * n - 2] = bad;
+            assert_eq!(
+                svd(a.as_ref(), &SvdOpts::new()).unwrap_err(),
+                DenseError::NonFinite { what: "svd input" }
+            );
+            let mut c: Mat<c64> = rng.mat(m, n);
+            c.as_mut_slice()[1] = c64::new(0.5, bad);
+            assert_eq!(
+                svd(c.as_ref(), &SvdOpts::new()).unwrap_err(),
+                DenseError::NonFinite { what: "svd input" }
+            );
+        }
+    }
+    // finite input whose largest singular value overflows (||A||_2 = 3 f64::MAX): NonFinite, not Ok with inf,
+    // with or without the vectors
+    let big = Mat::from_row_major(3, 3, vec![f64::MAX; 9]).unwrap();
+    for opts in [
+        SvdOpts::new(),
+        SvdOpts::new().with_compute_u(false).with_compute_v(false),
+    ] {
+        assert_eq!(
+            svd(big.as_ref(), &opts).unwrap_err(),
+            DenseError::NonFinite { what: "svd output" }
+        );
+    }
+    // just below the threshold the result is finite and exact: sigma_1 = 3 (f64::MAX / 4)
+    let ok = Mat::from_row_major(3, 3, vec![f64::MAX / 4.0; 9]).unwrap();
+    assert_eq!(
+        svd(ok.as_ref(), &SvdOpts::new()).unwrap().sigma[0],
+        3.0 * (f64::MAX / 4.0)
+    );
+}
+
+#[test]
 fn zero_and_subnormal_inputs() {
     // N1: all-zero inputs give exact zeros (no NaN), subnormal maxima are scaled exactly
     let z: Mat<c64> = Mat::zeros(5, 5);
