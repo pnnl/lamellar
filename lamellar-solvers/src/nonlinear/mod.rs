@@ -247,7 +247,7 @@ pub struct NewtonOpts {
     pub precond_lag: u64,
     /// nonlinear Jacobi sweeps `u <- u - F(u) / diag J(u)` before Newton (default 0; needs the Jacobian diagonal)
     pub presmooth: u32,
-    /// use the rayon pool for the local kernels (never changes results)
+    /// use the rayon pool for the local kernels (never changes results). Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
 }
 
@@ -264,7 +264,7 @@ impl Default for NewtonOpts {
             method: Method::Gmres,
             precond_lag: 1,
             presmooth: 0,
-            par: true,
+            par: false,
         }
     }
 }

@@ -71,3 +71,7 @@ earlier snapshot:
   new `TimeCounts::monitor: Option<Monitor>` says what they track (`Monitor::Norm` for the first-order schemes,
   `Monitor::Energy` for `run_second_order`). The time state keys become `tcnt_monitor`, `tcnt_monitor0` and
   `tcnt_max_monitor_drift`; `parse_state` still reads the old `tcnt_norm0` / `tcnt_max_norm_drift`.
+- **`par` off by default.** Every option with a `par` field or builder (`KrylovOpts`, `LinearOpts`, `TimeOpts`,
+  `NewtonOpts`, `Jacobi`, `SpmvOpts`, `WiedemannOpts`, `RankOperatorOpts`, the elimination options, and lamellar-pde's
+  `StencilOperator`) now defaults to `false`: rayon on top of a node full of Lamellar PEs oversubscribes the cores.
+  Enable it inside `pool.install`. Results do not change (they never depend on `par`).

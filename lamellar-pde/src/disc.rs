@@ -81,7 +81,7 @@ impl<const D: usize> Schrodinger<D> {
         lamellar_solvers::error::agree_result(&mut comm, local)
     }
 
-    /// Use the rayon pool for the stencil interior (never changes results).
+    /// Use the rayon pool for the stencil interior (never changes results). Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     #[must_use]
     pub fn with_par(mut self, par: bool) -> Self {
         self.lap = self.lap.with_par(par);

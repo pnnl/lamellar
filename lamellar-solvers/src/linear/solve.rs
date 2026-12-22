@@ -69,7 +69,7 @@ pub struct LinearOpts {
     pub cg: CgVariant,
     /// CG / COCG: replace the recurrence residual by `b - A x` every this many iterations (0 = never; default 0)
     pub true_residual_every: u64,
-    /// use the rayon pool for the local kernels (default `true`; never changes results)
+    /// use the rayon pool for the local kernels (never changes results). Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
 }
 
@@ -83,7 +83,7 @@ impl Default for LinearOpts {
             orth: Orth::Cgs2,
             cg: CgVariant::Classic,
             true_residual_every: 0,
-            par: true,
+            par: false,
         }
     }
 }

@@ -176,7 +176,7 @@ pub struct TimeOpts {
     /// compute `|u|` after every step (one all-reduce) and track its drift in [`TimeCounts::max_monitor_drift`]
     /// ([`Monitor::Norm`]; the energy, [`Monitor::Energy`], for [`Integrator::run_second_order`])
     pub monitor_norm: bool,
-    /// use the rayon pool for the local kernels (never changes results)
+    /// use the rayon pool for the local kernels (never changes results). Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
 }
 
@@ -191,7 +191,7 @@ impl TimeOpts {
             inner_rtol: InnerTol::Fixed,
             method: None,
             monitor_norm: false,
-            par: true,
+            par: false,
         }
     }
     /// Crank-Nicolson (`θ = 1/2`) with step `dt`.

@@ -137,7 +137,7 @@ impl<S: Scalar> Jacobi<S> {
             range: op.local_range(),
             inv: d,
             hpd,
-            par: true,
+            par: false,
         })
     }
 
@@ -151,7 +151,7 @@ impl<S: Scalar> Jacobi<S> {
         crate::error::agree_result(comm, Self::new(op))
     }
 
-    /// Use the rayon pool for `apply_inv` (default `true`; it never changes results).
+    /// Use the rayon pool for `apply_inv` (it never changes results). Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     #[must_use]
     pub fn with_par(mut self, par: bool) -> Self {
         self.par = par;

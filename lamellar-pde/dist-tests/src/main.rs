@@ -504,7 +504,9 @@ fn tdse(cx: &mut Ctx) -> R {
     sp.validate().map_err(e2s)?;
     let g = sp.grid().map_err(e2s)?;
     let dec = BoxDecomp::balanced(&g, cx.np, 1).map_err(e2s)?;
+    let t_par = Instant::now();
     let run = lanczos_run(cx, &sp, dec.clone(), true)?;
+    let t_par = t_par.elapsed().as_secs_f64();
     // error against the coherent state, below the spatial bound t max|tau| (+ 1e-11 for the time error at
     // tol = 1e-13 over the steps)
     let mut ex = vec![c64::new(0.0, 0.0); run.psi.len()];
@@ -539,7 +541,13 @@ fn tdse(cx: &mut Ctx) -> R {
     // the driver compares this line across RAYON_NUM_THREADS and backends (tier 1: bitwise at fixed P)
     cx.digest("tdse-lanczos", d0);
     // par = false gives the same bits as the rayon kernels
+    let t_ser = Instant::now();
     let r3 = lanczos_run(cx, &sp, dec.clone(), false)?;
+    let t_ser = t_ser.elapsed().as_secs_f64();
+    if cx.me == 0 {
+        // informational (PE 0's wall time; the par run goes first and also warms the caches)
+        println!("  tdse timing: par=true {t_par:.3} s, par=false {t_ser:.3} s");
+    }
     let g3 = gather_grid(&mut cx.comm, &r3.lay, &r3.psi).map_err(e2s)?;
     on_root(cx, || {
         ensure!(

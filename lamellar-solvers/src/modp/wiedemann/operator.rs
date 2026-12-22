@@ -454,7 +454,7 @@ impl<F: PrimeField, V: ModpValue<F>> Products<F> for SerialProducts<V> {
 
 /// The options of [`RankOperator`], taken by value by [`RankOperator::serial`] and `RankOperator::new`.
 ///
-/// Defaults: `Diagonal`, `precond_seed = 0`, `width = 0`, `par = true`.
+/// Defaults: `Diagonal`, `precond_seed = 0`, `width = 0`, `par = false`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[must_use]
@@ -469,7 +469,7 @@ pub struct RankOperatorOpts {
     /// value than 0 or the `DistSpmv` block is `InvalidOpts`).
     pub width: usize,
     /// Rayon in the serial products (results identical; ignored by the distributed backend, whose
-    /// `SpmvOpts` has its own `par`).
+    /// `SpmvOpts` has its own `par`). Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
 }
 
@@ -479,7 +479,7 @@ impl Default for RankOperatorOpts {
             precond: Preconditioner::Diagonal,
             precond_seed: 0,
             width: 0,
-            par: true,
+            par: false,
         }
     }
 }
