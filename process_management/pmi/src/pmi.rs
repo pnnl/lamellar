@@ -125,6 +125,9 @@ pub trait Pmi: Sync + Send {
     fn node(&self) -> usize;
 
     /// Return the number of distinct nodes in the job.
+    ///
+    /// Collective with the PMI1 and PMI2 backends (a put and a fence): every rank must call it, or the callers wait
+    /// in the fence for the ranks that did not. PMIx answers locally.
     fn num_nodes(&self) -> usize;
 
     /// Return the list of ranks that live on the given `node` index.
@@ -137,6 +140,9 @@ pub trait Pmi: Sync + Send {
     /// let ranks = pmi.ranks_on_node(0);
     /// println!("ranks on node 0: {:?}", ranks);
     /// ```
+    ///
+    /// Collective with the PMI1 and PMI2 backends (a put and a fence): every rank must call it, or the callers wait
+    /// in the fence for the ranks that did not. PMIx answers locally.
     fn ranks_on_node(&self, node: usize) -> Vec<usize>;
 
     /// Return a slice containing all ranks in the job (0..N-1).
@@ -154,6 +160,9 @@ pub trait Pmi: Sync + Send {
     ///     println!("node {} -> ranks {:?}", n, ranks);
     /// }
     /// ```
+    ///
+    /// Collective with the PMI1 and PMI2 backends (a put and a fence): every rank must call it, or the callers wait
+    /// in the fence for the ranks that did not. PMIx answers locally.
     fn node_map(&self) -> HashMap<usize, Vec<usize>>;
 
     /// Return the raw job id string as provided by the runtime or derived by
