@@ -19,8 +19,7 @@
 #![forbid(unsafe_code)]
 
 use crate::dense::{
-    DenseError, MatRef, UNIT_ROUNDOFF, eigh, eigvalsh, gram_smaller, mul_pow2, pow2_exp, scal_pow2,
-    svd,
+    DenseError, MatRef, UNIT_ROUNDOFF, eigh, eigvalsh, gram_smaller_scaled, mul_pow2, pow2_exp, svd,
 };
 use crate::scalar::Scalar;
 
@@ -279,13 +278,10 @@ pub fn state_spectrum<S: Scalar>(
     let Some(k) = pow2_exp(m.max_word()) else {
         return Ok(vec![0.0; p]);
     };
-    let mut ms = m.to_mat();
-    for x in ms.as_mut_slice() {
-        *x = scal_pow2(*x, -k);
-    }
+    // no scaled copy of M: the Gram scales the entries as it reads them; the SVD scales its own working copy
     let mut ev: Vec<f64> = match method {
         SpectrumMethod::Gram => {
-            let g = gram_smaller(ms.as_ref());
+            let g = gram_smaller_scaled(m, Some(k));
             let mut v = eigvalsh(g.as_ref())?;
             v.reverse();
             v
@@ -294,10 +290,14 @@ pub fn state_spectrum<S: Scalar>(
             let opts = crate::dense::SvdOpts::new()
                 .with_compute_u(false)
                 .with_compute_v(false);
-            svd(ms.as_ref(), &opts)?
+            // sigma(M) = 2^k sigma(2^-k M); square in the scaled range
+            svd(m, &opts)?
                 .sigma
                 .iter()
-                .map(|s| s * s)
+                .map(|&s| {
+                    let t = mul_pow2(s, -k);
+                    t * t
+                })
                 .collect()
         }
     };

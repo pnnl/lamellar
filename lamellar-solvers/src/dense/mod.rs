@@ -277,6 +277,36 @@ impl<'a, S: Scalar> MatRef<'a, S> {
         &self.data[i * self.stride..i * self.stride + self.cols]
     }
 
+    /// The data as one contiguous row-major slice, if the view is contiguous (`stride == cols`).
+    pub(crate) fn contiguous(&self) -> Option<&'a [S]> {
+        (self.stride == self.cols || self.rows <= 1).then(|| &self.data[..self.rows * self.cols])
+    }
+
+    /// Rows `lo..lo + k` as a view (no copy). The caller guarantees `lo + k <= rows`.
+    pub(crate) fn row_block(&self, lo: usize, k: usize) -> MatRef<'a, S> {
+        let start = (lo * self.stride).min(self.data.len());
+        MatRef {
+            rows: k,
+            cols: self.cols,
+            stride: self.stride,
+            data: &self.data[start..],
+        }
+    }
+
+    /// The adjoint as an owned matrix (one copy, no intermediate).
+    #[must_use]
+    pub fn adjoint_to_mat(&self) -> Mat<S> {
+        let mut data = Vec::with_capacity(self.rows * self.cols);
+        for j in 0..self.cols {
+            data.extend((0..self.rows).map(|i| self.get(i, j).conj()));
+        }
+        Mat {
+            rows: self.cols,
+            cols: self.rows,
+            data,
+        }
+    }
+
     /// An owned contiguous copy.
     #[must_use]
     pub fn to_mat(&self) -> Mat<S> {
@@ -325,38 +355,56 @@ pub fn hermitian_defect<S: Scalar>(h: MatRef<'_, S>) -> f64 {
 }
 
 /// The Gram matrix of the smaller side: `M M^H` if `rows <= cols`, else `M^H M`. Inner products in index order (no
-/// scaling: entries whose squares underflow give zero; [`crate::entropy::state_spectrum`] scales first).
+/// scaling: entries whose squares underflow give zero; [`crate::entropy::state_spectrum`] scales first). Only the
+/// upper triangle is computed; the lower one is its exact conjugate (the products are the same operations).
 #[must_use]
 pub fn gram_smaller<S: Scalar>(m: MatRef<'_, S>) -> Mat<S> {
+    gram_smaller_scaled(m, None)
+}
+
+/// [`gram_smaller`] of `2^-k M`, scaling each entry as it is read (exact; no scaled copy of `M`). `None`: no scaling.
+pub(crate) fn gram_smaller_scaled<S: Scalar>(m: MatRef<'_, S>, k: Option<i32>) -> Mat<S> {
     let (r, c) = (m.rows(), m.cols());
+    let sc = |x: S| match k {
+        Some(k) => scal_pow2(x, -k),
+        None => x,
+    };
+    let p = r.min(c);
+    let mut g = Mat::zeros(p, p);
+    // one scaled row (or column-panel row) at a time: a workspace of max(r, c) scalars
+    let mut ri: Vec<S> = Vec::with_capacity(c);
     if r <= c {
-        let mut g = Mat::zeros(r, r);
         for i in 0..r {
-            let ri = m.row(i);
-            for j in 0..r {
+            ri.clear();
+            ri.extend(m.row(i).iter().map(|&x| sc(x)));
+            for j in i..r {
                 let rj = m.row(j);
                 let mut s = S::zero();
-                for k in 0..c {
-                    s += ri[k] * rj[k].conj();
+                for (&a, &b) in ri.iter().zip(rj) {
+                    s += a * sc(b).conj();
                 }
                 g.data[i * r + j] = s;
             }
         }
-        g
     } else {
-        let mut g = Mat::zeros(c, c);
-        for k in 0..r {
-            let rk = m.row(k);
+        for kk in 0..r {
+            ri.clear();
+            ri.extend(m.row(kk).iter().map(|&x| sc(x)));
             for i in 0..c {
-                let a = rk[i].conj();
-                let gi = &mut g.data[i * c..(i + 1) * c];
-                for j in 0..c {
-                    gi[j] += a * rk[j];
+                let a = ri[i].conj();
+                let gi = &mut g.data[i * c + i..(i + 1) * c];
+                for (gij, &b) in gi.iter_mut().zip(&ri[i..]) {
+                    *gij += a * b;
                 }
             }
         }
-        g
     }
+    for i in 0..p {
+        for j in 0..i {
+            g.data[i * p + j] = g.data[j * p + i].conj();
+        }
+    }
+    g
 }
 
 // ------------------------------------------------------------------------------------------- exact scaling

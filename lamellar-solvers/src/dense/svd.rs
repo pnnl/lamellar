@@ -92,10 +92,11 @@ pub fn svd<S: Scalar>(a: MatRef<'_, S>, opts: &SvdOpts) -> Result<Svd<S>, DenseE
     }
     let (m, n) = (a.rows(), a.cols());
     if m < n {
-        // A^H = U2 S V2^H, so A = V2 S U2^H
-        let ah = a.to_mat().adjoint();
-        let t = svd(
-            ah.as_ref(),
+        // A^H = U2 S V2^H, so A = V2 S U2^H (A^H built once, then factored in place)
+        let t = svd_tall_owned(
+            a.adjoint_to_mat().into_vec(),
+            n,
+            m,
             &SvdOpts {
                 compute_u: opts.compute_v,
                 compute_v: opts.compute_u,
@@ -110,31 +111,31 @@ pub fn svd<S: Scalar>(a: MatRef<'_, S>, opts: &SvdOpts) -> Result<Svd<S>, DenseE
         });
     }
     if m > n {
-        let (q, r) = householder::qr(a)?;
-        let t = jacobi(r.as_ref(), opts)?;
-        let u = match t.u {
-            Some(ur) => Some(matmul(&q, &ur)),
-            None => None,
-        };
-        return Ok(Svd { u, ..t });
+        return svd_tall_owned(a.to_mat().into_vec(), m, n, opts);
     }
     jacobi(a, opts)
 }
 
-/// `a b` (small, row-major, sequential).
-pub(crate) fn matmul<S: Scalar>(a: &Mat<S>, b: &Mat<S>) -> Mat<S> {
-    let (m, k, n) = (a.rows(), a.cols(), b.cols());
-    let mut c = Mat::zeros(m, n);
-    for i in 0..m {
-        let ai = a.row(i);
-        let ci = &mut c.as_mut_slice()[i * n..(i + 1) * n];
-        for (l, &al) in ai.iter().enumerate().take(k) {
-            for (cj, &bj) in ci.iter_mut().zip(b.row(l)) {
-                *cj += al * bj;
-            }
+/// The SVD of a tall `m x n` matrix given as an owned row-major buffer: Householder QR in place, Jacobi on R, and
+/// `U = Q U_R` by applying the reflectors to `[U_R; 0]` (Q is never formed).
+fn svd_tall_owned<S: Scalar>(
+    mut w: Vec<S>,
+    m: usize,
+    n: usize,
+    opts: &SvdOpts,
+) -> Result<Svd<S>, DenseError> {
+    let taus = householder::geqr2(&mut w, m, n);
+    let r = householder::leaf_r(&w, m, n);
+    let t = jacobi(MatRef::raw(n, n, &r), opts)?;
+    let u = match t.u {
+        Some(ur) => {
+            let mut u = vec![S::zero(); m * n];
+            householder::leaf_apply_q(&w, &taus, m, n, ur.as_slice(), n, &mut u);
+            Some(Mat::from_row_major(m, n, u)?)
         }
-    }
-    c
+        None => None,
+    };
+    Ok(Svd { u, ..t })
 }
 
 /// Jacobi on a square `n x n` matrix.

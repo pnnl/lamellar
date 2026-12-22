@@ -456,8 +456,11 @@ impl<S: Scalar> TsqrFactors<S> {
                 got: out.len() as u64,
             });
         }
-        let cm = c.to_mat();
-        self.apply_q_raw(cm.as_slice(), kk, out, true);
+        // a contiguous view is used as is; only a strided one is copied (n x kk)
+        match c.contiguous() {
+            Some(cs) => self.apply_q_raw(cs, kk, out, true),
+            None => self.apply_q_raw(c.to_mat().as_slice(), kk, out, true),
+        }
         Ok(())
     }
 
@@ -489,9 +492,15 @@ impl<S: Scalar> TsqrFactors<S> {
             let k = self.leaf_rows(l);
             let lo = l * self.chunk;
             let v = &self.data[lo * n..(lo + k) * n];
-            let blk = b_rows(&b, lo, k);
-            let bl = MatRef::from_slice(k, kk, &blk).map_err(dense_err)?;
-            ys.push(leaf_apply_qh(v, &self.leaf_taus[l], k, n, bl, kk));
+            // the leaf's rows of B as a view: leaf_apply_qh makes the one working copy (k x kk)
+            ys.push(leaf_apply_qh(
+                v,
+                &self.leaf_taus[l],
+                k,
+                n,
+                b.row_block(lo, k),
+                kk,
+            ));
         }
         let y = self.local_tree.up_all(ys, n, kk);
         // Z = X_pe^H Y_pe, summed over the PEs
@@ -510,15 +519,6 @@ impl<S: Scalar> TsqrFactors<S> {
         crate::scalar::from_words_into(&w, &mut z);
         Mat::from_row_major(n, kk, z).map_err(dense_err)
     }
-}
-
-/// Rows `lo..lo + k` of a view, copied contiguously.
-fn b_rows<S: Scalar>(b: &MatRef<'_, S>, lo: usize, k: usize) -> Vec<S> {
-    let mut v = Vec::with_capacity(k * b.cols());
-    for i in lo..lo + k {
-        v.extend_from_slice(b.row(i));
-    }
-    v
 }
 
 fn disagree(e: CommError) -> TsqrError {
@@ -548,6 +548,30 @@ fn for_each_chunk<S: Send>(
     }
     let _ = par;
     data.chunks_mut(len).enumerate().for_each(work);
+}
+
+/// [`for_each_chunk`] with a scratch vector per worker (reused across the chunks a worker takes).
+fn for_each_chunk_ws<S: Send + Clone>(
+    data: &mut [S],
+    len: usize,
+    par: bool,
+    work: impl Fn(&mut Vec<S>, (usize, &mut [S])) + Sync + Send,
+) {
+    if data.is_empty() || len == 0 {
+        return;
+    }
+    #[cfg(feature = "rayon")]
+    if par {
+        data.par_chunks_mut(len)
+            .enumerate()
+            .for_each_init(Vec::new, |ws, c| work(ws, c));
+        return;
+    }
+    let _ = par;
+    let mut ws = Vec::new();
+    data.chunks_mut(len)
+        .enumerate()
+        .for_each(|c| work(&mut ws, c));
 }
 
 /// `map(index, chunk)` over the chunks of `data`, results in chunk order.
@@ -653,6 +677,7 @@ fn reduce<S: Scalar, C: Comm + ?Sized>(
             )
         })
         .collect();
+    drop(buf);
     let path = tree::path_of(me, np);
     let (r, _, global) = Tree::reduce(roots, n, |level, k| keep_q && path.get(level) == Some(&k));
     stats.counts.merges_tree = np.saturating_sub(1) as u64;
@@ -789,22 +814,31 @@ pub fn tsqr_r<S: Scalar, C: Comm + ?Sized>(
     let n = a.cols;
     let t1 = Instant::now();
     let nl = a.data.len().div_ceil(chunk * n);
-    let leaf = |l: usize| {
+    // the input is borrowed: each worker factors a copy of its leaf in one reused workspace (chunk x n)
+    let leaf = |ws: &mut Vec<S>, l: usize| {
         let lo = l * chunk * n;
         let hi = (lo + chunk * n).min(a.data.len());
-        let mut blk = a.data[lo..hi].to_vec();
-        let k = blk.len() / n;
-        geqr2(&mut blk, k, n);
-        (leaf_r(&blk, k, n), k.min(n))
+        ws.clear();
+        ws.extend_from_slice(&a.data[lo..hi]);
+        let k = ws.len() / n;
+        geqr2(ws, k, n);
+        (leaf_r(ws, k, n), k.min(n))
     };
     #[cfg(feature = "rayon")]
     let mut leaf_rs: Vec<(Vec<S>, usize)> = if opts.par {
-        (0..nl).into_par_iter().map(leaf).collect()
+        (0..nl)
+            .into_par_iter()
+            .map_init(Vec::new, |ws, l| leaf(ws, l))
+            .collect()
     } else {
-        (0..nl).map(leaf).collect()
+        let mut ws = Vec::new();
+        (0..nl).map(|l| leaf(&mut ws, l)).collect()
     };
     #[cfg(not(feature = "rayon"))]
-    let mut leaf_rs: Vec<(Vec<S>, usize)> = (0..nl).map(leaf).collect();
+    let mut leaf_rs: Vec<(Vec<S>, usize)> = {
+        let mut ws = Vec::new();
+        (0..nl).map(|l| leaf(&mut ws, l)).collect()
+    };
     if leaf_rs.is_empty() {
         leaf_rs.push((vec![S::zero(); n * n], 0));
     }
@@ -842,23 +876,31 @@ pub fn tsqr_inplace<S: Scalar, C: Comm + ?Sized>(
         ..
     } = out;
     let t0 = Instant::now();
-    // Q in place, leaf by leaf: each worker copies its leaf's reflectors first
+    let root = std::mem::take(&mut f.x_pe);
+    a.data = q_times_into_storage(&mut f, root, opts.par);
+    stats.timings.form_q = t0.elapsed().as_secs_f64();
+    Ok(Outcome::new(f.r, stats, false))
+}
+
+/// `Q C` (`local_rows x n`, for an `n x n` matrix `C` given as this PE's root `X_pe C`) written over the
+/// factors' own storage, leaf by leaf: each worker copies its leaf's reflectors into one reused workspace
+/// (`chunk x n`) and overwrites the leaf. Consumes the reflectors; no second `local_rows x n` block.
+fn q_times_into_storage<S: Scalar>(f: &mut TsqrFactors<S>, root: Vec<S>, par: bool) -> Vec<S> {
     let n = f.n;
-    let ys = f.local_tree.down_all(f.x_pe.clone(), n, n);
+    let ys = f.local_tree.down_all(root, n, n);
     let chunk = f.chunk;
     let lr = f.local_rows();
     let taus = std::mem::take(&mut f.leaf_taus);
     let mut data = std::mem::take(&mut f.data);
     if lr > 0 {
-        for_each_chunk(&mut data, chunk * n, opts.par, |(l, blk)| {
+        for_each_chunk_ws(&mut data, chunk * n, par, |ws, (l, blk)| {
             let k = blk.len() / n;
-            let v = blk.to_vec();
-            leaf_apply_q(&v, &taus[l], k, n, &ys[l], n, blk);
+            ws.clear();
+            ws.extend_from_slice(blk);
+            leaf_apply_q(ws, &taus[l], k, n, &ys[l], n, blk);
         });
     }
-    a.data = data;
-    stats.timings.form_q = t0.elapsed().as_secs_f64();
-    Ok(Outcome::new(f.r, stats, false))
+    data
 }
 
 // ------------------------------------------------------------------------------------------------ SVD
@@ -988,7 +1030,7 @@ pub fn tall_svd<S: Scalar, C: Comm + ?Sized>(
     agree(comm, local, false)?;
     let global_rows = a.global_rows;
     let Outcome {
-        result: f,
+        result: mut f,
         mut stats,
         ..
     } = tsqr(comm, a, &opts.tsqr)?;
@@ -997,10 +1039,20 @@ pub fn tall_svd<S: Scalar, C: Comm + ?Sized>(
     stats.counts.svd_sweeps = small.sweeps as u64;
     stats.timings.svd = t0.elapsed().as_secs_f64();
     let t1 = Instant::now();
+    // U = Q U_R written over A's storage (the reflectors are consumed): one local block, not two
     let u = match &small.u {
         Some(ur) => {
-            let mut out = vec![S::zero(); f.local_rows() * f.n];
-            f.apply_q_raw(ur.as_slice(), f.n, &mut out, opts.tsqr.par);
+            let n = f.n;
+            let mut root = vec![S::zero(); n * n];
+            for i in 0..n {
+                for l in 0..n {
+                    let x = f.x_pe[i * n + l];
+                    for j in 0..n {
+                        root[i * n + j] += x * ur.as_slice()[l * n + j];
+                    }
+                }
+            }
+            let out = q_times_into_storage(&mut f, root, opts.tsqr.par);
             Some(
                 DistTallMat::from_local(global_rows, f.range.clone(), f.n, out)
                     .map_err(dense_err)?,
@@ -1014,7 +1066,7 @@ pub fn tall_svd<S: Scalar, C: Comm + ?Sized>(
             sigma: small.sigma,
             v: small.v,
             u,
-            r: opts.keep_r.then(|| f.r.clone()),
+            r: opts.keep_r.then_some(f.r),
             global_rows,
         },
         stats,

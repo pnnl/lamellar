@@ -19,13 +19,73 @@ use lamellar_solvers::entropy::{
     RelEntOpts, SpectrumMethod, block_split, entropy_of_spectrum, relative_entropy, state_spectrum,
 };
 use lamellar_solvers::scalar::Scalar;
-use lamellar_solvers::tsqr::{DistTallMat, TsqrOpts, tsqr};
+use lamellar_solvers::tsqr::{DistTallMat, TallRef, TsqrOpts, tsqr_inplace, tsqr_r};
 use lamellar_solvers_dist_tests::digest_u64;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 type R<T> = Result<T, String>;
+
+/// The results object, streamed to the file case by case (PE 0; other PEs only count): no case is held after it is
+/// written. Written to `<path>.partial` and renamed when complete.
+pub struct Sink {
+    f: Option<std::io::BufWriter<std::fs::File>>,
+    path: PathBuf,
+    n: usize,
+}
+
+impl Sink {
+    fn open(path: &Path, me: usize, implementation: &Json) -> R<Self> {
+        use std::io::Write;
+        let f = if me == 0 {
+            let tmp = path.with_extension("partial");
+            let mut f = std::io::BufWriter::new(
+                std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?,
+            );
+            let mut s = String::from("{\"implementation\":");
+            implementation.write(&mut s);
+            s.push_str(",\"results\":{");
+            f.write_all(s.as_bytes()).map_err(e2s)?;
+            Some(f)
+        } else {
+            None
+        };
+        Ok(Self {
+            f,
+            path: path.to_path_buf(),
+            n: 0,
+        })
+    }
+
+    fn push(&mut self, id: &str, v: &Json) -> R<()> {
+        use std::io::Write;
+        if let Some(f) = self.f.as_mut() {
+            let mut s = String::new();
+            if self.n > 0 {
+                s.push(',');
+            }
+            Json::Str(id.to_string()).write(&mut s);
+            s.push(':');
+            v.write(&mut s);
+            f.write_all(s.as_bytes()).map_err(e2s)?;
+        }
+        self.n += 1;
+        Ok(())
+    }
+
+    fn finish(self) -> R<usize> {
+        use std::io::Write;
+        if let Some(mut f) = self.f {
+            f.write_all(b"}}\n").map_err(e2s)?;
+            f.flush().map_err(e2s)?;
+            drop(f);
+            std::fs::rename(self.path.with_extension("partial"), &self.path)
+                .map_err(|e| format!("{}: {e}", self.path.display()))?;
+        }
+        Ok(self.n)
+    }
+}
 
 /// Compensated summation (Neumaier) of several running sums.
 struct Neumaier {
@@ -124,12 +184,7 @@ impl Driver {
 
     // ------------------------------------------------------------------------------------------ TSQR group
 
-    pub fn tsqr_group<C: Comm>(
-        &mut self,
-        comm: &mut C,
-        layout: &str,
-        out: &mut Vec<(String, Json)>,
-    ) -> R<()> {
+    pub fn tsqr_group<C: Comm>(&mut self, comm: &mut C, layout: &str, out: &mut Sink) -> R<()> {
         let refj = read_json(&self.root.join("runs/hpc/oracles/s4/reference/tsqr.json"))?;
         for (cid, case) in refj.at("cases")?.obj()? {
             let rb: Vec<usize> = case
@@ -146,73 +201,83 @@ impl Driver {
             let npy = self.npy(case.at("input")?)?;
             let t0 = Instant::now();
             let res = if npy.dtype == "<c16" {
-                let a = npy.c64_rows(off[self.me]..off[self.me + 1])?;
-                self.tsqr_case(comm, a, npy.rows(), npy.cols(), &off)?
+                self.tsqr_case(comm, &npy, |np: &Npy, r| np.c64_rows(r), &off)?
             } else {
-                let a = npy.f64_rows(off[self.me]..off[self.me + 1])?;
-                self.tsqr_case(comm, a, npy.rows(), npy.cols(), &off)?
+                self.tsqr_case(comm, &npy, |np: &Npy, r| np.f64_rows(r), &off)?
             };
             self.timings.push((cid.clone(), t0.elapsed().as_secs_f64()));
-            out.push((cid.clone(), res));
+            out.push(cid, &res)?;
         }
         Ok(())
     }
 
+    /// One TSQR case. Memory: one `local_rows x n` block (A, overwritten by Q through `tsqr_inplace`); the measures
+    /// re-read A from the file in row blocks and form each row of `U = Q U_R` on the fly, so neither a copy of A nor
+    /// U is held.
     fn tsqr_case<S: Scalar, C: Comm>(
         &mut self,
         comm: &mut C,
-        a: Vec<S>,
-        m: usize,
-        n: usize,
+        npy: &Npy,
+        read: impl Fn(&Npy, std::ops::Range<usize>) -> R<Vec<S>>,
         off: &[usize],
     ) -> R<Json> {
+        let (m, n) = (npy.rows(), npy.cols());
         let (lo, hi) = (off[self.me], off[self.me + 1]);
-        let dm =
-            DistTallMat::from_local(m as u64, lo as u64..hi as u64, n, a.clone()).map_err(e2s)?;
-        let f = tsqr(comm, dm, &self.opts).map_err(e2s)?.result;
-        let r = f.r().clone();
-        let q = f.form_q().map_err(e2s)?.into_local();
+        let mut dm = DistTallMat::from_local(m as u64, lo as u64..hi as u64, n, read(npy, lo..hi)?)
+            .map_err(e2s)?;
+        let r = tsqr_inplace(comm, &mut dm, &self.opts).map_err(e2s)?.result;
+        let q = dm.local();
         let sv = svd(r.as_ref(), &SvdOpts::new()).map_err(e2s)?;
         let (ur, v) = (sv.u.ok_or("no U")?, sv.v.ok_or("no V")?);
-        let mut u = vec![S::zero(); (hi - lo) * n];
-        f.apply_q(ur.as_ref(), &mut u).map_err(e2s)?;
         // distributed measures: |A|^2, |A - QR|^2, |A - U S V^H|^2, Q^H Q, U^H U (one all-reduce). The local sums
         // run over up to 1e5 rows: they are compensated (Neumaier), so that the measure is not dominated by its own
         // summation error (a plain sum of 1e5 terms has an error of order sqrt(m) u, comparable to what is measured).
         let w = S::WORDS;
         let mut acc = Neumaier::new(3 + 2 * n * n * w);
         let mut tmp = [0.0f64; 2];
-        for i in 0..hi - lo {
-            let (ai, qi, ui) = (
-                &a[i * n..(i + 1) * n],
-                &q[i * n..(i + 1) * n],
-                &u[i * n..(i + 1) * n],
-            );
-            for (j, &aij) in ai.iter().enumerate() {
-                acc.add(0, aij.abs2());
-                let mut s = S::zero();
-                let mut t = S::zero();
-                for l in 0..n {
-                    s += qi[l] * r.get(l, j);
-                    t += ui[l].mul_real(sv.sigma[l]) * v.get(j, l).conj();
-                }
-                acc.add(1, (aij - s).abs2());
-                acc.add(2, (aij - t).abs2());
-            }
-            for x in 0..n {
-                for y in 0..n {
-                    let o = 3 + (x * n + y) * w;
-                    (qi[x].conj() * qi[y]).to_words(&mut tmp);
-                    for (k, &x) in tmp.iter().take(w).enumerate() {
-                        acc.add(o + k, x);
+        let mut ui = vec![S::zero(); n];
+        const BLOCK: usize = 4096;
+        let mut b0 = lo;
+        while b0 < hi {
+            let b1 = (b0 + BLOCK).min(hi);
+            let ablk = read(npy, b0..b1)?;
+            for (bi, ai) in ablk.chunks(n).enumerate() {
+                let i = b0 - lo + bi;
+                let qi = q.row(i);
+                for (c, uc) in ui.iter_mut().enumerate() {
+                    let mut x = S::zero();
+                    for (l, &ql) in qi.iter().enumerate() {
+                        x += ql * ur.get(l, c);
                     }
-                    let o2 = 3 + n * n * w + (x * n + y) * w;
-                    (ui[x].conj() * ui[y]).to_words(&mut tmp);
-                    for (k, &x) in tmp.iter().take(w).enumerate() {
-                        acc.add(o2 + k, x);
+                    *uc = x;
+                }
+                for (j, &aij) in ai.iter().enumerate() {
+                    acc.add(0, aij.abs2());
+                    let mut s = S::zero();
+                    let mut t = S::zero();
+                    for l in 0..n {
+                        s += qi[l] * r.get(l, j);
+                        t += ui[l].mul_real(sv.sigma[l]) * v.get(j, l).conj();
+                    }
+                    acc.add(1, (aij - s).abs2());
+                    acc.add(2, (aij - t).abs2());
+                }
+                for x in 0..n {
+                    for y in 0..n {
+                        let o = 3 + (x * n + y) * w;
+                        (qi[x].conj() * qi[y]).to_words(&mut tmp);
+                        for (k, &z) in tmp.iter().take(w).enumerate() {
+                            acc.add(o + k, z);
+                        }
+                        let o2 = 3 + n * n * w + (x * n + y) * w;
+                        (ui[x].conj() * ui[y]).to_words(&mut tmp);
+                        for (k, &z) in tmp.iter().take(w).enumerate() {
+                            acc.add(o2 + k, z);
+                        }
                     }
                 }
             }
+            b0 = b1;
         }
         let mut buf = acc.finish();
         comm.allreduce_sum(&mut buf).map_err(e2s)?;
@@ -286,7 +351,7 @@ impl Driver {
         }
     }
 
-    pub fn edge_group(&mut self, out: &mut Vec<(String, Json)>) -> R<()> {
+    pub fn edge_group(&mut self, out: &mut Sink) -> R<()> {
         let refj = read_json(&self.root.join("runs/hpc/oracles/s4/reference/edge.json"))?;
         for (cid, case) in refj.at("cases")?.obj()? {
             let kind = case.at("kind")?.str()?;
@@ -342,14 +407,14 @@ impl Driver {
                 }
                 k => return Err(format!("unknown edge kind {k}")),
             };
-            out.push((cid.clone(), res));
+            out.push(cid, &res)?;
         }
         Ok(())
     }
 
     // ------------------------------------------------------------------------------------------ physics group
 
-    pub fn physics_group<C: Comm>(&mut self, comm: &mut C, out: &mut Vec<(String, Json)>) -> R<()> {
+    pub fn physics_group<C: Comm>(&mut self, comm: &mut C, out: &mut Sink) -> R<()> {
         let refj = read_json(&self.root.join("runs/hpc/oracles/s4/reference/physics.json"))?;
         for (cid, case) in refj.at("cases")?.obj()? {
             let t0 = Instant::now();
@@ -392,7 +457,7 @@ impl Driver {
                 k => return Err(format!("unknown physics kind {k}")),
             };
             self.timings.push((cid.clone(), t0.elapsed().as_secs_f64()));
-            out.push((cid.clone(), res));
+            out.push(cid, &res)?;
         }
         Ok(())
     }
@@ -518,16 +583,17 @@ impl Driver {
             let s: Vec<f64> = if nc == 0 {
                 Vec::new()
             } else {
-                let dm = DistTallMat::from_local(
+                // R only, from the borrowed rows (no copy of the block)
+                let ar = TallRef::new(
                     ny as u64,
                     lo as u64..hi as u64,
                     nc,
-                    x.as_slice()[lo * nc..hi * nc].to_vec(),
+                    &x.as_slice()[lo * nc..hi * nc],
                 )
                 .map_err(e2s)?;
-                let f = tsqr(comm, dm, &self.opts).map_err(e2s)?.result;
+                let r = tsqr_r(comm, ar, &self.opts).map_err(e2s)?.result;
                 let opts = SvdOpts::new().with_compute_u(false).with_compute_v(false);
-                svd(f.r().as_ref(), &opts).map_err(e2s)?.sigma
+                svd(r.as_ref(), &opts).map_err(e2s)?.sigma
             };
             // Gs = sum_a X_a^T X_a / (d K), X_a = columns a r .. (a + 1) r
             let mut gs = Mat::<f64>::zeros(r, r);
@@ -614,7 +680,23 @@ pub fn run<C: Comm>(comm: &mut C, args: &[String]) -> R<()> {
         .map_err(e2s)?;
     let (me, np) = (comm.rank(), comm.size());
     let mut dr = Driver::new(&root, me, np);
-    let mut out: Vec<(String, Json)> = Vec::new();
+    let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "unknown".into());
+    let imp = Json::obj_of(vec![
+        (
+            "name",
+            Json::Str("lamellar-solvers s4 (tsqr, dense, entropy)".into()),
+        ),
+        ("precision", Json::Str("f64".into())),
+        ("lamellar_commit", Json::Str(env("S4_COMMIT"))),
+        ("provider", Json::Str(env("S4_PROVIDER"))),
+        ("device", Json::Str("cpu".into())),
+        ("pes", Json::f(np as f64)),
+        ("threads", Json::f(threads as f64)),
+        ("lamellar_threads", Json::Str(env("LAMELLAR_THREADS"))),
+        ("layout", Json::Str(layout.clone())),
+        ("chunk_rows", Json::Str("auto".into())),
+    ]);
+    let mut out = Sink::open(&outp, me, &imp)?;
     let t0 = Instant::now();
     for g in groups.split(',') {
         match g {
@@ -626,31 +708,8 @@ pub fn run<C: Comm>(comm: &mut C, args: &[String]) -> R<()> {
     }
     let wall = t0.elapsed().as_secs_f64();
     let d = dr.agree_bits(comm)?;
+    let ncases = out.finish()?;
     if me == 0 {
-        let env = |k: &str| std::env::var(k).unwrap_or_else(|_| "unknown".into());
-        let imp = Json::obj_of(vec![
-            (
-                "name",
-                Json::Str("lamellar-solvers s4 (tsqr, dense, entropy)".into()),
-            ),
-            ("precision", Json::Str("f64".into())),
-            ("lamellar_commit", Json::Str(env("S4_COMMIT"))),
-            ("provider", Json::Str(env("S4_PROVIDER"))),
-            ("device", Json::Str("cpu".into())),
-            ("pes", Json::f(np as f64)),
-            ("threads", Json::f(threads as f64)),
-            ("lamellar_threads", Json::Str(env("LAMELLAR_THREADS"))),
-            ("layout", Json::Str(layout.clone())),
-            ("chunk_rows", Json::Str("auto".into())),
-        ]);
-        let doc = Json::obj_of(vec![
-            ("implementation", imp),
-            ("results", Json::Obj(out.clone())),
-        ]);
-        let mut s = String::new();
-        doc.write(&mut s);
-        s.push('\n');
-        std::fs::write(&outp, s).map_err(|e| format!("{}: {e}", outp.display()))?;
         let mut t = String::new();
         Json::obj_of(vec![
             ("wall_s", Json::f(wall)),
@@ -668,8 +727,7 @@ pub fn run<C: Comm>(comm: &mut C, args: &[String]) -> R<()> {
         let tp = outp.with_extension("timings.json");
         std::fs::write(&tp, t).map_err(|e| e.to_string())?;
         println!(
-            "  s4-oracle: {} cases, layout {layout}, {np} PEs, {wall:.2}s, local digest {d:016x}",
-            out.len()
+            "  s4-oracle: {ncases} cases, layout {layout}, {np} PEs, {wall:.2}s, local digest {d:016x}"
         );
     }
     Ok(())
