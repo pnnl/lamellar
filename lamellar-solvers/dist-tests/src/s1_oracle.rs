@@ -18,8 +18,8 @@ use crate::s4_io::{Json, read_json};
 use lamellar_solvers::c64;
 use lamellar_solvers::comm::{Comm, TeamComm};
 use lamellar_solvers::eigen::{
-    BlockReduction, ChFsiOpts, EigOpts, KernelTol, LanczosOpts, LobpcgOpts, Method, Problem,
-    ResidualTol, solve,
+    BlockJacobi, BlockReduction, ChFsiOpts, EigOpts, KernelTol, LanczosOpts, LobpcgOpts, Method,
+    Problem, ResidualTol, solve,
 };
 use lamellar_solvers::layout::{DistOperator, Partition};
 use lamellar_solvers::linear::OpProps;
@@ -249,7 +249,26 @@ impl Driver {
                 } else {
                     lamellar_solvers::eigen::BKind::Semidefinite
                 };
-                solve(comm, &mut Problem::pencil_csr(&mut a, &mut b, kind), &opts).map_err(e2s)?
+                if self.method == "lobpcg" && c.get("block_structure").is_some() {
+                    // W1: block-Jacobi of A + delta B on B's blocks (this PE's part of them)
+                    let delta: f64 = std::env::var("S1_BJ_DELTA")
+                        .ok()
+                        .and_then(|s| s.parse().ok())
+                        .unwrap_or(1.0);
+                    let mut bj =
+                        BlockJacobi::new(&a, Some(&b), map.as_deref(), 64, delta).map_err(e2s)?;
+                    extra.push(("bj_delta", Json::f(delta)));
+                    extra.push(("bj_singular_blocks", Json::i(bj.singular_blocks() as i64)));
+                    solve(
+                        comm,
+                        &mut Problem::pencil(&mut a, &mut b, kind).with_precond(&mut bj),
+                        &opts,
+                    )
+                    .map_err(e2s)?
+                } else {
+                    solve(comm, &mut Problem::pencil_csr(&mut a, &mut b, kind), &opts)
+                        .map_err(e2s)?
+                }
             }
         };
         let secs = t0.elapsed().as_secs_f64();

@@ -14,7 +14,7 @@ use crate::comm::{Comm, ReduceOp};
 use crate::dense::UNIT_ROUNDOFF;
 use crate::error::{SolverError, agree_result};
 use crate::layout::{DistOperator, Partition};
-use crate::linear::{LinearOperator, OpProps};
+use crate::linear::{LinearOperator, OpProps, Preconditioner};
 use crate::outcome::Outcome;
 use crate::scalar::Scalar;
 use crate::sparse::op::TeamArc;
@@ -791,10 +791,223 @@ impl<S: Scalar> BlockReduction<S> {
     }
 }
 
-/// (in progress)
+/// The block-Jacobi preconditioner of LOBPCG: the exact inverse of the diagonal blocks of `A + delta B` (S1 §2
+/// Q4), on blocks of this PE's rows. **Local** (no communication): a block that straddles PEs is cut at the PE
+/// boundary, so the preconditioner (still fixed, Hermitian positive definite) depends on the layout and the LOBPCG
+/// iterates match across PE counts to tier 2 only. Each block is factorised once by S4's `eigh`; eigenvalues with
+/// `|lambda| <= 10 d u max|lambda|` are replaced by 1 (counted by [`BlockJacobi::singular_blocks`]), the others by
+/// `|lambda|`, so the inverse is positive definite.
 #[derive(Debug)]
 pub struct BlockJacobi<S> {
-    _s: std::marker::PhantomData<S>,
+    /// per block: its local rows (ascending) and the row-major `d x d` inverse
+    blocks: Vec<(Vec<usize>, Vec<S>)>,
+    n: usize,
+    global: u64,
+    range: Range<u64>,
+    singular: usize,
+    max_size: usize,
+}
+
+impl<S: Scalar> BlockJacobi<S> {
+    /// **Local.** The blocks: this PE's rows grouped by `block_map` (labels of this PE's rows), else by the
+    /// connected components of `B`'s graph among this PE's rows (`b` given), else single rows; blocks above
+    /// `max_block` rows are split in row order. `A` and `B` need the same layout.
+    pub fn new(
+        a: &CsrOperator<S>,
+        b: Option<&CsrOperator<S>>,
+        block_map: Option<&[u64]>,
+        max_block: usize,
+        delta: f64,
+    ) -> Result<Self, RedErr> {
+        let n = a.local_len();
+        let r0 = a.local_range().start;
+        if let Some(bo) = b
+            && bo.partition() != a.partition()
+        {
+            return Err(SolverError::InvalidInput(
+                "BlockJacobi: A and B have different layouts",
+            ));
+        }
+        if let Some(m) = block_map
+            && m.len() != n
+        {
+            return Err(SolverError::Shape {
+                what: "block_map",
+                expected: n as u64,
+                got: m.len() as u64,
+            });
+        }
+        if max_block == 0 || !delta.is_finite() {
+            return Err(SolverError::InvalidInput(
+                "BlockJacobi: max_block must be at least 1 and delta finite",
+            ));
+        }
+        // the groups, numbered by their first row
+        let mut gid = vec![0u32; n];
+        let ng;
+        if let Some(m) = block_map {
+            let mut ids: BTreeMap<u64, u32> = BTreeMap::new();
+            for (i, &l) in m.iter().enumerate() {
+                let k = ids.len() as u32;
+                gid[i] = *ids.entry(l).or_insert(k);
+            }
+            ng = ids.len();
+        } else {
+            let mut p: Vec<u32> = (0..n as u32).collect();
+            if let Some(bo) = b {
+                for i in 0..n {
+                    for &c in bo.local_row(i).0 {
+                        if c >= r0 && c < r0 + n as u64 {
+                            let (x, y) = (find(&mut p, i as u32), find(&mut p, (c - r0) as u32));
+                            if x != y {
+                                p[x.max(y) as usize] = x.min(y);
+                            }
+                        }
+                    }
+                }
+            }
+            let mut id = vec![u32::MAX; n];
+            let mut k = 0u32;
+            for (i, g) in gid.iter_mut().enumerate() {
+                let r = find(&mut p, i as u32) as usize;
+                if id[r] == u32::MAX {
+                    id[r] = k;
+                    k += 1;
+                }
+                *g = id[r];
+            }
+            ng = k as usize;
+        }
+        let mut groups: Vec<Vec<usize>> = vec![Vec::new(); ng];
+        for (i, &g) in gid.iter().enumerate() {
+            groups[g as usize].push(i);
+        }
+        let mut out = Self {
+            blocks: Vec::new(),
+            n,
+            global: a.global_len(),
+            range: a.local_range(),
+            singular: 0,
+            max_size: 0,
+        };
+        let mut pos = vec![usize::MAX; n];
+        for g in groups {
+            for rows in g.chunks(max_block) {
+                let d = rows.len();
+                for (q, &i) in rows.iter().enumerate() {
+                    pos[i] = q;
+                }
+                let mut m = vec![S::zero(); d * d];
+                for (q, &i) in rows.iter().enumerate() {
+                    let (c, v) = a.local_row(i);
+                    for (&cc, &vv) in c.iter().zip(v) {
+                        if cc >= r0 && cc < r0 + n as u64 && rows.contains(&((cc - r0) as usize)) {
+                            m[q * d + pos[(cc - r0) as usize]] += vv;
+                        }
+                    }
+                    if let Some(bo) = b {
+                        let (c, v) = bo.local_row(i);
+                        for (&cc, &vv) in c.iter().zip(v) {
+                            if cc >= r0
+                                && cc < r0 + n as u64
+                                && rows.contains(&((cc - r0) as usize))
+                            {
+                                m[q * d + pos[(cc - r0) as usize]] += vv.mul_real(delta);
+                            }
+                        }
+                    }
+                }
+                let (lam, w) = eigh_rep::<S, Infallible>(&m, d, "BlockJacobi: a block")?;
+                let lmax = lam.iter().fold(0.0f64, |x, &l| x.max(l.abs()));
+                let thr = C_EIG * d as f64 * UNIT_ROUNDOFF * lmax;
+                let mut sing = false;
+                let inv: Vec<f64> = lam
+                    .iter()
+                    .map(|&l| {
+                        if l.abs() <= thr {
+                            sing = true;
+                            1.0
+                        } else {
+                            1.0 / l.abs()
+                        }
+                    })
+                    .collect();
+                out.singular += sing as usize;
+                let mut mi = vec![S::zero(); d * d];
+                for r in 0..d {
+                    for c in 0..d {
+                        let mut s = S::zero();
+                        for (k, &il) in inv.iter().enumerate() {
+                            s += (w[r * d + k] * w[c * d + k].conj()).mul_real(il);
+                        }
+                        mi[r * d + c] = s;
+                    }
+                }
+                out.max_size = out.max_size.max(d);
+                out.blocks.push((rows.to_vec(), mi));
+            }
+        }
+        Ok(out)
+    }
+
+    /// The number of blocks (on this PE).
+    pub fn blocks(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// The blocks with an eigenvalue replaced by 1 (singular blocks of `A + delta B`, on this PE).
+    pub fn singular_blocks(&self) -> usize {
+        self.singular
+    }
+
+    /// The largest block (on this PE).
+    pub fn max_block_size(&self) -> usize {
+        self.max_size
+    }
+}
+
+impl<S: Scalar> DistOperator for BlockJacobi<S> {
+    fn global_len(&self) -> u64 {
+        self.global
+    }
+    fn local_range(&self) -> Range<u64> {
+        self.range.clone()
+    }
+}
+
+impl<S: Scalar> Preconditioner<S> for BlockJacobi<S> {
+    type Error = Infallible;
+    fn apply_inv(&mut self, r: &[S], z: &mut [S]) -> Result<(), Infallible> {
+        self.apply_inv_block(1, r, z)
+    }
+    /// Block by block: `z[i, c] = sum_j inv[i, j] r[j, c]`, `j` ascending (the same bits as the column loop).
+    fn apply_inv_block(&mut self, b: usize, r: &[S], z: &mut [S]) -> Result<(), Infallible> {
+        if b == 0 || self.n == 0 {
+            return Ok(());
+        }
+        for (rows, mi) in &self.blocks {
+            let d = rows.len();
+            for (q, &i) in rows.iter().enumerate() {
+                for c in 0..b {
+                    let mut s = S::zero();
+                    for (k, &j) in rows.iter().enumerate() {
+                        s += mi[q * d + k] * r[j * b + c];
+                    }
+                    z[i * b + c] = s;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn is_fixed(&self) -> bool {
+        true
+    }
+    fn is_hpd(&self) -> bool {
+        true
+    }
+    fn is_symmetric(&self) -> bool {
+        true
+    }
 }
 
 fn no_op_error(e: EigenError<Infallible, Infallible, Infallible>) -> RedErr {

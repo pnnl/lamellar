@@ -460,7 +460,8 @@ pub struct EigOpts {
     pub want_vectors: bool,
     /// passed to the orthonormalisation (`par` off by default)
     pub tsqr: TsqrOpts,
-    /// local block kernels on the caller's rayon pool (default false; never changes results)
+    /// local block kernels on the caller's rayon pool (default false: enable inside `pool.install`; it never
+    /// changes results)
     pub par: bool,
 }
 
@@ -557,7 +558,7 @@ impl EigOpts {
         self.tsqr = t;
         self
     }
-    /// Set `par`.
+    /// Set `par` (default false: enable inside `pool.install`; results do not depend on it).
     #[must_use]
     pub fn with_par(mut self, p: bool) -> Self {
         self.par = p;
@@ -1418,7 +1419,6 @@ impl<'c, C: Comm + ?Sized> Run<'c, C> {
     }
 
     /// `Y = B X` (`w` columns); agreed if `B` can fail.
-    #[allow(dead_code)] // used by LOBPCG
     pub(crate) fn bp<S: Scalar, B: LinearOperator<S>, E1, E3>(
         &mut self,
         b: &mut B,
@@ -1439,7 +1439,6 @@ impl<'c, C: Comm + ?Sized> Run<'c, C> {
     }
 
     /// `Z = T^{-1} R` (`w` columns); agreed if `T` can fail.
-    #[allow(dead_code)] // used by LOBPCG
     pub(crate) fn tp<S: Scalar, T: Preconditioner<S>, E1, E2>(
         &mut self,
         t: &mut T,

@@ -185,7 +185,7 @@ pub(crate) fn rotate<S: Scalar>(x: &mut [S], b: usize, z: &[S], c: usize, par: b
 }
 
 /// `out[:, oc] = X[:, xc] C` (`C` is `xc.len() x oc.len()`), overwriting those columns of `out` (`bo` columns).
-#[allow(clippy::too_many_arguments, dead_code)] // used by LOBPCG
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn mul_into<S: Scalar>(
     out: &mut [S],
     bo: usize,
@@ -279,6 +279,18 @@ pub(crate) fn resid_norms<S: Scalar>(
     v.iter().map(|s| s.re()).collect()
 }
 
+/// Local parts of the squared column norms of `X` (`b` columns), as real words.
+pub(crate) fn col_norms2<S: Scalar>(n: usize, x: &[S], b: usize, par: bool) -> Vec<f64> {
+    let v: Vec<S> = reduce_rows(n, b, par, |lo, hi, g| {
+        for r in lo..hi {
+            for (gj, xj) in g.iter_mut().zip(&x[r * b..(r + 1) * b]) {
+                *gj += S::from_real(xj.abs2());
+            }
+        }
+    });
+    v.iter().map(|s| s.re()).collect()
+}
+
 /// `y = alpha * (t - c y_cur) - g * y_prev` written into `t` (the filter step; `t` holds `A y_cur` on entry): per
 /// element `(t - y_cur * c) * alpha - y_prev * g`, in that order.
 pub(crate) fn cheb_step<S: Scalar>(
@@ -316,12 +328,4 @@ pub(crate) fn to_words<S: Scalar>(v: &[S]) -> Vec<f64> {
     let mut w = Vec::with_capacity(v.len() * S::WORDS);
     crate::scalar::push_words(v, &mut w);
     w
-}
-
-/// Scalars from words.
-#[allow(dead_code)] // used by the resume paths of LOBPCG and Lanczos
-pub(crate) fn from_words<S: Scalar>(w: &[f64]) -> Vec<S> {
-    let mut v = vec![S::zero(); w.len() / S::WORDS];
-    crate::scalar::from_words_into(w, &mut v);
-    v
 }

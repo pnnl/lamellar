@@ -614,3 +614,285 @@ fn block_reduction_refuses_a_coupled_kernel() {
         Err(SolverError::Unsupported(_))
     ));
 }
+
+// ------------------------------------------------------------------------------------------------ LOBPCG
+
+fn lobpcg(nev: usize, tol: f64) -> EigOpts {
+    EigOpts::new(nev, ResidualTol::Absolute(tol)).with_method(Method::Lobpcg(LobpcgOpts::new()))
+}
+
+#[test]
+fn lobpcg_torus_and_complex_against_dense() {
+    let a = torus(8, 6);
+    let mut op = CsrOperator::serial(csr(48, &a), HERM).unwrap();
+    let out = solve(
+        &mut SerialComm,
+        &mut Problem::standard(&mut op),
+        &lobpcg(6, 1e-9),
+    )
+    .unwrap();
+    let exact = dense_vals(48, &a);
+    for (v, e) in out.result.values.iter().zip(&exact) {
+        assert!((v - e).abs() <= 1e-9, "{v} vs {e}");
+    }
+    assert!(out.result.residuals.iter().all(|&r| r <= 1e-9));
+    // complex Hermitian: a phase-twisted torus
+    let n = 40;
+    let mut h = vec![c64::new(0.0, 0.0); n * n];
+    for i in 0..n {
+        h[i * n + i] = c64::new(2.5, 0.0);
+        let j = (i + 1) % n;
+        let w = c64::from_polar(1.0, 0.3);
+        h[i * n + j] = -w;
+        h[j * n + i] = -w.conj();
+    }
+    let mut op = CsrOperator::serial(csr(n, &h), HERM).unwrap();
+    let out = solve(
+        &mut SerialComm,
+        &mut Problem::standard(&mut op),
+        &lobpcg(5, 1e-9),
+    )
+    .unwrap();
+    let exact = dense_vals(n, &h);
+    for (v, e) in out.result.values.iter().zip(&exact) {
+        assert!((v - e).abs() <= 1e-9, "{v} vs {e}");
+    }
+}
+
+#[test]
+fn lobpcg_spd_pencil_against_dense() {
+    // A x = lambda B x with B = diag(1 + i/n): the spectrum of B^{-1/2} A B^{-1/2}
+    let a = torus(7, 6);
+    let n = 42;
+    let bd: Vec<f64> = (0..n).map(|i| 1.0 + i as f64 / n as f64).collect();
+    let mut b = vec![0.0; n * n];
+    for i in 0..n {
+        b[i * n + i] = bd[i];
+    }
+    let mut s = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            s[i * n + j] = a[i * n + j] / (bd[i] * bd[j]).sqrt();
+        }
+    }
+    let exact = dense_vals(n, &s);
+    let mut opa = CsrOperator::serial(csr(n, &a), HERM).unwrap();
+    let mut opb = CsrOperator::serial(csr(n, &b), HERM).unwrap();
+    let out = solve(
+        &mut SerialComm,
+        &mut Problem::pencil(&mut opa, &mut opb, BKind::Spd),
+        &lobpcg(5, 1e-9),
+    )
+    .unwrap();
+    for (v, e) in out.result.values.iter().zip(&exact) {
+        assert!((v - e).abs() <= 1e-8, "{v} vs {e}");
+    }
+}
+
+#[test]
+fn lobpcg_semidefinite_pencil_with_block_jacobi() {
+    use lamellar_solvers::eigen::BlockJacobi;
+    let (n, a, b, k, labels) = block_pencil();
+    let exact = block_pencil_reference(n, &b, &k, 24);
+    let mut opa = CsrOperator::serial(csr(n, &a), HERM).unwrap();
+    let mut opb = CsrOperator::serial(csr(n, &b), HERM).unwrap();
+    let mut bj = BlockJacobi::new(&opa, Some(&opb), Some(&labels), 64, 1.0).unwrap();
+    assert_eq!(bj.blocks(), 12);
+    let lmax = exact[23];
+    let opts = lobpcg(5, 1e-10 * lmax);
+    let out = solve(
+        &mut SerialComm,
+        &mut Problem::pencil(&mut opa, &mut opb, BKind::Semidefinite).with_precond(&mut bj),
+        &opts,
+    )
+    .unwrap();
+    for (v, e) in out.result.values.iter().zip(&exact) {
+        assert!((v - e).abs() <= 1e-8 * lmax, "{v} vs {e}");
+    }
+}
+
+#[test]
+fn lobpcg_resume_is_bitwise() {
+    let a = torus(10, 7);
+    let n = 70;
+    let mut op = CsrOperator::serial(csr(n, &a), HERM).unwrap();
+    let opts = EigOpts::new(6, ResidualTol::Absolute(8e-10))
+        .with_method(Method::Lobpcg(LobpcgOpts::new().with_ckpt_every(3)));
+    let mut cks: Vec<(EigCursor<f64>, EigCounts)> = Vec::new();
+    let base = solve_resumable(
+        &mut SerialComm,
+        &mut Problem::standard(&mut op),
+        &opts,
+        None,
+        |_, _, s| {
+            cks.push((s.cursor().clone(), s.counts().clone()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(cks.len() >= 3);
+    for (c, k) in cks.iter().skip(1) {
+        let o = solve_resumable(
+            &mut SerialComm,
+            &mut Problem::standard(&mut op),
+            &opts,
+            Some(Start::new(c.clone(), k.clone())),
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        assert!(o.stats.counts.bitwise_eq(&base.stats.counts));
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&o.result.values), bits(&base.result.values));
+        assert_eq!(
+            bits(o.result.x().unwrap().local().as_slice().unwrap()),
+            bits(base.result.x().unwrap().local().as_slice().unwrap())
+        );
+    }
+}
+
+fn lanczos(nev: usize, tol: f64) -> EigOpts {
+    EigOpts::new(nev, ResidualTol::Absolute(tol)).with_method(Method::Lanczos(LanczosOpts::new()))
+}
+
+#[test]
+fn lanczos_torus_degenerate_and_complex_against_dense() {
+    // the 8 x 6 torus has eigenvalues of multiplicity 2 and 4: found by deflation restarts
+    let a = torus(8, 6);
+    let mut op = CsrOperator::serial(csr(48, &a), HERM).unwrap();
+    let out = solve(
+        &mut SerialComm,
+        &mut Problem::standard(&mut op),
+        &lanczos(7, 1e-9),
+    )
+    .unwrap();
+    let exact = dense_vals(48, &a);
+    for (v, e) in out.result.values.iter().zip(&exact) {
+        assert!((v - e).abs() <= 1e-9, "{v} vs {e}");
+    }
+    assert!(out.result.residuals.iter().all(|&r| r <= 1e-9));
+    assert!(out.stats.counts.deflation_restarts >= 1);
+    let n = 40;
+    let mut h = vec![c64::new(0.0, 0.0); n * n];
+    for i in 0..n {
+        h[i * n + i] = c64::new(2.5, 0.0);
+        let j = (i + 1) % n;
+        let w = c64::from_polar(1.0, 0.3);
+        h[i * n + j] = -w;
+        h[j * n + i] = -w.conj();
+    }
+    let mut op = CsrOperator::serial(csr(n, &h), HERM).unwrap();
+    let out = solve(
+        &mut SerialComm,
+        &mut Problem::standard(&mut op),
+        &lanczos(5, 1e-9),
+    )
+    .unwrap();
+    let exact = dense_vals(n, &h);
+    for (v, e) in out.result.values.iter().zip(&exact) {
+        assert!((v - e).abs() <= 1e-9, "{v} vs {e}");
+    }
+}
+
+#[test]
+fn lanczos_kernel_and_largest() {
+    let mut d: Vec<f64> = vec![0.0; 3];
+    d.extend((0..57).map(|i| 0.01 + 0.05 * i as f64));
+    let n = d.len();
+    let a = qdq(&d);
+    let mut op = CsrOperator::serial(csr(n, &a), HERM).unwrap();
+    let lmax = d.iter().copied().fold(0.0, f64::max);
+    let tol = 1e-10 * lmax;
+    let opts = lanczos(5, tol).with_kernel(Some(KernelTol::Absolute(1e-9 * lmax)));
+    let out = solve(&mut SerialComm, &mut Problem::standard(&mut op), &opts).unwrap();
+    assert_eq!(out.result.kernel_dim, Some(3));
+    let mut sorted = d.clone();
+    sorted.sort_by(f64::total_cmp);
+    for (v, e) in out.result.values.iter().zip(&sorted) {
+        assert!((v - e).abs() <= 1e-9, "{v} vs {e}");
+    }
+    let out = solve(
+        &mut SerialComm,
+        &mut Problem::standard(&mut op),
+        &lanczos(3, tol).with_which(Which::Largest),
+    )
+    .unwrap();
+    for (k, v) in out.result.values.iter().enumerate() {
+        assert!((v - sorted[n - 1 - k]).abs() <= 1e-9);
+    }
+}
+
+#[test]
+fn lanczos_resume_is_bitwise() {
+    let a = torus(10, 7);
+    let n = 70;
+    let mut op = CsrOperator::serial(csr(n, &a), HERM).unwrap();
+    let opts =
+        EigOpts::new(6, ResidualTol::Absolute(8e-10))
+            .with_method(Method::Lanczos(LanczosOpts::new().with_mode(
+                lamellar_solvers::eigen::EigenMode::ThickRestart { ncv: 16 },
+            )));
+    let mut cks: Vec<(EigCursor<f64>, EigCounts)> = Vec::new();
+    let base = solve_resumable(
+        &mut SerialComm,
+        &mut Problem::standard(&mut op),
+        &opts,
+        None,
+        |_, _, s| {
+            cks.push((s.cursor().clone(), s.counts().clone()));
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert!(cks.len() >= 3, "{} boundaries", cks.len());
+    for (c, k) in cks.iter() {
+        let o = solve_resumable(
+            &mut SerialComm,
+            &mut Problem::standard(&mut op),
+            &opts,
+            Some(Start::new(c.clone(), k.clone())),
+            |_, _, _| Ok(()),
+        )
+        .unwrap();
+        assert!(o.stats.counts.bitwise_eq(&base.stats.counts));
+        let bits = |v: &[f64]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&o.result.values), bits(&base.result.values));
+        assert_eq!(
+            bits(o.result.x().unwrap().local().as_slice().unwrap()),
+            bits(base.result.x().unwrap().local().as_slice().unwrap())
+        );
+    }
+}
+
+#[test]
+fn backward_and_absolute_tolerances_agree() {
+    // T1 (e): Backward(r) against Absolute(r ||A||) on one standard case, for every method; ||A|| = 8 on the torus
+    let a = torus(9, 7);
+    let n = 63;
+    let mut op = CsrOperator::serial(csr(n, &a), HERM).unwrap();
+    let exact = dense_vals(n, &a);
+    for m in [
+        Method::ChFsi(ChFsiOpts::new()),
+        Method::Lobpcg(LobpcgOpts::new()),
+        Method::Lanczos(LanczosOpts::new()),
+    ] {
+        let bw = EigOpts::new(6, ResidualTol::Backward(1e-10)).with_method(m.clone());
+        let ab = EigOpts::new(6, ResidualTol::Absolute(8e-10)).with_method(m);
+        let ob = solve(&mut SerialComm, &mut Problem::standard(&mut op), &bw).unwrap();
+        let oa = solve(&mut SerialComm, &mut Problem::standard(&mut op), &ab).unwrap();
+        for ((vb, va), e) in ob.result.values.iter().zip(&oa.result.values).zip(&exact) {
+            assert!(
+                (vb - e).abs() <= 1e-9 && (va - e).abs() <= 1e-9,
+                "{vb} {va} vs {e}"
+            );
+        }
+        let nb = ob.result.norm_est.a;
+        assert!(
+            ob.result
+                .residuals
+                .iter()
+                .zip(&ob.result.values)
+                .all(|(&r, &v)| r <= 1e-10 * (nb + v.abs()))
+        );
+        assert!(oa.result.residuals.iter().all(|&r| r <= 8e-10));
+    }
+}

@@ -57,8 +57,6 @@ const ROW_TASK: usize = 256;
 /// product share the operator's [`Partition`]).
 pub struct CsrOperator<S: Scalar> {
     part: Partition,
-    #[allow(dead_code)] // used by BlockReduction
-    me: usize,
     range: Range<u64>,
     /// local row pointers
     indptr: Vec<usize>,
@@ -317,7 +315,6 @@ impl<S: Scalar> CsrOperator<S> {
         let indptr = local.indptr.iter().map(|&p| p as usize).collect();
         Self {
             part,
-            me,
             range,
             indptr,
             cols,
@@ -362,7 +359,8 @@ impl<S: Scalar> CsrOperator<S> {
         h
     }
 
-    /// Run the local products on the caller's rayon pool (default `false`; it never changes results).
+    /// Run the local products on the caller's rayon pool (default `false`: enable inside `pool.install`; it never
+    /// changes results).
     #[must_use]
     pub fn with_par(mut self, par: bool) -> Self {
         self.par = par;
@@ -407,12 +405,6 @@ impl<S: Scalar> CsrOperator<S> {
     pub fn local_row(&self, i: usize) -> (&[u64], &[S]) {
         let r = self.indptr[i]..self.indptr[i + 1];
         (&self.cols[r.clone()], &self.vals[r])
-    }
-
-    /// The rank of this PE in the operator's team.
-    #[allow(dead_code)] // used by BlockReduction
-    pub(crate) fn me(&self) -> usize {
-        self.me
     }
 
     /// The team (more than one PE).
