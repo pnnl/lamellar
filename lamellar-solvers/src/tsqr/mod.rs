@@ -987,11 +987,29 @@ pub enum RankTol {
     Roundoff,
 }
 
+impl RankTol {
+    /// `Relative` and `Absolute` need a finite tolerance `>= 0` (a NaN would give rank 0 and a negative one rank
+    /// `n` without notice).
+    pub fn validate(&self) -> Result<(), &'static str> {
+        match *self {
+            RankTol::Relative(r) if !(r.is_finite() && r >= 0.0) => {
+                Err("RankTol::Relative: the tolerance must be finite and >= 0")
+            }
+            RankTol::Absolute(a) if !(a.is_finite() && a >= 0.0) => {
+                Err("RankTol::Absolute: the tolerance must be finite and >= 0")
+            }
+            _ => Ok(()),
+        }
+    }
+}
+
 impl<S: Scalar> TallSvd<S> {
     /// The numerical rank: the count of `sigma_i` above the threshold (0 if `sigma_1 = 0`). Local, deterministic.
-    pub fn rank(&self, tol: RankTol) -> usize {
+    /// `InvalidOpts` if the tolerance fails [`RankTol::validate`].
+    pub fn rank(&self, tol: RankTol) -> Result<usize, DenseError> {
+        tol.validate().map_err(DenseError::InvalidOpts)?;
         let Some(&s1) = self.sigma.first() else {
-            return 0;
+            return Ok(0);
         };
         let n = self.sigma.len() as f64;
         let thr = match tol {
@@ -1000,23 +1018,25 @@ impl<S: Scalar> TallSvd<S> {
             RankTol::Roundoff => (self.global_rows as f64).max(n) * f64::EPSILON * s1,
         };
         if s1 == 0.0 {
-            return 0;
+            return Ok(0);
         }
-        self.sigma.iter().filter(|&&s| s > thr).count()
+        Ok(self.sigma.iter().filter(|&&s| s > thr).count())
     }
 
-    /// The null space `V[:, rank..]` (`n x (n - rank)`), or `None` without `V`.
-    pub fn null_space(&self, tol: RankTol) -> Option<Mat<S>> {
-        let v = self.v.as_ref()?;
+    /// The null space `V[:, rank..]` (`n x (n - rank)`), or `None` without `V`. Errors as [`Self::rank`].
+    pub fn null_space(&self, tol: RankTol) -> Result<Option<Mat<S>>, DenseError> {
+        let r = self.rank(tol)?;
+        let Some(v) = self.v.as_ref() else {
+            return Ok(None);
+        };
         let n = v.rows();
-        let r = self.rank(tol);
         let mut out = Mat::zeros(n, n - r);
         for i in 0..n {
             for j in r..n {
                 out.as_mut_slice()[i * (n - r) + (j - r)] = v.get(i, j);
             }
         }
-        Some(out)
+        Ok(Some(out))
     }
 }
 

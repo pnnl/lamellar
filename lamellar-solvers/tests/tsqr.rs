@@ -3,7 +3,7 @@
 use lamellar_solvers::SolverError;
 use lamellar_solvers::c64;
 use lamellar_solvers::comm::{Comm, CommError, SerialComm};
-use lamellar_solvers::dense::{Mat, MatRef, SvdOpts, UNIT_ROUNDOFF as U};
+use lamellar_solvers::dense::{DenseError, Mat, MatRef, SvdOpts, UNIT_ROUNDOFF as U};
 use lamellar_solvers::scalar::Scalar;
 use lamellar_solvers::tsqr::{
     DistTallMat, RankTol, TallRef, TallSvdOpts, TsqrError, TsqrFailure, TsqrOpts, tall_svd, tsqr,
@@ -237,7 +237,7 @@ fn rank_roundoff_matches_numpy() {
     for (x, y) in s[0].sigma.iter().zip(&sig) {
         assert!((x - y).abs() <= 1e-15 * y, "{x} {y}");
     }
-    assert_eq!(s[0].rank(RankTol::Roundoff), 2);
+    assert_eq!(s[0].rank(RankTol::Roundoff).unwrap(), 2);
 }
 
 #[test]
@@ -370,10 +370,22 @@ fn tall_svd_rank_null_space() {
         (s, u)
     });
     let s = &out[0].0;
-    assert_eq!(s.rank(RankTol::Relative(1e-11)), 3);
-    assert_eq!(s.rank(RankTol::Roundoff), 3);
+    assert_eq!(s.rank(RankTol::Relative(1e-11)).unwrap(), 3);
+    assert_eq!(s.rank(RankTol::Roundoff).unwrap(), 3);
+    // invalid tolerances are errors, not rank 0 or n
+    for t in [
+        RankTol::Relative(f64::NAN),
+        RankTol::Relative(-1.0),
+        RankTol::Absolute(f64::INFINITY),
+        RankTol::Absolute(-0.5),
+    ] {
+        assert!(t.validate().is_err());
+        assert!(matches!(s.rank(t), Err(DenseError::InvalidOpts(_))), "{t:?}");
+        assert!(s.null_space(t).is_err());
+    }
+    assert_eq!(s.rank(RankTol::Absolute(0.0)).unwrap(), 3);
     assert_eq!(s.global_rows, m as u64);
-    let ns = s.null_space(RankTol::Relative(1e-11)).unwrap();
+    let ns = s.null_space(RankTol::Relative(1e-11)).unwrap().unwrap();
     assert_eq!((ns.rows(), ns.cols()), (n, 3));
     // A N = 0 to rounding
     let mut an = 0.0f64;
@@ -482,5 +494,5 @@ fn serial_comm_and_views() {
         .unwrap()
         .result;
     assert_eq!(s.sigma, vec![0.0; 4]);
-    assert_eq!(s.rank(RankTol::Relative(1e-11)), 0);
+    assert_eq!(s.rank(RankTol::Relative(1e-11)).unwrap(), 0);
 }
