@@ -114,7 +114,7 @@ impl UcxBarrier {
             num_pes,
             my_pe,
             buffer: full_buffer,
-            sub_buffer: sub_buffer,
+            sub_buffer,
             sub_last_seen: Mutex::new(vec![0u32; num_pes * 2]),
         }
     }
@@ -604,31 +604,17 @@ impl UcxWorld {
     }
 
     pub(crate) fn atomic_avail<T: 'static>(&self) -> bool {
+        // 32- and 64-bit integers (UCP_FEATURE_AMO32/AMO64); 8- and 16-bit types and everything else are not.
         let id = std::any::TypeId::of::<T>();
-
-        if id == std::any::TypeId::of::<u8>() {
-            false
-        } else if id == std::any::TypeId::of::<u16>() {
-            false
-        } else if id == std::any::TypeId::of::<u32>() {
-            true
-        } else if id == std::any::TypeId::of::<u64>() {
-            true
-        } else if id == std::any::TypeId::of::<i8>() {
-            false
-        } else if id == std::any::TypeId::of::<i16>() {
-            false
-        } else if id == std::any::TypeId::of::<i32>() {
-            true
-        } else if id == std::any::TypeId::of::<i64>() {
-            true
-        } else if id == std::any::TypeId::of::<usize>() {
-            true
-        } else if id == std::any::TypeId::of::<isize>() {
-            true
-        } else {
-            false
-        }
+        [
+            std::any::TypeId::of::<u32>(),
+            std::any::TypeId::of::<u64>(),
+            std::any::TypeId::of::<i32>(),
+            std::any::TypeId::of::<i64>(),
+            std::any::TypeId::of::<usize>(),
+            std::any::TypeId::of::<isize>(),
+        ]
+        .contains(&id)
     }
 
     pub(crate) fn atomic_op_avail<T: 'static>(&self, op: AtomicOpType) -> bool {
@@ -714,7 +700,7 @@ impl UcxWorld {
     fn initial_alloc(
         exchange_buffer: bool,
         context: &Arc<Context>,
-        endpoints: &Vec<Arc<Endpoint>>,
+        endpoints: &[Arc<Endpoint>],
         extra_shards: &Arc<Vec<Shard>>,
         worker: &Arc<Worker>,
         pmi: Arc<dyn Pmi>,
@@ -823,7 +809,7 @@ impl UcxWorld {
 
         let mem = MemoryHandle {
             addr: mem_handle.addr,
-            size: size,
+            size,
             inner: mem_handle.clone(),
         };
         // SAFETY: `mem.addr..mem.addr + mem.size` is the segment registered just above and is live; byte writes need
@@ -845,7 +831,7 @@ impl UcxWorld {
             Arc::new(same_node_segments),
             context.clone(),
             worker.clone(),
-            endpoints.clone(),
+            endpoints.to_vec(),
             extra_shards.clone(),
             true, // exchange/barrier buffers are ordering-critical: pinned to shard 0
             buffer_keys.clone(),
@@ -1002,7 +988,7 @@ impl UcxWorld {
                 &self.extra_shards,
                 // &self.pmi,
                 &self.barrier.as_ref().unwrap().lock().unwrap(),
-                &self.exchange_buffer.as_ref().unwrap(),
+                self.exchange_buffer.as_ref().unwrap(),
                 token,
             )
             .unwrap();
@@ -1028,7 +1014,7 @@ impl UcxWorld {
 
         let mem = MemoryHandle {
             addr: mem_handle.addr,
-            size: size,
+            size,
             inner: mem_handle.clone(),
         };
 
@@ -1073,13 +1059,13 @@ impl UcxWorld {
                 &self.extra_shards,
                 pes,
                 &self.barrier.as_ref().unwrap().lock().unwrap(),
-                &self.exchange_buffer.as_ref().unwrap(),
+                self.exchange_buffer.as_ref().unwrap(),
             )
             .unwrap();
 
         let mem = MemoryHandle {
             addr: mem_handle.addr,
-            size: size,
+            size,
             inner: mem_handle.clone(),
         };
 
@@ -1292,7 +1278,7 @@ impl UcxWorld {
 
 #[cfg(feature = "enable-on-node-shmem")]
 fn build_same_node_segments(
-    same_node_pes: &Vec<bool>,
+    same_node_pes: &[bool],
     job_id: usize,
     size: usize,
     align: usize,
@@ -1652,7 +1638,7 @@ impl UcxAlloc {
         Ok(alloc)
     }
     pub(crate) fn start(&self) -> usize {
-        self.mem.addr.into()
+        self.mem.addr
     }
     /// This PE's whole local registered range (what `as_mut_slice` covers, including the ref-count trailer) as a raw
     /// pointer and byte length, for code that must not hold a reference over memory that peers write by RDMA.
@@ -2199,7 +2185,7 @@ impl UcxAlloc {
         offset: usize,
         dst_addr: &mut [T],
     ) -> Option<(usize, usize, &RKey)> {
-        let shard = self.shard_idx_sized(pe, dst_addr.len() * std::mem::size_of::<T>(), true);
+        let shard = self.shard_idx_sized(pe, std::mem::size_of_val(dst_addr), true);
         let offset = offset * std::mem::size_of::<T>();
         trace!(target: "ucx",
             "get_inner pe {} offset {} dst_addr len {} * size_of T {} total bytes {}, alloc local size {}",
@@ -2207,17 +2193,17 @@ impl UcxAlloc {
             offset,
             dst_addr.len(),
             std::mem::size_of::<T>(),
-            dst_addr.len() * std::mem::size_of::<T>(),
+            std::mem::size_of_val(dst_addr),
             self.num_bytes(),
         );
-        assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
+        assert!(offset + std::mem::size_of_val(dst_addr) <= self.num_bytes());
         if pe == self.my_pe {
             // SAFETY: local get: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the source lies in this PE's allocation; dst_addr is a live exclusive slice.
             unsafe {
                 std::ptr::copy(
                     (self.start() + offset) as *const u8,
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 )
             };
             return None;
@@ -2229,7 +2215,7 @@ impl UcxAlloc {
                 std::ptr::copy(
                     addr.as_ptr::<u8>(),
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return None;
@@ -2991,9 +2977,9 @@ impl Drop for UcxAlloc {
                         .retain(|(a, _)| a.mem.inner.addr != self.mem.inner.addr);
                 }
                 if fabric_ref_count == 1 {
-                    let mem_handles_count = Arc::strong_count(&mem_handles);
+                    let mem_handles_count = Arc::strong_count(mem_handles);
                     let mem_handle_count = Arc::strong_count(&self.mem.inner);
-                    let remote_keys_count = Arc::strong_count(&remote_keys);
+                    let remote_keys_count = Arc::strong_count(remote_keys);
                     debug!(
                         "Dropping UCX alloc:  mem_handles_count: {}, mem_handle_count: {}, remote_keys_count: {}",
                         mem_handles_count, mem_handle_count, remote_keys_count
@@ -3005,11 +2991,13 @@ impl Drop for UcxAlloc {
                 if rt_ref_cnt == 1 {
                     debug!(target: "ucx", "Dropping UCX rt-alloc: {:?}", self);
                     //last rt reference, free from alloc table
-                    rt_alloc_table.free(*addr).expect(&format!(
-                        "[{:?}] Error removing from runtime alloc table {:x}",
-                        std::thread::current().id(),
-                        addr
-                    ));
+                    rt_alloc_table.free(*addr).unwrap_or_else(|e| {
+                        panic!(
+                            "[{:?}] Error removing from runtime alloc table {:x}: {e:?}",
+                            std::thread::current().id(),
+                            addr
+                        )
+                    });
                 }
                 if fabric_ref_count == 3 {
                     debug!(target: "ucx", "Dropping UCX alloc (from RT): {:?}", self);

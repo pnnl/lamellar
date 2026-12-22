@@ -78,6 +78,7 @@ static MEMREGION_CNT: AtomicUsize = AtomicUsize::new(0);
 impl MemoryHandle {
     #[inline]
     pub(crate) fn as_slice<T>(&self) -> &[T] {
+        // SAFETY: `addr..addr + size` lies inside the registered allocation that `inner` keeps mapped for as long as `self` lives, and the length is rounded down to whole `T`s. The only caller is the `unsafe fn UcxAlloc::as_slice`, whose contract covers the element type (alignment) and aliasing with remote writes.
         unsafe {
             std::slice::from_raw_parts(self.addr as *const T, self.size / std::mem::size_of::<T>())
         }
@@ -106,7 +107,9 @@ pub(crate) struct MemoryHandleInner {
     ext_ref_cnts: Option<[AtomicUsize; 2]>,
 }
 
+// SAFETY: the handle is an opaque UCP memory handle; UCP is initialised with `UCS_THREAD_MODE_MULTI` workers and `mt_workers_shared`, so it may be used and unmapped from any thread, and the ref counts are atomics.
 unsafe impl Send for MemoryHandleInner {}
+// SAFETY: as for `Send` above.
 unsafe impl Sync for MemoryHandleInner {}
 
 impl PartialEq for MemoryHandleInner {
@@ -138,6 +141,7 @@ impl MemoryHandleInner {
     pub(crate) fn ref_cnt_ptr(&self, offset: usize, idx: usize) -> *const AtomicUsize {
         match &self.ext_ref_cnts {
             Some(cnts) => &raw const cnts[idx],
+            // SAFETY: `offset` is the ref-count offset the allocation was laid out with (`calc_alloc_padding_size_align` puts it after the data, padded to `AtomicUsize` alignment), so it lies inside the mapping, which `self` keeps alive.
             None => unsafe { self.as_ptr().add(offset).cast::<AtomicUsize>() },
         }
     }
@@ -164,6 +168,7 @@ impl MemoryHandleInner {
             exported_memh_buffer: std::ptr::null_mut(),
         };
         let mut handle = MaybeUninit::uninit();
+        // SAFETY: `params` describes a range the caller owns and keeps alive for the registration (this fn's contract), and `handle` is a valid out-pointer.
         let status = unsafe { ucp_mem_map(context.handle, &raw const params, handle.as_mut_ptr()) };
         assert_eq!(
             status,
@@ -171,6 +176,7 @@ impl MemoryHandleInner {
             "ucp_mem_map could not register {size} bytes at {addr:p} (status {status:?})"
         );
         Arc::new(MemoryHandleInner {
+            // SAFETY: `ucp_mem_map` returned `UCS_OK` (asserted above), so it initialised `handle`.
             handle: unsafe { handle.assume_init() },
             addr: addr as usize,
             context: context.clone(),
@@ -197,8 +203,10 @@ impl MemoryHandleInner {
             exported_memh_buffer: std::ptr::null_mut(),
         };
         let mut handle = MaybeUninit::uninit();
+        // SAFETY: `params` describes the caller's existing mapping of `size` bytes, and `handle` is a valid out-pointer.
         let status = unsafe { ucp_mem_map(context.handle, &raw const params, handle.as_mut_ptr()) };
         assert_eq!(status, ucs_status_t::UCS_OK);
+        // SAFETY: `ucp_mem_map` returned `UCS_OK` (asserted above), so it initialised `handle`.
         let handle = unsafe { handle.assume_init() };
         let mut attr = ucp_mem_attr_t {
             field_mask: (ucp_mem_attr_field::UCP_MEM_ATTR_FIELD_ADDRESS
@@ -208,6 +216,7 @@ impl MemoryHandleInner {
             address: std::ptr::null_mut(),
             mem_type: ucs_memory_type::UCS_MEMORY_TYPE_HOST,
         };
+        // SAFETY: `handle` is the live memory handle mapped above and `attr` is a valid, initialised out-struct.
         let status = unsafe { ucp_mem_query(handle, &raw mut attr) };
         assert_eq!(status, ucs_status_t::UCS_OK);
 
@@ -232,8 +241,10 @@ impl MemoryHandleInner {
             exported_memh_buffer: std::ptr::null_mut(),
         };
         let mut handle = MaybeUninit::uninit();
+        // SAFETY: `params` asks UCP to allocate `size` bytes itself (`UCP_MEM_MAP_ALLOCATE`, no address), and `handle` is a valid out-pointer.
         let status = unsafe { ucp_mem_map(context.handle, &raw const params, handle.as_mut_ptr()) };
         assert_eq!(status, ucs_status_t::UCS_OK);
+        // SAFETY: `ucp_mem_map` returned `UCS_OK` (asserted above), so it initialised `handle`.
         let handle = unsafe { handle.assume_init() };
         let mut attr = ucp_mem_attr_t {
             field_mask: (ucp_mem_attr_field::UCP_MEM_ATTR_FIELD_ADDRESS
@@ -243,6 +254,7 @@ impl MemoryHandleInner {
             address: std::ptr::null_mut(),
             mem_type: ucs_memory_type::UCS_MEMORY_TYPE_HOST,
         };
+        // SAFETY: `handle` is the live memory handle mapped above and `attr` is a valid, initialised out-struct.
         let status = unsafe { ucp_mem_query(handle, &raw mut attr) };
         assert_eq!(status, ucs_status_t::UCS_OK);
 
@@ -258,6 +270,7 @@ impl MemoryHandleInner {
     pub(crate) fn pack(&self) -> RKeyBuffer {
         let mut buf = MaybeUninit::uninit();
         let mut len = MaybeUninit::uninit();
+        // SAFETY: `self.handle` is this region's live memory handle on `self.context`, and `buf`/`len` are valid out-pointers.
         let status = unsafe {
             ucp_rkey_pack(
                 self.context.handle,
@@ -268,6 +281,7 @@ impl MemoryHandleInner {
         };
         assert_eq!(status, ucs_status_t::UCS_OK);
         RKeyBuffer {
+            // SAFETY: `ucp_rkey_pack` returned `UCS_OK` (asserted above), so it initialised `buf` and `len`.
             buf: unsafe { buf.assume_init() },
             len: unsafe { len.assume_init() },
         }
@@ -337,6 +351,7 @@ impl MemoryHandleInner {
 
         for pe in pes {
             // println!("PE {}: Putting to PE {} in exchange_key_sub_alloc", exchange_buffer.my_pe, pe);
+            // SAFETY: `address_and_key` outlives the put: the `wait_rma` below completes every put before it is dropped, and the destination slot is this PE's own slot of the exchange buffer.
             unsafe {
                 exchange_buffer.put_inner(
                     *pe,
@@ -401,6 +416,7 @@ impl MemoryHandleInner {
         // pmi.barrier(false).expect("PMI Barrier failed");
         barrier.barrier();
         for pe in 0..exchange_buffer.num_pes {
+            // SAFETY: `address_and_key` outlives the put: the `wait_rma` below completes every put before it is dropped, and the destination slot is this PE's own slot of the exchange buffer.
             unsafe {
                 exchange_buffer.put_inner(
                     pe,
@@ -452,6 +468,7 @@ impl Drop for MemoryHandleInner {
         trace!(target: "drop", "begin drop MemoryHandleInner");
         debug!("Dropping MemoryHandleInner {:x}", self.addr);
         // println!("dropping MemoryHandleInner {:x}", self.addr);
+        // SAFETY: `self.handle` was mapped on `self.context`, which this struct keeps alive, and it is unmapped exactly once, here.
         unsafe { ucp_mem_unmap(self.context.handle, self.handle) };
         trace!(target: "drop", "end drop MemoryHandleInner");
     }
@@ -463,13 +480,16 @@ pub(crate) struct RKey {
     pub(crate) handle: ucp_rkey_h,
 }
 
+// SAFETY: an unpacked rkey is read-only once created and UCP is initialised for multi-threaded use (`UCS_THREAD_MODE_MULTI`).
 unsafe impl Send for RKey {}
+// SAFETY: as for `Send` above.
 unsafe impl Sync for RKey {}
 
 impl RKey {
     /// Create remote access key from packed buffer.
     pub(crate) fn unpack(endpoint: &Endpoint, rkey_buffer: &[u8]) -> Self {
         let mut handle = MaybeUninit::uninit();
+        // SAFETY: `endpoint.handle` is a live endpoint, `rkey_buffer` is a packed key received from the peer, and `handle` is a valid out-pointer.
         let status = unsafe {
             ucp_ep_rkey_unpack(
                 endpoint.handle,
@@ -480,6 +500,7 @@ impl RKey {
         assert_eq!(status, ucs_status_t::UCS_OK);
         // println!("unpacked rkey: {:?}", unsafe { handle.assume_init() });
         RKey {
+            // SAFETY: `ucp_ep_rkey_unpack` returned `UCS_OK` (asserted above), so it initialised `handle`.
             handle: unsafe { handle.assume_init() },
         }
     }
@@ -488,6 +509,7 @@ impl RKey {
 impl Drop for RKey {
     fn drop(&mut self) {
         trace!(target: "drop", "begin drop RKey");
+        // SAFETY: `self.handle` was unpacked once in `unpack` and is destroyed exactly once, here.
         unsafe { ucp_rkey_destroy(self.handle) }
         trace!(target: "drop", "end drop RKey");
     }

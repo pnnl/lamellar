@@ -1,6 +1,5 @@
 {
  "clippy::arc_with_non_send_sync|src/lamellae/ucx_basic_lamellae": 1,
- "clippy::cast_possible_truncation|src/lamellae/ucc": 6,
  "clippy::cast_possible_truncation|src/lamellae/ucx_basic_lamellae": 5,
  "clippy::cast_possible_wrap|src/lamellae/ucx_basic_lamellae": 1,
  "clippy::cast_ptr_alignment|src/lamellae/ucx_basic_lamellae": 1,
@@ -23,9 +22,8 @@
  "clippy::too_many_arguments|src/lamellae/ucx_basic_lamellae": 2,
  "clippy::type_complexity|src/lamellae/ucx_basic_lamellae": 5,
  "clippy::undocumented_unsafe_blocks|src/lamellae/comm": 9,
- "clippy::undocumented_unsafe_blocks|src/lamellae/ucc": 37,
+ "clippy::undocumented_unsafe_blocks|src/lamellae/ucc": 25,
  "clippy::undocumented_unsafe_blocks|src/lamellae/ucx_basic_lamellae": 136,
- "clippy::undocumented_unsafe_blocks|src/lamellae/ucx_common": 2,
  "clippy::unnecessary_cast|src/lamellae/ucx_basic_lamellae": 4,
  "clippy::unwrap_used|src/lamellae/ucc": 6,
  "clippy::unwrap_used|src/lamellae/ucx_basic_lamellae": 118,
