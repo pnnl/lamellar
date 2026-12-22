@@ -283,7 +283,7 @@ fn tsqr_splits_real_and_complex() {
         run_with(low_rank::<f64>(900, 6, 3, 13), 900, 6, o.clone(), chunk);
         run_with(low_rank::<c64>(900, 6, 2, 15), 900, 6, o, chunk);
     }
-    // more columns than rows globally (m = 5 < n = 8): R^H R = A^H A, identical on every PE
+    // more columns than rows globally (m = 5 < n = 8): R is 5 x 8, R^H R = A^H A, identical on every PE
     let a = Arc::new(rand_mat::<c64>(5, 8, 11));
     let a2 = a.clone();
     let rs = sim(3, move |c| {
@@ -292,7 +292,8 @@ fn tsqr_splits_real_and_complex() {
             .result;
         f.r().clone()
     });
-    let e: Vec<c64> = gram(rs[0].as_slice(), 8, 8)
+    assert_eq!((rs[0].rows(), rs[0].cols()), (5, 8));
+    let e: Vec<c64> = gram(rs[0].as_slice(), 5, 8)
         .iter()
         .zip(&gram(&a, 5, 8))
         .map(|(x, y)| *x - *y)
@@ -631,12 +632,10 @@ fn local_views_and_raw_slices() {
     assert_eq!(o.get(1, 1), 7.0);
 }
 
-/// Wide input (`m < n` globally) pins the convention: `p = min(m, n)` meaningful rows of `R` / columns of `Q` and `U`,
-/// held in the uniform `n x n` / `local_rows x n` shapes. `R` (`n x n`) has exact zero rows from `m` on, so its first
-/// `p` rows are the economy `R` (LAPACK, numpy `mode='reduced'`); `Q`'s columns from `m` on are exact zeros;
-/// `tall_svd` gives `n` singular values (the last `n - p` negligible), a full `n x n` `V` (whose last columns span the
-/// null space), and `U` whose first `p` columns are the economy `U`. The local dense `qr` / `svd` return the economy
-/// shapes themselves.
+/// Wide input (`m < n` globally) pins the economy convention, `p = min(m, n)` everywhere (LAPACK, numpy
+/// `mode='reduced'` / `full_matrices=False`): `R` `p x n`, `Q` `local_rows x p` (`tsqr_inplace` sets `cols = p`),
+/// `apply_q` / `apply_qh` on `p`-row matrices, `tall_svd` `p` values, `U` `local_rows x p`, `V` `n x p`; the local
+/// dense `qr` / `svd` give the same shapes.
 #[test]
 fn wide_input_convention() {
     let (m, n) = (3usize, 5usize);
@@ -647,14 +646,39 @@ fn wide_input_convention() {
     let (a2, off2) = (a.clone(), off.clone());
     let out = sim(4, move |c| {
         let me = c.rank();
+        let lr = off2[me + 1] - off2[me];
         let opts = TsqrOpts::new();
-        let f = tsqr(c, local(&a2, n, &off2, me), &opts).unwrap().result;
+        let mine = local(&a2, n, &off2, me);
+        let f = tsqr(c, mine.clone(), &opts).unwrap().result;
+        assert_eq!((f.cols(), f.q_cols()), (n, p));
         let q = f.form_q().unwrap();
-        let mut inpl = local(&a2, n, &off2, me);
+        assert_eq!((q.cols(), q.local_rows()), (p, lr));
+        // form_q_into wants local_rows * p
+        let mut buf = vec![0.0f64; lr * n + 1];
+        assert!(f.form_q_into(&mut buf).is_err());
+        let mut buf = vec![0.0f64; lr * p];
+        f.form_q_into(&mut buf).unwrap();
+        assert!(lamellar_solvers::scalar::slices_bits_eq(
+            &buf,
+            q.local().as_slice().unwrap()
+        ));
+        // apply_q takes p x k; apply_q(I_p) = Q; apply_qh(A) = R (p x n)
+        let id = Mat::<f64>::identity(p);
+        let mut aq = vec![0.0f64; lr * p];
+        f.apply_q(id.as_ref(), &mut aq).unwrap();
+        assert!(lamellar_solvers::scalar::slices_bits_eq(
+            &aq,
+            q.local().as_slice().unwrap()
+        ));
+        assert!(
+            f.apply_q(Mat::<f64>::identity(n).as_ref(), &mut aq)
+                .is_err()
+        );
+        let qh = f.apply_qh(c, mine.local()).unwrap();
+        assert_eq!((qh.rows(), qh.cols()), (p, n));
+        let mut inpl = mine.clone();
         let r2 = tsqr_inplace(c, &mut inpl, &opts).unwrap().result;
-        let r3 = tsqr_r(c, local(&a2, n, &off2, me).as_tall_ref(), &opts)
-            .unwrap()
-            .result;
+        let r3 = tsqr_r(c, mine.as_tall_ref(), &opts).unwrap().result;
         assert!(lamellar_solvers::scalar::slices_bits_eq(
             r2.as_slice(),
             f.r().as_slice()
@@ -663,91 +687,91 @@ fn wide_input_convention() {
             r3.as_slice(),
             f.r().as_slice()
         ));
-        assert_eq!(inpl.cols(), n);
+        assert_eq!(inpl.cols(), p);
         assert!(lamellar_solvers::scalar::slices_bits_eq(
             inpl.local().as_slice().unwrap(),
             q.local().as_slice().unwrap()
         ));
         let o = TallSvdOpts::new().with_compute_u(true).with_keep_r(true);
-        let s = tall_svd(c, local(&a2, n, &off2, me), &o).unwrap().result;
-        (f.r().clone(), q.into_local(), s)
+        let s = tall_svd(c, mine, &o).unwrap().result;
+        (f.r().clone(), q.into_local(), s, qh)
     });
     let r = &out[0].0;
-    // R: n x n, rows p.. exactly zero, R^H R = A^H A
-    assert_eq!((r.rows(), r.cols()), (n, n));
-    assert!((p..n).all(|i| r.row(i).iter().all(|&x| x == 0.0)));
-    let e: Vec<f64> = gram(r.as_slice(), n, n)
+    // R: p x n upper trapezoidal, R^H R = A^H A
+    assert_eq!((r.rows(), r.cols()), (p, n));
+    assert!((0..p).all(|i| (0..i).all(|j| r.get(i, j) == 0.0)));
+    let e: Vec<f64> = gram(r.as_slice(), p, n)
         .iter()
         .zip(&gram(&a, m, n))
         .map(|(x, y)| x - y)
         .collect();
     assert!(fro(&e) <= 1e-14 * fro(&a).powi(2));
-    // Q: m x n, columns p.. exactly zero, the first p orthonormal, A = Q R
+    // Q: m x p orthonormal, A = Q R, Q^H A = R
     let q: Vec<f64> = out.iter().flat_map(|o| o.1.iter().copied()).collect();
-    assert_eq!(q.len(), m * n);
-    assert!((0..m).all(|i| (p..n).all(|j| q[i * n + j] == 0.0)));
-    let mut qq = gram(&q, m, n);
+    assert_eq!(q.len(), m * p);
+    let mut qq = gram(&q, m, p);
     for i in 0..p {
-        qq[i * n + i] -= 1.0;
+        qq[i * p + i] -= 1.0;
     }
     assert!(fro(&qq) <= 1e-14, "Q orth {:e}", fro(&qq));
     let mut res = 0.0f64;
     for i in 0..m {
         for j in 0..n {
-            let x: f64 = (0..n).map(|l| q[i * n + l] * r.get(l, j)).sum();
+            let x: f64 = (0..p).map(|l| q[i * p + l] * r.get(l, j)).sum();
             res += (x - a[i * n + j]).powi(2);
         }
     }
     assert!(res.sqrt() <= 1e-14 * fro(&a));
-    // the local dense kernels return the economy shapes: Q m x p, R p x n, p singular values
+    let d: Vec<f64> = out[0]
+        .3
+        .as_slice()
+        .iter()
+        .zip(r.as_slice())
+        .map(|(x, y)| x - y)
+        .collect();
+    assert!(fro(&d) <= 1e-14 * fro(&a));
+    // the local dense kernels: the same economy shapes
     let am = MatRef::from_slice(m, n, &a).unwrap();
     let (dq, dr) = lamellar_solvers::dense::qr(am).unwrap();
     assert_eq!((dq.rows(), dq.cols(), dr.rows(), dr.cols()), (m, p, p, n));
     let ds = lamellar_solvers::dense::svd(am, &SvdOpts::new()).unwrap();
     assert_eq!(ds.sigma.len(), p);
-    assert_eq!(ds.u.as_ref().map(|u| (u.rows(), u.cols())), Some((m, p)));
-    assert_eq!(ds.v.as_ref().map(|v| (v.rows(), v.cols())), Some((n, p)));
-    // tall_svd: n values, the first p equal to the economy SVD's, the rest negligible
+    // tall_svd: p values (equal to the dense SVD's), V n x p, U m x p, R p x n
     let s = &out[0].2;
-    assert_eq!(s.sigma.len(), n);
+    assert_eq!(s.sigma.len(), p);
+    assert_eq!(s.cols(), n);
     let s1 = s.sigma[0];
     assert!((0..p).all(|i| (s.sigma[i] - ds.sigma[i]).abs() <= 1e-14 * s1));
-    assert!(s.sigma[p..].iter().all(|&x| x <= 1e-14 * s1));
-    assert_eq!(s.rank(RankTol::Roundoff).unwrap(), p);
-    assert_eq!(s.rank(RankTol::Relative(RANK_RTOL)).unwrap(), p);
-    // V: n x n orthonormal; its last n - p columns are the null space of A
+    assert!(lamellar_solvers::scalar::slices_bits_eq(
+        s.r.as_ref().unwrap().as_slice(),
+        r.as_slice()
+    ));
     let v = s.v.as_ref().unwrap();
-    assert_eq!((v.rows(), v.cols()), (n, n));
-    let ns = s.null_space(RankTol::Roundoff).unwrap().unwrap();
-    assert_eq!((ns.rows(), ns.cols()), (n, n - p));
-    let mut an = 0.0f64;
-    for i in 0..m {
-        for j in 0..n - p {
-            let x: f64 = (0..n).map(|k| a[i * n + k] * ns.get(k, j)).sum();
-            an += x * x;
-        }
-    }
-    assert!(an.sqrt() <= 1e-14 * fro(&a));
-    // U: local_rows x n per PE; the first p columns are the economy U (orthonormal, A = U_p S_p V_p^H)
+    assert_eq!((v.rows(), v.cols()), (n, p));
     let u: Vec<f64> = out
         .iter()
-        .flat_map(|o| o.2.u.as_ref().unwrap().local().to_mat().into_vec())
+        .flat_map(|o| {
+            let ub = o.2.u().unwrap();
+            assert_eq!(ub.cols(), p);
+            ub.to_mat().into_vec()
+        })
         .collect();
-    assert_eq!(u.len(), m * n);
-    let mut uu = gram(&u, m, n);
+    assert_eq!(u.len(), m * p);
+    let mut uu = gram(&u, m, p);
     for i in 0..p {
-        uu[i * n + i] -= 1.0;
+        uu[i * p + i] -= 1.0;
     }
-    let up: f64 = (0..p)
-        .flat_map(|i| (0..p).map(move |j| (i, j)))
-        .map(|(i, j)| uu[i * n + j].powi(2))
-        .sum();
-    assert!(up.sqrt() <= 1e-14, "U_p orth {:e}", up.sqrt());
+    assert!(fro(&uu) <= 1e-14, "U orth {:e}", fro(&uu));
+    let mut vv = gram(v.as_slice(), n, p);
+    for i in 0..p {
+        vv[i * p + i] -= 1.0;
+    }
+    assert!(fro(&vv) <= 1e-14, "V orth {:e}", fro(&vv));
     let mut res = 0.0f64;
     for i in 0..m {
         for j in 0..n {
             let x: f64 = (0..p)
-                .map(|k| u[i * n + k] * s.sigma[k] * v.get(j, k))
+                .map(|k| u[i * p + k] * s.sigma[k] * v.get(j, k))
                 .sum();
             res += (x - a[i * n + j]).powi(2);
         }
@@ -766,6 +790,73 @@ fn wide_input_convention() {
                 .all(|(x, y)| x.to_bits() == y.to_bits())
         );
     }
+}
+
+/// `null_space` on wide input spans the whole null space (`n - rank` columns, beyond the economy `V`): full-rank
+/// wide (rank m) and rank-deficient wide (rank < m), real and complex, with and without `V`.
+#[test]
+fn wide_null_space() {
+    fn check<S: Scalar>(a: Vec<S>, m: usize, n: usize, rank: usize) {
+        let a = Arc::new(a);
+        let a2 = a.clone();
+        let off = vec![0usize, 2, 2, m];
+        let out = sim(3, move |c| {
+            let me = c.rank();
+            let s = tall_svd(c, local(&a2, n, &off, me), &TallSvdOpts::new())
+                .unwrap()
+                .result;
+            let s2 = tall_svd(
+                c,
+                local(&a2, n, &off, me),
+                &TallSvdOpts::new().with_svd(SvdOpts::new().with_compute_v(false)),
+            )
+            .unwrap()
+            .result;
+            assert!(s2.null_space(RankTol::Roundoff).unwrap().is_none());
+            s
+        });
+        let s = &out[0];
+        assert_eq!(s.sigma.len(), m.min(n));
+        assert_eq!(s.rank(RankTol::Relative(RANK_RTOL)).unwrap(), rank);
+        assert_eq!(s.rank(RankTol::Roundoff).unwrap(), rank);
+        let ns = s.null_space(RankTol::Relative(RANK_RTOL)).unwrap().unwrap();
+        assert_eq!((ns.rows(), ns.cols()), (n, n - rank));
+        // orthonormal, A N = 0, and orthogonal to the kept columns of V
+        let k = n - rank;
+        let mut nn = gram(ns.as_slice(), n, k);
+        for i in 0..k {
+            nn[i * k + i] -= S::one();
+        }
+        assert!(fro(&nn) <= 1e-13, "N orth {:e}", fro(&nn));
+        let mut an = vec![S::zero(); m * k];
+        for i in 0..m {
+            for j in 0..k {
+                an[i * k + j] = (0..n).fold(S::zero(), |t, l| t + a[i * n + l] * ns.get(l, j));
+            }
+        }
+        assert!(fro(&an) <= 1e-13 * fro(&a), "A N {:e}", fro(&an));
+        let v = s.v.as_ref().unwrap();
+        let mut vn = 0.0f64;
+        for i in 0..rank {
+            for j in 0..k {
+                let x = (0..n).fold(S::zero(), |t, l| t + v.get(l, i).conj() * ns.get(l, j));
+                vn += x.abs2();
+            }
+        }
+        assert!(vn.sqrt() <= 1e-13);
+        // the same bits on every PE
+        for o in &out {
+            let o = o.null_space(RankTol::Relative(RANK_RTOL)).unwrap().unwrap();
+            assert!(lamellar_solvers::scalar::slices_bits_eq(
+                o.as_slice(),
+                ns.as_slice()
+            ));
+        }
+    }
+    check(rand_mat::<f64>(4, 7, 61), 4, 7, 4);
+    check(low_rank::<f64>(5, 8, 2, 63), 5, 8, 2);
+    check(rand_mat::<c64>(3, 6, 65), 3, 6, 3);
+    check(low_rank::<c64>(4, 9, 3, 67), 4, 9, 3);
 }
 
 /// `TallSvd::u()` views this PE's rows of U without a copy, `into_u()` moves them out as a `Mat`, and

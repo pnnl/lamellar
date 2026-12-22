@@ -281,6 +281,26 @@ fn rotate<S: Scalar>(ci: &mut [S], cj: &mut [S], c: f64, s: f64, e: S) {
     }
 }
 
+/// The orthogonal complement of the orthonormal columns of `v` (`n x p`, `p <= n`): an `n x (n - p)` matrix with
+/// orthonormal columns, orthogonal to those of `v` (unit vectors orthogonalised twice, as [`complete`]).
+/// Deterministic.
+pub(crate) fn orth_complement<S: Scalar>(v: &Mat<S>) -> Mat<S> {
+    let (n, p) = (v.rows(), v.cols());
+    let mut cols: Vec<Vec<S>> = (0..p)
+        .map(|j| (0..n).map(|i| v.get(i, j)).collect())
+        .collect();
+    cols.extend((p..n).map(|_| vec![S::zero(); n]));
+    let zero: Vec<usize> = (p..n).collect();
+    complete(&mut cols, &zero, n);
+    let mut out = Mat::zeros(n, n - p);
+    for (jj, col) in cols[p..].iter().enumerate() {
+        for (i, &x) in col.iter().enumerate() {
+            out.as_mut_slice()[i * (n - p) + jj] = x;
+        }
+    }
+    out
+}
+
 /// Replace the columns listed in `zero` by unit vectors orthogonalised (two passes) against every other column, so
 /// that the set is orthonormal.
 fn complete<S: Scalar>(cols: &mut [Vec<S>], zero: &[usize], n: usize) {
