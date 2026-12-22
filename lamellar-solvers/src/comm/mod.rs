@@ -217,6 +217,32 @@ fn exact_u128(x: f64) -> u128 {
     }
 }
 
+/// **Collective** (all PEs call it or none, each with `k` words, the same `k` everywhere): every PE's words in rank
+/// order (`size() * k` values), exact for any u64 (16-bit limbs in one all-reduce of `4 k size()` values).
+pub(crate) fn allgather_u64<C: Comm + ?Sized>(
+    comm: &mut C,
+    mine: &[u64],
+) -> Result<Vec<u64>, CommError> {
+    let (me, np, k) = (comm.rank(), comm.size(), mine.len());
+    let mut buf = vec![0.0f64; 4 * k * np];
+    for (i, &w) in mine.iter().enumerate() {
+        buf[4 * (me * k + i)..4 * (me * k + i) + 4].copy_from_slice(&limbs(w));
+    }
+    comm.allreduce_sum(&mut buf)?;
+    Ok(buf
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|l| {
+            let v = exact_u128(l[0])
+                | (exact_u128(l[1]) << 16)
+                | (exact_u128(l[2]) << 32)
+                | (exact_u128(l[3]) << 48);
+            v as u64
+        })
+        .collect())
+}
+
 /// **Collective** (all PEs call it or none): `value` as given on PE `root` (the other PEs' arguments are ignored). One all-reduce of four
 /// values; exact for any u64. Returns `InvalidArgument` (on every PE) if `root >= size()`.
 pub fn broadcast_u64<C: Comm + ?Sized>(

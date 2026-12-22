@@ -25,7 +25,7 @@ for np in 2 $((2 * PPN)); do
   grep -E '^(PASS|FAIL) ' "$log"
   grep '^DIGEST' "$log" | sort > "$WORK/digests-$BE-np$np.txt"
   passes=$(grep -c '^PASS ' "$log")
-  if [ $rc -ne 0 ] || [ "$passes" -ne 5 ]; then echo "FAIL all np=$np rc=$rc passes=$passes"; fail=1; fi
+  if [ $rc -ne 0 ] || [ "$passes" -ne 6 ]; then echo "FAIL all np=$np rc=$rc passes=$passes"; fail=1; fi
   rm -rf "$WORK/ck-$BE-$np"
 done
 np=$((2 * PPN))
@@ -39,4 +39,20 @@ if [ -s "$WORK/digest-tdse-$BE-rayon1.txt" ] && cmp -s "$WORK/digest-tdse-$BE-ra
 else
   echo "FAIL tdse np=$np: digests differ across RAYON_NUM_THREADS"; fail=1
 fi
+# the redistributing restart: killed after 2 checkpoints at P = 4 (2 per node), resumed at P = 2, 3, 8 (redistributed,
+# tier 2) and 4 (bitwise), each also onto another decomposition at that P
+rs="$WORK/restart-$BE"
+rm -rf "$rs"
+launch 4 2 restart "$rs" write > "$WORK/restart-$BE-write.log" 2>&1 || { echo "FAIL restart write"; fail=1; }
+grep -E '^(PASS|FAIL) ' "$WORK/restart-$BE-write.log"
+for p in 2:1 3:2 8:4 4:2; do
+  np=${p%%:*} ppn=${p##*:}
+  log="$WORK/restart-$BE-resume-$np.log"
+  launch "$np" "$ppn" restart "$rs" resume > "$log" 2>&1
+  rc=$?
+  grep -E '^  restart|^(PASS|FAIL) ' "$log"
+  if [ $rc -ne 0 ] || ! grep -q '^PASS restart' "$log"; then echo "FAIL restart resume np=$np rc=$rc"; fail=1; fi
+done
+grep '^DIGEST' "$WORK/restart-$BE-write.log" >> "$WORK/digests-$BE-np4.txt"
+rm -rf "$rs"
 exit $fail

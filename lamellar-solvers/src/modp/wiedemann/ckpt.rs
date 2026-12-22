@@ -359,6 +359,8 @@ where
                 (Ok(None), None)
             }
         }
+        // load_blocks never remaps (only load_blocks_remap does)
+        BlockResume::Remapped { .. } => (Err(CkptError::Format("unexpected remapped load")), None),
     };
     let any = any_failed(comm, log.is_err())?;
     let mut log = log?;

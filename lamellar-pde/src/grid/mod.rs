@@ -596,6 +596,66 @@ impl<const D: usize> GridLayout<D> {
     }
 }
 
+/// A grid layout's regions for a redistributing checkpoint load
+/// ([`Checkpointer::load_blocks_remap`](lamellar_solvers::checkpoint::Checkpointer::load_blocks_remap)): kind
+/// `gridD`, each PE's box as words `lo[0..D], hi[0..D]`, the decomposition entry `grid_pes` may differ, and the plan
+/// copies the intersection of this PE's box with every old box row by row (runs along the last dimension).
+impl<const D: usize> lamellar_solvers::checkpoint::RegionMap for GridLayout<D> {
+    fn kind(&self) -> String {
+        format!("grid{D}")
+    }
+    fn region(&self) -> Vec<u64> {
+        let b = self.local_box();
+        b.lo.iter().chain(b.hi.iter()).copied().collect()
+    }
+    fn decomposition_keys(&self) -> Vec<String> {
+        vec!["grid_pes".into()]
+    }
+    fn plan(
+        &self,
+        old: &[&[u64]],
+    ) -> Result<Vec<lamellar_solvers::checkpoint::Piece>, &'static str> {
+        use lamellar_solvers::checkpoint::Piece;
+        if D == 0 {
+            return Err("a grid of dimension 0");
+        }
+        let me = self.local_box();
+        let nst = field::strides(me.extent());
+        let mut out = Vec::new();
+        for (q, r) in old.iter().enumerate() {
+            if r.len() != 2 * D {
+                return Err("grid regions have 2 D words");
+            }
+            let olo: [u64; D] = std::array::from_fn(|d| r[d]);
+            let ohi: [u64; D] = std::array::from_fn(|d| r[D + d]);
+            if (0..D).any(|d| olo[d] > ohi[d] || ohi[d] > self.grid.n[d]) {
+                return Err("an old box outside the grid");
+            }
+            let lo: [u64; D] = std::array::from_fn(|d| me.lo[d].max(olo[d]));
+            let hi: [u64; D] = std::array::from_fn(|d| me.hi[d].min(ohi[d]));
+            if (0..D).any(|d| lo[d] >= hi[d]) {
+                continue;
+            }
+            let oext: [usize; D] = std::array::from_fn(|d| (ohi[d] - olo[d]) as usize);
+            let ost = field::strides(oext);
+            let run = hi[D - 1] - lo[D - 1];
+            let mut rlo: [usize; D] = std::array::from_fn(|d| lo[d] as usize);
+            let mut rhi: [usize; D] = std::array::from_fn(|d| hi[d] as usize);
+            rhi[D - 1] = rlo[D - 1] + 1;
+            rlo[D - 1] = lo[D - 1] as usize;
+            field::for_each_index(rlo, rhi, |i| {
+                let (mut o, mut n) = (0u64, 0u64);
+                for d in 0..D {
+                    o += (i[d] as u64 - olo[d]) * ost[d] as u64;
+                    n += (i[d] as u64 - me.lo[d]) * nst[d] as u64;
+                }
+                out.push(Piece::new(q, o, n, run));
+            });
+        }
+        Ok(out)
+    }
+}
+
 impl<const D: usize> DistOperator for GridLayout<D> {
     fn global_len(&self) -> u64 {
         self.part.n()

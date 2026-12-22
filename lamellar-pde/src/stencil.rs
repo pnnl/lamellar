@@ -122,6 +122,95 @@ impl<S: Scalar, const D: usize> Stencil<S, D> for Taps<S, D> {
     }
 }
 
+/// A stencil with per-point weights on one PE's box (assembled Jacobians, Galerkin coarse operators): `sum_t w_t(i)
+/// at(offset_t)`, in the order of the offsets, like [`Taps`] (with equal weights everywhere it gives the same bits as
+/// [`Taps`]). The weights are this PE's, so a `Variable` belongs to the layout it was built for (its operator must
+/// use that layout).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Variable<S, const D: usize> {
+    offsets: Vec<[i8; D]>,
+    // point-major: weights of point k at k * offsets.len() ..
+    w: Vec<S>,
+    lo: [u64; D],
+    sd: [usize; D],
+    width: usize,
+    reach: Reach,
+    props: OpProps,
+}
+
+impl<S: Scalar, const D: usize> Variable<S, D> {
+    /// The stencil of `offsets` with weights `weight(i, t)` at grid index `i` (of this PE's box of `layout`) for
+    /// offset `t`. Width and reach follow from the offsets.
+    pub fn new(
+        layout: &GridLayout<D>,
+        offsets: Vec<[i8; D]>,
+        weight: impl Fn([u64; D], usize) -> S,
+    ) -> Self {
+        let b = layout.local_box();
+        let ext = b.extent();
+        let nt = offsets.len();
+        let mut w = Vec::with_capacity(layout.local_len() * nt);
+        for_each_index([0; D], ext, |i| {
+            let gi: [u64; D] = std::array::from_fn(|d| b.lo[d] + i[d] as u64);
+            for t in 0..nt {
+                w.push(weight(gi, t));
+            }
+        });
+        let width = offsets
+            .iter()
+            .flat_map(|o| o.iter().map(|v| v.unsigned_abs() as usize))
+            .max()
+            .unwrap_or(0);
+        let all = offsets
+            .iter()
+            .any(|o| o.iter().filter(|&&v| v != 0).count() > 1);
+        Self {
+            offsets,
+            w,
+            lo: b.lo,
+            sd: crate::grid::field::strides(ext),
+            width,
+            reach: if all { Reach::All } else { Reach::Faces },
+            props: OpProps::GENERAL,
+        }
+    }
+    /// Declare the properties (not checked).
+    #[must_use]
+    pub fn with_properties(mut self, p: OpProps) -> Self {
+        self.props = p;
+        self
+    }
+    /// The offsets.
+    pub fn offsets(&self) -> &[[i8; D]] {
+        &self.offsets
+    }
+}
+
+impl<S: Scalar, const D: usize> Stencil<S, D> for Variable<S, D> {
+    fn width(&self) -> usize {
+        self.width
+    }
+    fn reach(&self) -> Reach {
+        self.reach
+    }
+    #[inline]
+    fn point<F: Fn([isize; D]) -> S>(&self, i: [usize; D], at: F) -> S {
+        let mut k = 0usize;
+        for d in 0..D {
+            k += (i[d] - self.lo[d] as usize) * self.sd[d];
+        }
+        let nt = self.offsets.len();
+        let mut s = S::zero();
+        for (t, o) in self.offsets.iter().enumerate() {
+            s += at(std::array::from_fn(|d| o[d] as isize)) * self.w[k * nt + t];
+        }
+        s
+    }
+    fn properties(&self) -> OpProps {
+        self.props
+    }
+}
+
 /// Finite-difference order of the [`Laplacian`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
@@ -214,6 +303,22 @@ impl<S: Scalar, const D: usize> Stencil<S, D> for Laplacian<D> {
     }
 }
 
+/// How a stencil wider than one point reads past a vertex-centred Dirichlet boundary point.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum GhostRule {
+    /// The odd reflection `u(x_b - s) = 2 g(x_b) - u(x_b + s)` (default): keeps a symmetric stencil symmetric and
+    /// is exact for the sine modes of the homogeneous problem, but is only second-order accurate for general data
+    /// (FD4 drops to order 2 at the boundary).
+    #[default]
+    Reflect,
+    /// The degree-4 extrapolation through the boundary value and the first four interior points, `u(x_b - h) =
+    /// 5 g - 10 u_1 + 10 u_2 - 5 u_3 + u_4` (width-2 stencils only): keeps FD4 fourth order with boundary data. The
+    /// operator is no longer symmetric (properties `GENERAL`); a box at a Dirichlet edge needs at least 4 points
+    /// across it.
+    Extrapolate,
+}
+
 /// The geometry the shell resolution needs (this PE's box in the grid).
 #[derive(Clone, Debug)]
 struct Geo<const D: usize> {
@@ -222,6 +327,7 @@ struct Geo<const D: usize> {
     n: [isize; D],
     periodic: [bool; D],
     dirichlet: [bool; D],
+    extrapolate: bool,
 }
 
 impl<const D: usize> Geo<D> {
@@ -234,6 +340,7 @@ impl<const D: usize> Geo<D> {
             n: std::array::from_fn(|d| g.n[d] as isize),
             periodic: std::array::from_fn(|d| g.bc[d] == Boundary::Periodic),
             dirichlet: std::array::from_fn(|d| g.bc[d] == Boundary::Dirichlet),
+            extrapolate: false,
         }
     }
     #[inline]
@@ -255,7 +362,8 @@ impl<const D: usize> Geo<D> {
 }
 
 /// The value at local point `j`: inside the domain `inside(j)`; at a Dirichlet boundary point the boundary value
-/// (`affine`) or zero (the linear part); past it the odd reflection `2 g - u(mirror)` (`-u(mirror)` linear).
+/// (`affine`) or zero (the linear part); past it the odd reflection `2 g - u(mirror)` (`-u(mirror)` linear), or
+/// with [`GhostRule::Extrapolate`] `5 g - 10 u_1 + 10 u_2 - 5 u_3 + u_4` (`g` taken as zero in the linear part).
 #[inline]
 fn resolve<S: Scalar, const D: usize>(
     geo: &Geo<D>,
@@ -271,6 +379,25 @@ fn resolve<S: Scalar, const D: usize>(
             }
             let g = geo.lo[d] + j[d];
             let n = geo.n[d];
+            if geo.extrapolate && (g == -2 || g == n + 1) {
+                // the interior points 1 .. 4 away from the boundary point, nearest first
+                let (gb, step) = if g < 0 { (-1, 1) } else { (n, -1) };
+                let at = |s: isize| {
+                    let mut jm = j;
+                    jm[d] = gb + s * step - geo.lo[d];
+                    resolve(geo, jm, inside, bval, affine)
+                };
+                let bv = if affine {
+                    let mut jb = j;
+                    jb[d] = gb - geo.lo[d];
+                    bval(jb)
+                } else {
+                    S::zero()
+                };
+                return bv.mul_real(5.0) - at(1).mul_real(10.0) + at(2).mul_real(10.0)
+                    - at(3).mul_real(5.0)
+                    + at(4);
+            }
             if g < -1 || g > n {
                 let (gb, gm) = if g < -1 { (-1, -2 - g) } else { (n, 2 * n - g) };
                 let mut jm = j;
@@ -424,6 +551,37 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
             }),
             _s: PhantomData,
         })
+    }
+
+    /// The ghost rule past Dirichlet boundary points (default [`GhostRule::Reflect`]). Local and the same on every
+    /// PE for the same arguments: `Invalid` for [`GhostRule::Extrapolate`] with a stencil wider than 2, or with a
+    /// box at a Dirichlet edge narrower than 4 points across it (on any PE), or a grid narrower than 4.
+    pub fn with_ghost_rule(mut self, rule: GhostRule) -> Result<Self, PdeLocalError> {
+        if rule == GhostRule::Extrapolate {
+            if self.width > 2 {
+                return Err(PdeLocalError::Invalid(
+                    "GhostRule::Extrapolate needs a stencil of width <= 2",
+                ));
+            }
+            let g = self.layout.grid();
+            for d in 0..D {
+                if g.bc[d] != Boundary::Dirichlet || self.width < 2 {
+                    continue;
+                }
+                let n = g.n[d];
+                let narrow = (0..self.layout.np()).any(|p| {
+                    let b = self.layout.box_of(p);
+                    (b.lo[d] == 0 || b.hi[d] == n) && b.hi[d] - b.lo[d] < 4
+                });
+                if n < 4 || narrow {
+                    return Err(PdeLocalError::Invalid(
+                        "GhostRule::Extrapolate needs 4 points across every box at a Dirichlet edge",
+                    ));
+                }
+            }
+        }
+        self.geo.extrapolate = rule == GhostRule::Extrapolate;
+        Ok(self)
     }
 
     /// Use the rayon pool for the interior (default `true`; never changes results).
@@ -662,7 +820,13 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize> Linear
         self.apply_cols(b, x, y);
         Ok(())
     }
+    /// The stencil's properties; `GENERAL` with [`GhostRule::Extrapolate`] at a Dirichlet edge of a width-2 stencil
+    /// (the extrapolated ghosts make the operator non-symmetric).
     fn properties(&self) -> OpProps {
+        let edge = (0..D).any(|d| self.geo.dirichlet[d]);
+        if self.geo.extrapolate && edge && self.width >= 2 {
+            return OpProps::GENERAL;
+        }
         self.stencil.properties()
     }
     /// The diagonal of the linear part (including the reflection terms at Dirichlet edges). Local.

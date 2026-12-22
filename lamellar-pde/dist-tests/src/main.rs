@@ -2,7 +2,7 @@
 //! line on PE 0, and `DIGEST` lines (bit-pattern hashes of results) that a driver script compares across backends.
 //!
 //! ```text
-//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree] -- <launcher options, e.g. --pes 4 --lamellae shmem>
+//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
 // `ensure!(x <= bound)` negates the comparison on purpose: a NaN must fail the check. The expansion of
@@ -539,12 +539,12 @@ fn tdse(cx: &mut Ctx) -> R {
         );
         Ok(())
     })?;
-    // tier 2: another decomposition at the same P, and the serial run: within max(1e-12, c tol) with c = 1e3 (the
-    // adaptive step choice depends on reduction bits, which depend on the decomposition)
+    // tier 2: another decomposition at the same P (the first fitting one that differs from the balanced one, as
+    // in `ckpt`), and the serial run: within max(1e-12, c tol) with c = 1e3 (the adaptive step choice depends on
+    // reduction bits, which depend on the decomposition)
     let tier2 = 1e3 * sp.tol;
-    let slabs = BoxDecomp::<3>::slabs(cx.np);
-    if slabs != dec && decomps(&g, cx.np, 1).contains(&slabs) {
-        let r4 = lanczos_run(cx, &sp, slabs.clone(), true)?;
+    if let Some(other) = decomps(&g, cx.np, 1).into_iter().find(|d| *d != dec) {
+        let r4 = lanczos_run(cx, &sp, other.clone(), true)?;
         let g4 = gather_grid(&mut cx.comm, &r4.lay, &r4.psi).map_err(e2s)?;
         on_root(cx, || {
             let (Some(a), Some(b)) = (&g4, &gp) else {
@@ -553,9 +553,9 @@ fn tdse(cx: &mut Ctx) -> R {
             let d = rel_diff(&mut SerialComm, a, b).map_err(e2s)?;
             println!(
                 "  tdse {:?} vs {:?}: rel diff {d:.3e} (tier 2 bound {tier2:e})",
-                slabs.pes, dec.pes
+                other.pes, dec.pes
             );
-            ensure!(d <= tier2, "slabs: {d:e}");
+            ensure!(d <= tier2, "another decomposition: {d:e}");
             Ok(())
         })?;
     }
@@ -829,6 +829,266 @@ fn ckpt(cx: &mut Ctx, dir: &Path) -> R {
     Ok(())
 }
 
+// ------------------------------------------------------------------------------------------------ restart
+
+/// The restart case: the Lanczos run of `ckpt` with tol 1e-12 (the tier-2 bound below is `1e3 tol`, as `tdse`'s).
+fn restart_spec() -> (Spec<3>, KrylovOpts) {
+    let sp = tdse_spec().with_times(std::f64::consts::FRAC_PI_2, 4);
+    let m = sp.m;
+    (sp, KrylovOpts::new(m, 1e-12))
+}
+
+/// One checkpointed run on `dec`: the checkpointer records the layout's identity and boxes; `resume` loads through
+/// the redistributing path. Returns the gathered result (root), how it started, and the PE count it came from.
+fn rs_run(
+    cx: &mut Ctx,
+    dec: &BoxDecomp<3>,
+    dir: &Path,
+    stop_after: Option<u64>,
+) -> Result<(Option<Vec<c64>>, &'static str, usize), String> {
+    let (sp, kopts) = restart_spec();
+    let g = sp.grid().map_err(e2s)?;
+    let times = sp.times();
+    let mut h = Schrodinger::new(
+        &cx.team,
+        g,
+        dec.clone(),
+        sp.order,
+        sp.potential(),
+        GridHaloOpts::default(),
+    )
+    .map_err(e2s)?;
+    let lay = h.layout().clone();
+    let cfg = CheckpointConfig::new(dir, 0x1c).with_sync(false);
+    let mut ck = Checkpointer::for_operator(&mut cx.comm, cfg, &h, &kopts, &times)
+        .and_then(|c| c.with_regions(&mut cx.comm, &lay))
+        .map_err(e2s)?;
+    let mut psi = vec![c64::new(0.0, 0.0); lay.local_len()];
+    let (start, how, from) = match ck.load_remap(&mut cx.comm, &lay, &mut psi).map_err(e2s)? {
+        Resume::Resumed { start, .. } => (Some(start), "resumed", cx.np),
+        Resume::Remapped { start, from_np, .. } => (Some(start), "remapped", from_np),
+        _ => {
+            fill_exact(&lay, &sp, 0.0, &mut psi).map_err(e2s)?;
+            (None, "fresh", cx.np)
+        }
+    };
+    let mut ev = Evolver::new(kopts).map_err(e2s)?;
+    let mut written = 0u64;
+    let res = ev.evolve_resumable(
+        &mut h,
+        &mut cx.comm,
+        &mut psi,
+        &times,
+        start,
+        |_, _, _, _| Ok(()),
+        |_, comm, at| {
+            ck.write(comm, &at, None)?;
+            written += 1;
+            if stop_after == Some(written) {
+                return Err("killed after a checkpoint".into());
+            }
+            Ok(())
+        },
+    );
+    match (res, stop_after) {
+        (Ok(_), None) => {}
+        (Err(SolverError::Callback(_)), Some(_)) => return Ok((None, how, from)),
+        (r, _) => return Err(format!("unexpected result {:?}", r.err())),
+    }
+    let gathered = gather_grid(&mut cx.comm, &lay, &psi).map_err(e2s)?;
+    Ok((gathered, how, from))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let t = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &t)?;
+        } else {
+            std::fs::copy(e.path(), &t)?;
+        }
+    }
+    Ok(())
+}
+
+/// The redistributing restart (design §10.2), in two launches:
+///
+/// - `restart DIR write` (P = 4 in the drivers): an uninterrupted run (its gathered result saved as `ref.bin`) and
+///   a run killed after 2 checkpoints, on the balanced decomposition.
+/// - `restart DIR resume` (any P): a copy of the killed run's directory resumed on this P's balanced decomposition,
+///   and on another fitting decomposition at this P: the same P and decomposition as the writer resumes bitwise;
+///   any other is redistributed and agrees with the uninterrupted run to the tier-2 bound `1e3 tol` (relative).
+fn restart(cx: &mut Ctx, dir: &Path, mode: &str) -> R {
+    let (sp, kopts) = restart_spec();
+    let g = sp.grid().map_err(e2s)?;
+    let dec = BoxDecomp::balanced(&g, cx.np, 1).map_err(e2s)?;
+    let refp = dir.join("ref.bin");
+    let tier2 = 1e3 * kopts.tol;
+    match mode {
+        "write" => {
+            if cx.me == 0 {
+                let _ = std::fs::remove_dir_all(dir.join("full"));
+                let _ = std::fs::remove_dir_all(dir.join("kill"));
+                let _ = std::fs::create_dir_all(dir);
+            }
+            cx.agree(Ok(()))?;
+            let (full, _, _) = rs_run(cx, &dec, &dir.join("full"), None)?;
+            let (_, how, _) = rs_run(cx, &dec, &dir.join("kill"), Some(2))?;
+            ensure!(how == "fresh", "the killed run started {how}");
+            let np = cx.np;
+            on_root(cx, || {
+                let Some(a) = &full else {
+                    return Err("gather".into());
+                };
+                let mut bytes = Vec::with_capacity(16 * a.len());
+                for v in a {
+                    bytes.extend_from_slice(&v.re.to_le_bytes());
+                    bytes.extend_from_slice(&v.im.to_le_bytes());
+                }
+                std::fs::write(&refp, bytes).map_err(e2s)?;
+                println!(
+                    "  restart: wrote the reference and a run killed after 2 checkpoints at P={} {:?}",
+                    np, dec.pes
+                );
+                Ok(())
+            })?;
+            if let Some(a) = &full {
+                cx.digest("restart-ref", digest(a));
+            }
+            if cx.me == 0 {
+                let _ = std::fs::remove_dir_all(dir.join("full"));
+            }
+            Ok(())
+        }
+        "resume" => {
+            let mut cases = vec![dec.clone()];
+            if let Some(od) = decomps(&g, cx.np, 1).into_iter().find(|d| *d != dec) {
+                cases.push(od);
+            }
+            for (ci, d) in cases.iter().enumerate() {
+                let rdir = dir.join(format!("resume-{}-{ci}", cx.np));
+                let r = if cx.me == 0 {
+                    let _ = std::fs::remove_dir_all(&rdir);
+                    copy_dir(&dir.join("kill"), &rdir).map_err(e2s)
+                } else {
+                    Ok(())
+                };
+                cx.agree(r)?;
+                let (got, how, from) = rs_run(cx, d, &rdir, None)?;
+                let np = cx.np;
+                on_root(cx, || {
+                    let Some(b) = &got else {
+                        return Err("gather".into());
+                    };
+                    let bytes = std::fs::read(&refp).map_err(e2s)?;
+                    let a: Vec<c64> = bytes
+                        .as_chunks::<16>()
+                        .0
+                        .iter()
+                        .map(|c| {
+                            let w = |i: usize| {
+                                f64::from_le_bytes(c[i..i + 8].try_into().unwrap_or([0; 8]))
+                            };
+                            c64::new(w(0), w(8))
+                        })
+                        .collect();
+                    ensure!(
+                        a.len() == b.len(),
+                        "reference length {} vs {}",
+                        a.len(),
+                        b.len()
+                    );
+                    let diff = rel_diff(&mut SerialComm, b, &a).map_err(e2s)?;
+                    let bitwise = digest(&a) == digest(b);
+                    println!(
+                        "  restart: P=4 -> P={np} {:?}: {how} from P={from}, rel diff {diff:.3e} (tier 2 bound {tier2:e}), bitwise {bitwise}",
+                        d.pes
+                    );
+                    if how == "resumed" {
+                        ensure!(bitwise, "a same-layout resume is not bitwise");
+                    } else {
+                        ensure!(
+                            how == "remapped" && from == 4,
+                            "expected a remap from P=4, got {how} from {from}"
+                        );
+                        ensure!(
+                            diff <= tier2,
+                            "remapped resume: rel diff {diff:e} above {tier2:e}"
+                        );
+                    }
+                    Ok(())
+                })?;
+                if cx.me == 0 {
+                    let _ = std::fs::remove_dir_all(&rdir);
+                }
+            }
+            Ok(())
+        }
+        _ => Err(format!("restart: unknown mode {mode} (write | resume)")),
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ wave
+
+/// Case 4 smoke, distributed: leapfrog and Newmark from a standing wave on 16^3 (FD2) and 12^3 (FD4): the report's
+/// checks pass; leapfrog (no reductions in the step) equals the serial run bitwise, Newmark (CG inner solves)
+/// agrees with it to the tier-2 bound 1e-10 relative (`c tol` with the inner tolerance 1e-13 and `c = 1e3`).
+fn wave(cx: &mut Ctx) -> R {
+    use lamellar_pde::cases::wave_box::{self, Wave};
+    use lamellar_solvers::time::Scheme;
+    for (n, order) in [(16, FdOrder::Fd2), (16, FdOrder::Fd4)] {
+        for scheme in [
+            Scheme::Leapfrog,
+            Scheme::Newmark {
+                beta: 0.25,
+                gamma: 0.5,
+            },
+        ] {
+            let sp = wave_box::Spec::<3>::new(n, [1, 1, 2], order).with_scheme(scheme);
+            let g = sp.grid().map_err(e2s)?;
+            let w = if order == FdOrder::Fd2 { 1 } else { 2 };
+            let dec = BoxDecomp::balanced(&g, cx.np, w).map_err(e2s)?;
+            let mut wv =
+                Wave::new(&cx.team, &sp, dec.clone(), GridHaloOpts::default()).map_err(e2s)?;
+            let (rep, u) = wave_box::run(&mut wv, &mut cx.comm, &sp).map_err(e2s)?;
+            let lay = wv.layout().clone();
+            let gu = gather_grid(&mut cx.comm, &lay, &u).map_err(e2s)?;
+            let ok = rep.passed();
+            on_root(cx, || {
+                let Some(a) = &gu else {
+                    return Err("gather".into());
+                };
+                let mut ws = Wave::serial(&sp).map_err(e2s)?;
+                let (_, us) = wave_box::run(&mut ws, &mut SerialComm, &sp).map_err(e2s)?;
+                let d = rel_diff(&mut SerialComm, a, &us).map_err(e2s)?;
+                let bitwise = digest(a) == digest(&us);
+                println!(
+                    "  wave {n}^3 {order:?} {scheme:?} pes {:?}: {} vs serial rel diff {d:.3e} bitwise {bitwise}",
+                    dec.pes,
+                    rep.to_json()
+                );
+                ensure!(ok, "wave report failed");
+                if scheme == Scheme::Leapfrog {
+                    ensure!(bitwise, "leapfrog: distributed differs from serial");
+                } else {
+                    ensure!(d <= 1e-10, "Newmark: distributed vs serial {d:e}");
+                }
+                Ok(())
+            })?;
+            if let Some(a) = &gu {
+                cx.digest(
+                    &format!("wave-{n}-{order:?}-{scheme:?}")
+                        .replace([' ', '{', '}', ':', ','], ""),
+                    digest(a),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------------------------------------ agreement
 
 /// Local failures on one PE only reach every PE: `Schrodinger::new` with a non-finite potential value owned by the
@@ -944,6 +1204,8 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "tdse" => tdse(cx),
         "ckpt" => ckpt(cx, &dir),
         "agree" => agree(cx),
+        "wave" => wave(cx),
+        "restart" => restart(cx, &dir, rest.get(1).map(String::as_str).unwrap_or("")),
         _ => Err(format!("unknown subcommand {cmd}")),
     }
 }
@@ -964,7 +1226,7 @@ fn main() {
     let mut cx = Ctx { team, comm, me, np };
     let (cmds, rest): (Vec<String>, Vec<String>) = match args.first().map(String::as_str) {
         None | Some("all") => (
-            ["stencil", "solvers", "tdse", "ckpt", "agree"]
+            ["stencil", "solvers", "tdse", "ckpt", "agree", "wave"]
                 .map(String::from)
                 .to_vec(),
             args.get(1).cloned().into_iter().collect(),
