@@ -25,7 +25,7 @@ for np in 2 $((2 * PPN)); do
   grep -E '^(PASS|FAIL) ' "$log"
   grep '^DIGEST' "$log" | sort > "$WORK/digests-$BE-np$np.txt"
   passes=$(grep -c '^PASS ' "$log")
-  if [ $rc -ne 0 ] || [ "$passes" -ne 6 ]; then echo "FAIL all np=$np rc=$rc passes=$passes"; fail=1; fi
+  if [ $rc -ne 0 ] || [ "$passes" -ne 7 ]; then echo "FAIL all np=$np rc=$rc passes=$passes"; fail=1; fi
   rm -rf "$WORK/ck-$BE-$np"
 done
 np=$((2 * PPN))

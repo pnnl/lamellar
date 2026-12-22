@@ -31,7 +31,11 @@
 //! a release fence and stores `ready = e + 1`; a reader waits for the writer's `ready >= e + 1` (never `==`: the
 //! writer may already be one exchange ahead, in the other slot), issues an acquire fence, gets the data, and after
 //! its gets completed stores `ack = e + 1`. Polling has a deadline (`flag_timeout_s`) and reports a timeout instead
-//! of hanging. `stress` adds a seeded delay before each `ready` store, to shake out ordering bugs in tests. The
+//! of hanging. A PE whose wait timed out publishes a poison value in both words instead of `ready`/`ack`, so a
+//! neighbour fails its next wait on it instead of reading an unpacked slot, and the failure spreads to every PE of
+//! the team (one neighbour hop per exchange). Inside a grid operator ([`crate::stencil::StencilOperator`],
+//! whose error type is `Infallible`) a failed exchange is fatal: **a timeout aborts the team** (the process aborts
+//! with a message naming the timeout or the failed neighbour, and the launcher ends the job). `stress` adds a seeded delay before each `ready` store, to shake out ordering bugs in tests. The
 //! runtime's point-to-point signal (0.10) is to replace the flag words.
 
 #![allow(unsafe_code)]
@@ -59,6 +63,10 @@ pub enum HaloSync {
     NeighbourFlag,
 }
 
+/// The flag value a PE publishes (in both words) after a failed [`HaloSync::NeighbourFlag`] exchange; epochs never
+/// reach it.
+const POISON: u64 = u64::MAX;
+
 /// Options of a [`GridHalo`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
@@ -70,7 +78,9 @@ pub struct GridHaloOpts {
     pub overlap: bool,
     /// largest single get in bytes (default 4 MiB), a pipelining knob
     pub get_piece_bytes: usize,
-    /// [`HaloSync::NeighbourFlag`]: seconds before a flag wait reports a timeout (default 120)
+    /// [`HaloSync::NeighbourFlag`]: seconds before a flag wait reports a timeout (default 120). Inside a grid
+    /// operator a timeout aborts the team (see the [module documentation](self)); after a failed exchange the
+    /// halo is not to be used again.
     pub flag_timeout_s: f64,
     /// [`HaloSync::NeighbourFlag`]: a seeded delay of up to 200 microseconds before each `ready` store (tests)
     pub stress: bool,
@@ -441,6 +451,11 @@ impl<S: Scalar, const D: usize> GridHalo<S, D> {
             // stores; a racing get reads an older or the newer value (8-byte aligned), both of which the `>=` test
             // tolerates (monotone values).
             let got = unsafe { f.blocking_get_pe(pe, which) };
+            if got == POISON {
+                return Err(DistError::Runtime(
+                    "halo neighbour flag: a neighbour PE failed its exchange",
+                ));
+            }
             if got >= v {
                 std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
                 return Ok(());
@@ -506,7 +521,9 @@ impl<S: Scalar, const D: usize> GridHalo<S, D> {
                     let us = lamellar_solvers::seed::bits(0x5eed, self.me as u64, e) % 200;
                     std::thread::sleep(Duration::from_micros(us));
                 }
-                self.set_flag(0, e + 1);
+                // a PE that failed (an ack wait timed out) publishes the poison value instead of `ready`: its
+                // readers fail their wait rather than reading a slot that was not packed
+                self.set_flag(0, if res.is_ok() { e + 1 } else { POISON });
                 for &w in &self.writers {
                     if res.is_ok() {
                         res = self.wait_flag(w, 0, e + 1);
@@ -572,7 +589,15 @@ impl<S: Scalar, const D: usize> GridHalo<S, D> {
             t.block();
         }
         if flagged {
-            self.set_flag(1, e + 1);
+            if res.is_ok() {
+                self.set_flag(1, e + 1);
+            } else {
+                // the failure reaches the neighbours at their next wait on this PE (ready or ack), and from
+                // them their own neighbours: every PE of the team fails within as many exchanges as the team
+                // has PEs, and none reads an unpacked slot
+                self.set_flag(0, POISON);
+                self.set_flag(1, POISON);
+            }
         }
         let t5 = Instant::now();
         self.stats.t_wait += (t5 - t4).as_secs_f64();

@@ -16,7 +16,7 @@ use lamellar_pde::disc::Schrodinger;
 use lamellar_pde::grid::{
     Boundary, BoxDecomp, Grid, GridLayout, factorizations, field, gather_grid,
 };
-use lamellar_pde::halo::{GridHaloOpts, HaloSync};
+use lamellar_pde::halo::{GridHalo, GridHaloOpts, HaloSync};
 use lamellar_pde::report::rel_diff;
 use lamellar_pde::stencil::{FdOrder, Laplacian, Reach, Stencil, StencilOperator, Taps};
 use lamellar_pde::{Scalar, c64};
@@ -1089,6 +1089,60 @@ fn wave(cx: &mut Ctx) -> R {
     Ok(())
 }
 
+// ------------------------------------------------------------------------------------------------ halo failure
+
+/// A neighbour-flag timeout reaches every PE: the last PE starts its first exchange late (1.5 s against a 0.3 s
+/// flag timeout), so its neighbours time out; they publish the poison value, and every PE's exchange fails within
+/// `np + 1` exchanges (one neighbour hop per exchange), the last PE with "a neighbour PE failed". No PE hangs and
+/// none returns Ok from an exchange after a neighbour failed. (Through a grid operator the same failure aborts the
+/// team; this calls the halo directly to observe the errors.)
+fn halo_fail(cx: &mut Ctx) -> R {
+    if cx.np < 2 {
+        if cx.me == 0 {
+            println!("  halo-fail: needs 2 PEs, skipped");
+        }
+        return Ok(());
+    }
+    let g = Grid::<3>::cube(8, 0.0, 1.0, Boundary::Periodic).map_err(e2s)?;
+    let dec = BoxDecomp::balanced(&g, cx.np, 1).map_err(e2s)?;
+    let lay = GridLayout::new(&g, &dec, cx.me).map_err(e2s)?;
+    let mut opts = GridHaloOpts::default().with_sync(HaloSync::NeighbourFlag);
+    opts.flag_timeout_s = 0.3;
+    let mut halo =
+        GridHalo::<c64, 3>::new(&cx.team, &lay, 1, Reach::Faces, 1, opts).map_err(e2s)?;
+    let x = seeded(&lay, 3);
+    let last = cx.np - 1;
+    if cx.me == last {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+    }
+    let mut failed = None;
+    for e in 0..cx.np + 1 {
+        if let Err(err) = halo.exchange(&x, || (), |_| ()) {
+            failed = Some((e, err.to_string()));
+            break;
+        }
+    }
+    let local = match &failed {
+        None => Err(format!("PE {}: every exchange succeeded", cx.me)),
+        Some((_, m)) if cx.me == last && !m.contains("neighbour PE failed") => {
+            Err(format!("PE {last}: expected a failed neighbour, got {m}"))
+        }
+        Some((_, m)) if !m.contains("timed out") && !m.contains("neighbour PE failed") => {
+            Err(format!("PE {}: unexpected {m}", cx.me))
+        }
+        Some(_) => Ok(()),
+    };
+    cx.agree(local)?;
+    drop(halo);
+    if cx.me == 0 {
+        println!(
+            "  halo-fail: a late PE {last} (flag timeout 0.3 s): every PE's exchange failed (PE 0 at exchange {:?})",
+            failed.map(|f| f.0)
+        );
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------------------------------------ agreement
 
 /// Local failures on one PE only reach every PE: `Schrodinger::new` with a non-finite potential value owned by the
@@ -1205,6 +1259,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "ckpt" => ckpt(cx, &dir),
         "agree" => agree(cx),
         "wave" => wave(cx),
+        "halo-fail" => halo_fail(cx),
         "restart" => restart(cx, &dir, rest.get(1).map(String::as_str).unwrap_or("")),
         _ => Err(format!("unknown subcommand {cmd}")),
     }
@@ -1226,9 +1281,17 @@ fn main() {
     let mut cx = Ctx { team, comm, me, np };
     let (cmds, rest): (Vec<String>, Vec<String>) = match args.first().map(String::as_str) {
         None | Some("all") => (
-            ["stencil", "solvers", "tdse", "ckpt", "agree", "wave"]
-                .map(String::from)
-                .to_vec(),
+            [
+                "stencil",
+                "solvers",
+                "tdse",
+                "ckpt",
+                "agree",
+                "wave",
+                "halo-fail",
+            ]
+            .map(String::from)
+            .to_vec(),
             args.get(1).cloned().into_iter().collect(),
         ),
         Some(c) => (vec![c.to_string()], args[1..].to_vec()),
