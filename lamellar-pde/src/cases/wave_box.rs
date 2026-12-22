@@ -6,7 +6,7 @@
 //! `cos(ω_h t) φ_k`: the error measured is the time error alone.
 //!
 //! Checks ([`run`]):
-//! - the relative grid error at `t_end` against `cos(ω_h t) φ_k`, below `ω_h^3 dt^2 t / 6` (twice the phase-error
+//! - the grid error at `t_end` against `cos(ω_h t) φ_k`, relative to `|φ_k|`, below `ω_h^3 dt^2 t / 6` (twice the phase-error
 //!   bound of the average-acceleration Newmark scheme, `ω^3 dt^2 t / 12`, which is larger than leapfrog's `/ 24`)
 //!   plus `1e-10` for the inner solves;
 //! - the relative drift of the discrete energy `(|v|^2 + <u, K u>) / 2`: Newmark (average acceleration) conserves it
@@ -21,7 +21,7 @@
 use crate::bc::Homogeneous;
 use crate::error::{PdeError, PdeLocalError, pde_error};
 use crate::grid::{Boundary, Grid, GridLayout};
-use crate::report::{CaseReport, rel_diff};
+use crate::report::{CaseReport, diff_norms};
 use crate::stencil::{FdOrder, Laplacian, StencilOperator};
 use lamellar_solvers::comm::Comm;
 use lamellar_solvers::layout::DistOperator;
@@ -246,6 +246,8 @@ pub fn run<C: Comm + ?Sized, const D: usize>(
         .map_err(pde_error)?;
     let mut u = vec![0.0; nl];
     crate::grid::field::fill(&lay, &mut u, |x| spec.mode(x))?;
+    // |φ_k|: the error is measured relative to the mode, not to cos(ω t) φ_k, which vanishes at ω t = π/2
+    let (_, mode_norm) = diff_norms(comm, &u, &u).map_err(PdeError::Comm)?;
     let mut v = vec![0.0; nl];
     let e0 = if spec.monitor {
         0.0
@@ -268,7 +270,8 @@ pub fn run<C: Comm + ?Sized, const D: usize>(
     let c = (w * spec.t_end).cos();
     let mut ex = vec![0.0; nl];
     crate::grid::field::fill(&lay, &mut ex, |x| c * spec.mode(x))?;
-    let err = rel_diff(comm, &u, &ex)?;
+    let (derr, _) = diff_norms(comm, &u, &ex).map_err(PdeError::Comm)?;
+    let err = derr / mode_norm;
     let cnt = &o.stats.counts;
     let drift = if spec.monitor {
         cnt.max_monitor_drift / cnt.monitor0.unwrap_or(1.0)
