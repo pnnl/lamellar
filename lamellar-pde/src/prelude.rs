@@ -3,6 +3,12 @@
 //! Grids, layouts and decompositions; the stencil operators and the Schrödinger operator; boundary data; the
 //! errors; the solvers types a grid application uses next to them (communicators, linear solvers, time
 //! integrators, checkpoints); and the reference states of the harmonic trap. Additive: names are only added.
+//!
+//! Checkpoints of a grid run: open them with
+//! [`Checkpointer::for_region_map`](lamellar_solvers::checkpoint::Checkpointer::for_region_map) on the operator's
+//! [`GridLayout`] (its identity and boxes, so a resume may change the PE count or decomposition), or
+//! [`Checkpointer::for_operator`](lamellar_solvers::checkpoint::Checkpointer::for_operator) for a fixed one; not
+//! `Checkpointer::new`, which records only the block offsets.
 
 pub use crate::bc::{FnData, Homogeneous};
 pub use crate::cases::tdse_harmonic::{coherent_state, gaussian_state};
@@ -17,7 +23,7 @@ pub use crate::stencil::{
 };
 pub use crate::{Scalar, c64};
 pub use lamellar_solvers::SolverError;
-pub use lamellar_solvers::checkpoint::{CheckpointConfig, Checkpointer, Resume};
+pub use lamellar_solvers::checkpoint::{CheckpointConfig, Checkpointer, RegionMap, Resume};
 #[cfg(feature = "lamellar")]
 pub use lamellar_solvers::comm::TeamComm;
 pub use lamellar_solvers::comm::{Comm, SerialComm};

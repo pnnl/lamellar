@@ -1091,7 +1091,10 @@ impl Checkpointer {
     /// element and `len` its local length; `n_global` the global length; `opts` and `times` those of the run (they are
     /// recorded and checked on resume). Creates the directory on the root, checks that every PE sees it and passes the
     /// same identity. Only the offsets identify the layout: for an operator whose numbering depends on more (a grid's
-    /// decomposition) use [`Self::for_operator`], which adds the operator's identity entries.
+    /// decomposition) use [`Self::for_operator`], which adds the operator's identity entries, or, for a grid,
+    /// [`Self::for_region_map`], which also records its regions so that a resume may change the decomposition.
+    ///
+    /// In 0.2 `new` will take the operator (`&dyn DistOperator`) instead of `lo`, `len` and `n_global`.
     #[allow(clippy::too_many_arguments)]
     pub fn new<C: Comm + ?Sized>(
         comm: &mut C,

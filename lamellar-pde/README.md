@@ -5,8 +5,9 @@ Schrödinger equation end to end, non-homogeneous Dirichlet data, the wave equat
 another PE count or decomposition. Not published (`publish = false`).
 
 - `grid`: box grids (periodic or Dirichlet, vertex-centred), box decompositions with PE-blocked numbering, and a
-  bitwise gather. `GridLayout` gives its checkpoint identity (`DistOperator::identity_entries`, recorded by
-  `Checkpointer::for_operator`) and is a `RegionMap` for the redistributing load.
+  bitwise gather. `GridLayout` gives its checkpoint identity (`DistOperator::identity_entries`) and is a
+  `RegionMap` for the redistributing load: open a grid run's checkpoints with `Checkpointer::for_region_map` on the
+  layout (`for_operator` for a fixed decomposition), not `Checkpointer::new`.
 - `halo` (feature `lamellar`): `GridHalo` exchanges faces, edges and corners for stencil widths 1 to 3. It packs
   into two alternating slots of a Lamellar array and gets into registered ghost buffers. A team barrier is the
   default synchronization; neighbour epoch flags are an option.
