@@ -219,6 +219,12 @@ impl<S: Scalar, const D: usize> Variable<S, D> {
     pub fn offsets(&self) -> &[[i8; D]] {
         &self.offsets
     }
+    /// The weights, point-major: point `k` of the box (lexicographic) holds `offsets().len()` weights from
+    /// `k * offsets().len()`, in the order of the offsets. Writing them changes the stencil in place (a Jacobian
+    /// relinearized at a new iterate, without rebuilding its operator or halo).
+    pub fn weights_mut(&mut self) -> &mut [S] {
+        &mut self.w
+    }
 }
 
 impl<S: Scalar, const D: usize> Stencil<S, D> for Variable<S, D> {
@@ -668,6 +674,11 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
     /// The stencil.
     pub fn stencil(&self) -> &St {
         &self.stencil
+    }
+
+    /// The stencil, mutably (crate-internal: its width, reach and box must not change).
+    pub(crate) fn stencil_mut(&mut self) -> &mut St {
+        &mut self.stencil
     }
 
     /// The halo counters of the `cols`-column halo, if it exists (distributed operators).

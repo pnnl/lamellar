@@ -1,6 +1,11 @@
-//! Discretizations built on [`StencilOperator`]: [`Schrodinger`], `H = -1/2 Δ_h + V`.
+//! Discretizations built on [`StencilOperator`]: [`Schrodinger`], `H = -1/2 Δ_h + V`, and the 2-D Monge-Ampère
+//! problem [`MongeAmpere9`] ([`monge_ampere`]).
 
 #![forbid(unsafe_code)]
+
+pub mod monge_ampere;
+
+pub use monge_ampere::{FnRhs, MaRhs, MongeAmpere9};
 
 use crate::bc::Homogeneous;
 use crate::error::PdeLocalError;
