@@ -461,7 +461,7 @@ impl UcxWorld {
             .expect("Failed to perform barrier after initial allocations");
 
         let mut ucc_alloc = world.alloc(
-            config().ucc_oob_init_buffer_size * world.num_pes,
+            ucc::oob_buffer_bytes(config().ucc_oob_init_buffer_size, world.num_pes),
             8,
             AllocationType::Global,
         );
@@ -489,6 +489,7 @@ impl UcxWorld {
         )
         .unwrap();
 
+        ucc::log_oob_stats(my_pe);
         world.ucc_context = Some(ucc_context);
         world.ucc_world_team = Some(Arc::new(ucc_world_team));
         world
