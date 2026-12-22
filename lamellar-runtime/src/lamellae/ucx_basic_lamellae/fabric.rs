@@ -342,6 +342,11 @@ impl UcxBasicWorld {
         .unwrap();
 
         Self::warmup_peer_puts(&worker, &exchange_buffer, my_pe, num_pes);
+        // UCX-BASIC-PROG1: with AM-emulated RMA (UD between nodes, e.g. RC+UD above RC's endpoint cap) a peer's warm-up
+        // flush completes only once this PE has run the AM handlers for its puts. The next step (`initial_alloc`) blocks
+        // in a PMI exchange without progressing, so first wait here, progressing, until every PE has finished its
+        // warm-up (as the `ucx` backend does after its warm-up).
+        Self::progress_through_barrier(&worker, &my_pmi);
 
         let barrier_buffer = Self::initial_alloc(
             false,
@@ -390,9 +395,7 @@ impl UcxBasicWorld {
             ucc_world_buffer: None,
             teardown_done: AtomicBool::new(false),
         };
-        my_pmi
-            .barrier(false)
-            .expect("Failed to perform barrier after initial allocations");
+        Self::progress_through_barrier(&world.worker, &my_pmi);
 
         let alloc = Arc::new(world.alloc(
             config().ucc_oob_init_buffer_size * world.num_pes,
@@ -978,12 +981,35 @@ impl UcxBasicWorld {
         }
     }
 
-    pub(crate) fn barrier(&self) {
-        self.pmi.barrier(false).expect(" Failed to perform barrier");
+    /// A PMI barrier that keeps this PE's worker progressing until it completes (UCX-BASIC-PROG1, the `ucx_basic` twin of
+    /// UCX-TEARDOWN2). The barrier blocks, so it runs on a helper thread while this one progresses the worker: with
+    /// AM-emulated RMA a peer's put or flush aimed at this PE completes only when this PE runs the AM handler, so a bare
+    /// PMI fence here can leave a peer flushing forever while this PE waits for it in the fence. The helper thread makes
+    /// no UCX call; this thread's `progress()` may run alongside the runtime's threads, which the worker's
+    /// UCS_THREAD_MODE_MULTI makes safe (`Worker::progress`).
+    fn progress_through_barrier(worker: &Arc<Worker>, pmi: &Arc<dyn Pmi>) {
+        std::thread::scope(|scope| {
+            let barrier = scope.spawn(|| pmi.barrier(false));
+            while !barrier.is_finished() {
+                worker.progress();
+                std::thread::yield_now();
+            }
+            barrier
+                .join()
+                .expect("PMI barrier thread panicked")
+                .expect("PMI barrier failed");
+        });
     }
 
+    /// The world barrier (UcxBasicComm::new/barrier/drop, team destroy, world drop). Every PMI barrier that can follow
+    /// one-sided traffic progresses the worker while it waits; see `progress_through_barrier`.
+    pub(crate) fn barrier(&self) {
+        Self::progress_through_barrier(&self.worker, &self.pmi);
+    }
+
+    /// Same as `barrier` (kept as a separate name for the teardown call sites).
     pub(crate) fn pmi_barrier(&self) {
-        self.pmi.barrier(false).expect(" Failed to perform barrier");
+        Self::progress_through_barrier(&self.worker, &self.pmi);
     }
 
     pub(crate) fn local_addr(&self, remote_pe: usize, remote_addr: usize) -> Option<usize> {

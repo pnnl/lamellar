@@ -59,6 +59,18 @@ impl Worker {
                     "ucx worker attrs: thread_mode={:?}, address_flags={}, max_am_header={}",
                     wattr.thread_mode, wattr.address_flags, wattr.max_am_header
                 );
+                // UCX-BASIC-PROG1: `progress()` takes no lock of ours. The runtime's threads (and the progressing PMI
+                // barrier's caller) call it concurrently, which is safe only because the worker is
+                // UCS_THREAD_MODE_MULTI: ucp_worker_progress then enters the worker's own lock. UCX grants MULTI only
+                // when it was built with --enable-mt (the vendored build is); a system UCX without it silently gives
+                // a single-threaded worker, so say so.
+                if wattr.thread_mode != ucs_thread_mode_t::UCS_THREAD_MODE_MULTI {
+                    warn!(
+                        "ucx-basic: UCX gave this worker thread mode {:?}, not UCS_THREAD_MODE_MULTI (UCX built without \
+                         --enable-mt?); the runtime calls UCX from several threads, so use a multi-threaded UCX build",
+                        wattr.thread_mode
+                    );
+                }
             }
             Err(e) => debug!("ucp_worker_query failed: {:?}", e),
         }
@@ -74,6 +86,8 @@ impl Worker {
     //     self.context.query().unwrap().request_size as usize
     // }
 
+    /// One `ucp_worker_progress` pass. Safe to call from any thread at the same time as other threads: the worker is
+    /// created with UCS_THREAD_MODE_MULTI, so UCX serializes the calls with the worker's own lock (see `new`).
     pub(crate) fn progress(&self) -> u32 {
         unsafe { ucp_worker_progress(self.handle) }
     }
