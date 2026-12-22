@@ -33,8 +33,8 @@
 //!
 //! - [`tsqr`]: distributed tall-skinny QR ([`tsqr::tsqr`], [`tsqr::tsqr_inplace`], [`tsqr::tsqr_r`]) and SVD
 //!   ([`tsqr::tall_svd`]) of a matrix distributed by rows, with numerical rank and null space.
-//! - [`dense`]: small row-major matrices ([`dense::Mat`], [`dense::MatRef`]) and local kernels: Householder QR,
-//!   one-sided Jacobi SVD, Hermitian eigenvalues and vectors.
+//! - [`dense`]: small row-major matrices ([`dense::Mat`], [`dense::MatRef`], [`dense::MatMut`]) and local kernels:
+//!   Householder QR, one-sided Jacobi SVD, Hermitian eigenvalues and vectors.
 //! - [`entropy`]: von Neumann entropy, relative entropy (with a defined `+inf`), Bregman divergence, the
 //!   sector-block split, and entanglement spectra.
 //!

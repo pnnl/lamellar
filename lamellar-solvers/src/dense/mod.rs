@@ -1,7 +1,8 @@
 //! Small dense matrices and their local kernels, generic over the [`Scalar`] `f64` / [`c64`](crate::c64).
 //!
-//! - [`Mat`] (owned) and [`MatRef`] (borrowed, with a row stride): **row-major**, the crate's block convention
-//!   (element `(i, j)` at `data[i * stride + j]`, as `apply_block` blocks are laid out).
+//! - [`Mat`] (owned), [`MatRef`] (borrowed, with a row stride) and [`MatMut`] (borrowed mutably, contiguous):
+//!   **row-major**, the crate's block convention (element `(i, j)` at `data[i * stride + j]`, as `apply_block` blocks
+//!   are laid out; `stride = cols` for `Mat` and `MatMut`).
 //! - [`qr`] / [`qr_r`]: Householder QR (LAPACK `xGEQR2` conventions: `R` has a real diagonal, which may be
 //!   negative).
 //! - [`svd`]: one-sided (Hestenes) Jacobi SVD.
@@ -177,6 +178,15 @@ impl<S: Scalar> Mat<S> {
         }
     }
 
+    /// A mutable view.
+    pub fn as_mut(&mut self) -> MatMut<'_, S> {
+        MatMut {
+            rows: self.rows,
+            cols: self.cols,
+            data: &mut self.data,
+        }
+    }
+
     /// Element `(i, j)`. Panics on an index out of range, like slice indexing.
     pub fn get(&self, i: usize, j: usize) -> S {
         debug_assert!(i < self.rows && j < self.cols, "Mat index out of range");
@@ -277,8 +287,10 @@ impl<'a, S: Scalar> MatRef<'a, S> {
         &self.data[i * self.stride..i * self.stride + self.cols]
     }
 
-    /// The data as one contiguous row-major slice, if the view is contiguous (`stride == cols`).
-    pub(crate) fn contiguous(&self) -> Option<&'a [S]> {
+    /// The data as one contiguous row-major slice of `rows * cols` scalars (element `(i, j)` at `i * cols + j`), or
+    /// `None` for a strided view (`stride > cols` and more than one row), whose rows are not adjacent. Views of a
+    /// [`Mat`] and of a distributed block (`DistTallMat::local`) are contiguous. No copy.
+    pub fn as_slice(&self) -> Option<&'a [S]> {
         (self.stride == self.cols || self.rows <= 1).then(|| &self.data[..self.rows * self.cols])
     }
 
@@ -335,6 +347,99 @@ impl<'a, S: Scalar> MatRef<'a, S> {
             }
         }
         m
+    }
+}
+
+/// A mutable borrowed dense matrix: `rows x cols`, **contiguous row-major** (element `(i, j)` at `data[i * cols +
+/// j]`, no row stride), for example this PE's block of a distributed tall matrix (`DistTallMat::local_mut`).
+#[derive(Debug)]
+pub struct MatMut<'a, S> {
+    rows: usize,
+    cols: usize,
+    data: &'a mut [S],
+}
+
+impl<'a, S: Scalar> MatMut<'a, S> {
+    /// A view of `rows x cols` over `data` (`data.len() == rows * cols`, else `Shape`).
+    pub fn from_slice(rows: usize, cols: usize, data: &'a mut [S]) -> Result<Self, DenseError> {
+        if data.len() != rows * cols {
+            return Err(DenseError::Shape {
+                what: "matrix data",
+                expected: (rows * cols) as u64,
+                got: data.len() as u64,
+            });
+        }
+        Ok(Self { rows, cols, data })
+    }
+
+    /// A view without checks (crate-internal: the caller guarantees `data.len() == rows * cols`).
+    pub(crate) fn raw(rows: usize, cols: usize, data: &'a mut [S]) -> Self {
+        Self { rows, cols, data }
+    }
+
+    /// Rows.
+    pub fn rows(&self) -> usize {
+        self.rows
+    }
+
+    /// Columns.
+    pub fn cols(&self) -> usize {
+        self.cols
+    }
+
+    /// Element `(i, j)`. Panics on an index out of range, like slice indexing.
+    #[inline]
+    pub fn get(&self, i: usize, j: usize) -> S {
+        debug_assert!(i < self.rows && j < self.cols, "MatMut index out of range");
+        self.data[i * self.cols + j]
+    }
+
+    /// Set element `(i, j)`. Panics on an index out of range, like slice indexing.
+    #[inline]
+    pub fn set(&mut self, i: usize, j: usize, v: S) {
+        debug_assert!(i < self.rows && j < self.cols, "MatMut index out of range");
+        self.data[i * self.cols + j] = v;
+    }
+
+    /// Row `i`.
+    pub fn row(&self, i: usize) -> &[S] {
+        &self.data[i * self.cols..(i + 1) * self.cols]
+    }
+
+    /// Row `i`, mutable.
+    pub fn row_mut(&mut self, i: usize) -> &mut [S] {
+        &mut self.data[i * self.cols..(i + 1) * self.cols]
+    }
+
+    /// The data, row-major: `rows * cols` scalars, element `(i, j)` at `i * cols + j`.
+    pub fn as_slice(&self) -> &[S] {
+        self.data
+    }
+
+    /// The data, mutable, row-major: `rows * cols` scalars, element `(i, j)` at `i * cols + j` (the raw access for
+    /// code that works on the block as a flat array).
+    pub fn as_mut_slice(&mut self) -> &mut [S] {
+        self.data
+    }
+
+    /// The data for the whole lifetime of the borrow (consumes the view).
+    pub fn into_mut_slice(self) -> &'a mut [S] {
+        self.data
+    }
+
+    /// A shared view of the same data.
+    pub fn as_ref(&self) -> MatRef<'_, S> {
+        MatRef::raw(self.rows, self.cols, self.data)
+    }
+
+    /// An owned copy.
+    #[must_use]
+    pub fn to_mat(&self) -> Mat<S> {
+        Mat {
+            rows: self.rows,
+            cols: self.cols,
+            data: self.data.to_vec(),
+        }
     }
 }
 

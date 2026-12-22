@@ -3,7 +3,7 @@
 use lamellar_solvers::SolverError;
 use lamellar_solvers::c64;
 use lamellar_solvers::comm::{Comm, CommError, ReduceOp, SerialComm};
-use lamellar_solvers::dense::{DenseError, Mat, MatRef, SvdOpts, UNIT_ROUNDOFF as U};
+use lamellar_solvers::dense::{DenseError, Mat, MatMut, MatRef, SvdOpts, UNIT_ROUNDOFF as U};
 use lamellar_solvers::scalar::Scalar;
 use lamellar_solvers::tsqr::{
     DistTallMat, RankTol, TallRef, TallSvdOpts, TsqrError, TsqrFailure, TsqrOpts, tall_svd, tsqr,
@@ -179,7 +179,7 @@ fn run_with<S: Scalar>(a: Vec<S>, m: usize, n: usize, off: Vec<usize>, chunk: us
             f.r().as_slice()
         ));
         assert!(lamellar_solvers::scalar::slices_bits_eq(
-            inpl.local_mut(),
+            inpl.local_mut().as_mut_slice(),
             &q.clone().into_local()
         ));
         (f.r().clone(), q.into_local(), qh)
@@ -587,4 +587,44 @@ fn serial_comm_and_views() {
         .result;
     assert_eq!(s.sigma, vec![0.0; 4]);
     assert_eq!(s.rank(RankTol::Relative(1e-11)).unwrap(), 0);
+}
+
+/// `local()` -> `MatRef`, `local_mut()` -> `MatMut` (row-major, contiguous), and the raw slices of both.
+#[test]
+fn local_views_and_raw_slices() {
+    let a: Vec<f64> = (0..12).map(f64::from).collect();
+    let mut d = DistTallMat::from_local(10, 2..6, 3, a.clone()).unwrap();
+    // the shared view is contiguous: as_slice is the block itself, element (i, j) at i * cols + j
+    let v = d.local();
+    assert_eq!((v.rows(), v.cols()), (4, 3));
+    assert_eq!(v.as_slice(), Some(&a[..]));
+    assert_eq!(v.get(2, 1), a[2 * 3 + 1]);
+    // the mutable view: same shape and layout
+    let mut m = d.local_mut();
+    assert_eq!((m.rows(), m.cols()), (4, 3));
+    assert_eq!(m.get(3, 2), 11.0);
+    m.set(0, 1, -1.0);
+    m.row_mut(1)[2] = -5.0;
+    m.as_mut_slice()[3 * 3] = -9.0;
+    assert_eq!(m.as_ref().get(1, 2), -5.0);
+    assert_eq!(m.to_mat().as_slice(), m.as_slice());
+    let raw = m.into_mut_slice();
+    assert_eq!((raw[1], raw[5], raw[9]), (-1.0, -5.0, -9.0));
+    assert_eq!(d.local().row(3), &[-9.0, 10.0, 11.0]);
+    assert_eq!(d.rows(), 2..6);
+    // a strided view has no single slice; a one-row view does
+    let s = MatRef::new(2, 2, 3, &a[..5]).unwrap();
+    assert!(s.as_slice().is_none());
+    assert_eq!(
+        MatRef::new(1, 2, 3, &a[..2]).unwrap().as_slice(),
+        Some(&a[..2])
+    );
+    // MatMut::from_slice checks the length; Mat::as_mut views the owned data
+    let mut buf = vec![0.0f64; 6];
+    assert!(MatMut::from_slice(2, 2, &mut buf).is_err());
+    MatMut::from_slice(2, 3, &mut buf).unwrap().set(1, 0, 4.0);
+    assert_eq!(buf[3], 4.0);
+    let mut o = Mat::<f64>::zeros(2, 2);
+    o.as_mut().set(1, 1, 7.0);
+    assert_eq!(o.get(1, 1), 7.0);
 }

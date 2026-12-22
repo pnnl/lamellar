@@ -63,7 +63,7 @@ mod tree;
 
 use crate::comm::{Comm, CommError, check_agreement};
 use crate::dense::householder::{geqr2, leaf_apply_q, leaf_apply_qh, leaf_r};
-use crate::dense::{DenseError, Mat, MatRef, SvdOpts, svd};
+use crate::dense::{DenseError, Mat, MatMut, MatRef, SvdOpts, svd};
 use crate::error::{SolverError, agree};
 use crate::layout::{DistOperator, Partition, agree_entry};
 use crate::outcome::Outcome;
@@ -339,13 +339,16 @@ impl<S: Scalar> DistTallMat<S> {
             data,
         })
     }
-    /// This PE's block as a matrix view.
+    /// This PE's block (`local_rows x cols`, contiguous row-major) as a matrix view; `.as_slice()` gives the flat
+    /// data.
     pub fn local(&self) -> MatRef<'_, S> {
         MatRef::raw(self.local_rows(), self.cols, &self.data)
     }
-    /// This PE's block, mutable (row-major).
-    pub fn local_mut(&mut self) -> &mut [S] {
-        &mut self.data
+    /// This PE's block (`local_rows x cols`), mutable. For the raw row-major data (element `(i, j)` of the block,
+    /// global row `rows().start + i`, at `i * cols + j`) use [`MatMut::as_mut_slice`]. The shape cannot change
+    /// through the view.
+    pub fn local_mut(&mut self) -> MatMut<'_, S> {
+        MatMut::raw(self.local_rows(), self.cols, &mut self.data)
     }
     /// Columns.
     pub fn cols(&self) -> usize {
@@ -546,7 +549,7 @@ impl<S: Scalar> TsqrFactors<S> {
             });
         }
         // a contiguous view is used as is; only a strided one is copied (n x kk)
-        match c.contiguous() {
+        match c.as_slice() {
             Some(cs) => self.apply_q_raw(cs, kk, out, self.par),
             None => self.apply_q_raw(c.to_mat().as_slice(), kk, out, self.par),
         }
