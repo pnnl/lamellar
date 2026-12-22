@@ -138,6 +138,15 @@ fn stencil_case<St: Stencil<c64, D> + Clone, const D: usize>(
         .map_err(|e| format!("{tag} {:?}: {e}", dec.pes))?;
         let lay = op.layout().clone();
         let x = seeded(&lay, 17);
+        // a y one element short on every PE: the exchange still synchronizes, nothing is written, and the
+        // applies below (on the next halo slots) are still bitwise equal to serial
+        let mut short = vec![c64::new(7.0, 0.0); x.len().saturating_sub(1)];
+        op.apply(&x, &mut short).map_err(e2s)?;
+        ensure!(
+            short.iter().all(|v| v.bits_eq(c64::new(7.0, 0.0))),
+            "{tag} pes {:?}: an apply into a short y wrote it",
+            dec.pes
+        );
         let mut y = vec![c64::new(0.0, 0.0); x.len()];
         // twice: both halo slots
         for _ in 0..3 {

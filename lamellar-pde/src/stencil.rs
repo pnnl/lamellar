@@ -741,13 +741,19 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
             };
             let halo = &mut dist.halos[pos];
             let ycell = RefCell::new(y);
+            // `exchange` checks x; a wrong y (or b = 0) skips both callbacks here (the exchange still synchronizes)
             let r = halo.exchange(
                 x,
                 || {
-                    let mut y = ycell.borrow_mut();
-                    HostGrid.interior(stencil, x, &mut y, ext, b, origin, ilo, ihi, par, post);
+                    if ok {
+                        let mut y = ycell.borrow_mut();
+                        HostGrid.interior(stencil, x, &mut y, ext, b, origin, ilo, ihi, par, post);
+                    }
                 },
                 |gh| {
+                    if !ok {
+                        return;
+                    }
                     let mut y = ycell.borrow_mut();
                     Self::shell(
                         stencil,
