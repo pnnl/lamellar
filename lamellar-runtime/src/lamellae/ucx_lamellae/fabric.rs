@@ -573,8 +573,8 @@ impl UcxWorld {
             }
             barrier
                 .join()
-                .expect("PMI barrier thread panicked after the UCX warm-up")
-                .expect("PMI barrier failed after the UCX warm-up");
+                .expect("PMI barrier thread panicked")
+                .expect("PMI barrier failed");
         });
     }
 
@@ -1153,12 +1153,19 @@ impl UcxWorld {
         }
     }
 
+    /// The world barrier (UcxComm::barrier, team destroy, world drop). A PMI barrier blocks this thread, so it runs through
+    /// `progress_through_barrier`: this PE keeps progressing every worker until the barrier completes (UCX-TEARDOWN2). With
+    /// AM-emulated RMA (UD between nodes, e.g. RC+UD above RC's endpoint cap) a peer's put or flush completes only when this
+    /// PE runs the AM handler and returns UD's acknowledgements; a bare PMI fence here left peers that were still flushing
+    /// (`LamellarTeamRT::destroy` / `put_dropped`) waiting forever while this PE waited for them in the fence.
     pub(crate) fn barrier(&self) {
-        self.pmi.barrier(false).expect(" Failed to perform barrier");
+        Self::progress_through_barrier(&self.worker, &self.extra_shards, &self.pmi);
     }
 
+    /// Same as `barrier` (kept as a separate name for the teardown call sites). Every PMI barrier that can follow one-sided
+    /// traffic must progress the workers while it waits; see `barrier`.
     pub(crate) fn pmi_barrier(&self) {
-        self.pmi.barrier(false).expect(" Failed to perform barrier");
+        Self::progress_through_barrier(&self.worker, &self.extra_shards, &self.pmi);
     }
 
     pub(crate) fn local_addr(&self, remote_pe: usize, remote_addr: usize) -> Option<usize> {
