@@ -5,7 +5,7 @@
 use super::block;
 use super::{EigenFailure, Run};
 use crate::comm::Comm;
-use crate::dense::{MatRef, eigh};
+use crate::dense::{DenseError, MatRef, eigh};
 use crate::error::SolverError;
 use crate::scalar::Scalar;
 
@@ -27,7 +27,27 @@ pub(crate) fn eigh_rep<S: Scalar, E>(
         return Ok((Vec::new(), Vec::new()));
     }
     let m = MatRef::from_slice(d, d, h).map_err(|e| SolverError::Method(EigenFailure::Dense(e)))?;
-    let (v, z) = eigh(m).map_err(|e| SolverError::Method(EigenFailure::Dense(e)))?;
+    let (v, z) = match eigh(m) {
+        Ok(r) => r,
+        // The implicit QL of `dense::eigh` tests deflation relative to the neighbouring diagonal entries only, so a
+        // large cluster of near-zero Ritz values (a kernel) can exhaust its iterations. Retry once on `H + sigma I`
+        // with `sigma` the max absolute row sum, which makes the test norm-wise; the values move by O(u sigma), the
+        // accuracy `eigh` gives anyway. Deterministic: every PE has the same `H`, so every PE takes this path.
+        Err(DenseError::Tridiag(_)) => {
+            let sigma = (0..d)
+                .map(|r| h[r * d..(r + 1) * d].iter().map(|x| x.abs()).sum::<f64>())
+                .fold(0.0f64, f64::max);
+            let mut hs = h.to_vec();
+            for r in 0..d {
+                hs[r * d + r] += S::from_real(sigma);
+            }
+            let ms = MatRef::from_slice(d, d, &hs)
+                .map_err(|e| SolverError::Method(EigenFailure::Dense(e)))?;
+            let (v, z) = eigh(ms).map_err(|e| SolverError::Method(EigenFailure::Dense(e)))?;
+            (v.into_iter().map(|x| x - sigma).collect(), z)
+        }
+        Err(e) => return Err(SolverError::Method(EigenFailure::Dense(e))),
+    };
     Ok((v, z.into_vec()))
 }
 
