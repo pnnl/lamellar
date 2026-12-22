@@ -182,3 +182,59 @@ fn deterministic() {
         z2.iter().map(|x| x.to_bits()).collect::<Vec<_>>()
     );
 }
+
+/// Clusters at rounding level of |T| (the case the norm-wise deflation floor exists for), graded matrices in both
+/// directions, and tiny off-diagonals.
+#[test]
+fn tiny_clusters_and_grading() {
+    let mut r = Rng(23);
+    // 40-fold cluster at about 1e-17 next to 20 eigenvalues of order 1, the cluster first, last and interleaved
+    for layout in 0..3 {
+        let n = 60;
+        let big = |i: usize| match layout {
+            0 => i >= 40,
+            1 => i < 20,
+            _ => i.is_multiple_of(3),
+        };
+        let d: Vec<f64> = (0..n)
+            .map(|i| if big(i) { 1.0 + r.f() } else { 1e-17 * r.f() })
+            .collect();
+        let e: Vec<f64> = (0..n - 1)
+            .map(|i| {
+                if big(i) && big(i + 1) {
+                    0.5 * r.f()
+                } else {
+                    1e-17 * r.f()
+                }
+            })
+            .collect();
+        let (v, _) = check(&d, &e);
+        let tiny = v.iter().filter(|x| x.abs() <= 1e-15).count();
+        assert!(
+            tiny >= 35,
+            "layout {layout}: {tiny} eigenvalues at rounding level"
+        );
+        // and an exactly zero cluster with rounding-level couplings
+        let d0: Vec<f64> = (0..n).map(|i| if big(i) { d[i] } else { 0.0 }).collect();
+        check(&d0, &e);
+    }
+    // graded both ways, with off-diagonals at and below rounding level of the neighbours
+    let n = 40;
+    for k in [0.5, 1e-8, 1e-16, 1e-17, 1e-40] {
+        let d: Vec<f64> = (0..n).map(|i: i32| 10f64.powi(-i)).collect();
+        let e: Vec<f64> = (0..n - 1).map(|i: i32| k * 10f64.powi(-i)).collect();
+        check(&d, &e);
+        let dr: Vec<f64> = d.iter().rev().copied().collect();
+        let er: Vec<f64> = e.iter().rev().copied().collect();
+        check(&dr, &er);
+    }
+    // tiny off-diagonals against O(1) diagonals: decouple at once
+    let d: Vec<f64> = (0..20).map(|i| i as f64).collect();
+    for k in [1e-17, 1e-200, 1e-310] {
+        let e = vec![k; 19];
+        let (v, _) = check(&d, &e);
+        for (i, x) in v.iter().enumerate() {
+            assert!((x - i as f64).abs() <= 1e-15 * 20.0, "{x} vs {i}");
+        }
+    }
+}

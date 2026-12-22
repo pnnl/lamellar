@@ -537,3 +537,138 @@ fn block_split_and_spectra() {
     assert_eq!((gm.rows(), gm.cols()), (4, 4));
     let _ = MatRef::from_slice(1, 1, &[1.0f64]).unwrap();
 }
+
+/// The 60 x 60 symmetric matrix of `tests/data/eigh-cluster60.hex` (a Ritz projection with a 40-fold eigenvalue
+/// cluster near zero, about 1e-17 to 1e-16 against |H| = 4e-3), which made the QL stall before the norm-wise deflation
+/// floor.
+fn cluster60() -> Mat<f64> {
+    let n = 60;
+    let mut a = vec![0.0f64; n * n];
+    let rows: Vec<&str> = include_str!("data/eigh-cluster60.hex")
+        .lines()
+        .filter(|l| !l.starts_with('#'))
+        .collect();
+    assert_eq!(rows.len(), n);
+    for (i, row) in rows.iter().enumerate() {
+        let xs: Vec<f64> = row
+            .split_whitespace()
+            .map(|h| f64::from_bits(u64::from_str_radix(h, 16).unwrap()))
+            .collect();
+        assert_eq!(xs.len(), i + 1);
+        for (j, &x) in xs.iter().enumerate() {
+            a[i * n + j] = x;
+            a[j * n + i] = x;
+        }
+    }
+    Mat::from_row_major(n, n, a).unwrap()
+}
+
+/// eigh and eigvalsh agree bitwise; returns (max_k |H z_k - lambda_k z_k| / (u |H|_F), orth defect / u).
+fn check_eigh<S: Scalar>(h: &Mat<S>, what: &str) -> (Vec<f64>, f64, f64) {
+    let d = h.rows();
+    let (ev, z) = eigh(h.as_ref()).unwrap_or_else(|e| panic!("{what}: {e}"));
+    let vals = eigvalsh(h.as_ref()).unwrap_or_else(|e| panic!("{what}: {e}"));
+    assert!(
+        ev.iter()
+            .zip(&vals)
+            .all(|(a, b)| a.to_bits() == b.to_bits()),
+        "{what}: values-only path bitwise"
+    );
+    assert!(ev.windows(2).all(|w| w[0] <= w[1]), "{what}: ascending");
+    // the residual of H / c (c = max |h_ij|, so that nothing under- or overflows at extreme scales)
+    let c = h.as_slice().iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    let c = if c > 0.0 { c } else { 1.0 };
+    let hc = Mat::from_row_major(
+        d,
+        d,
+        h.as_slice().iter().map(|x| x.mul_real(1.0 / c)).collect(),
+    )
+    .unwrap();
+    let hz = mul(&hc, &z);
+    let mut res = 0.0f64;
+    for (k, &lam) in ev.iter().enumerate() {
+        let r: f64 = (0..d)
+            .map(|i| (hz.get(i, k) - z.get(i, k).mul_real(lam / c)).abs2())
+            .sum::<f64>()
+            .sqrt();
+        res = res.max(r);
+    }
+    (ev, res / (U * fro(&hc)), orth_defect(&z) / U)
+}
+
+#[test]
+fn eigh_tiny_cluster() {
+    // the recorded failure: |H| about 4e-3, 40 eigenvalues of magnitude at most 3e-15 (39 below 1.3e-16), 20 between
+    // 1e-6 and |H|
+    let h = cluster60();
+    let (ev, res, orth) = check_eigh(&h, "cluster60");
+    let norm = ev.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+    assert_eq!(ev.iter().filter(|x| x.abs() <= 1e-12 * norm).count(), 40);
+    assert!(
+        res <= 8.0 && orth <= 10.0 * 60.0,
+        "cluster60: residual {res} u|H|, orth {orth} u"
+    );
+    // the same matrix as c64 (real entries): the same values
+    let hc: Mat<c64> = Mat::from_row_major(
+        60,
+        60,
+        h.as_slice().iter().map(|&x| c64::from_real(x)).collect(),
+    )
+    .unwrap();
+    let (evc, resc, orthc) = check_eigh(&hc, "cluster60 c64");
+    assert!(
+        resc <= 8.0 && orthc <= 10.0 * 60.0,
+        "cluster60 c64: {resc} {orthc}"
+    );
+    for (a, b) in ev.iter().zip(&evc) {
+        assert!((a - b).abs() <= 60.0 * U * norm);
+    }
+    // synthetic: rank-r Gram matrices A A^H (d - r exact zeros, computed at rounding level), real and complex,
+    // and the same with a 1e-17 cluster added on the null space; also scaled to the extremes
+    let mut rng = Rng(91);
+    for (d, r) in [(60usize, 20usize), (40, 1), (64, 63), (33, 8)] {
+        let a: Mat<f64> = rng.mat(d, r);
+        let g = mul(&a, &a.adjoint());
+        let (ev, res, orth) = check_eigh(&g, "gram f64");
+        let norm = ev[d - 1];
+        assert_eq!(ev.iter().filter(|x| x.abs() <= 1e-13 * norm).count(), d - r);
+        assert!(
+            res <= 8.0 && orth <= 10.0 * d as f64,
+            "gram f64 {d} {r}: {res} {orth}"
+        );
+        let ac: Mat<c64> = rng.mat(d, r);
+        let gc = mul(&ac, &ac.adjoint());
+        let (_, res, orth) = check_eigh(&gc, "gram c64");
+        assert!(
+            res <= 8.0 && orth <= 10.0 * d as f64,
+            "gram c64 {d} {r}: {res} {orth}"
+        );
+        for s in [1e-300, 1e290] {
+            let gs =
+                Mat::from_row_major(d, d, g.as_slice().iter().map(|x| x * s).collect()).unwrap();
+            let (_, res, orth) = check_eigh(&gs, "gram scaled");
+            assert!(
+                res <= 8.0 && orth <= 10.0 * d as f64,
+                "gram x {s:e}: {res} {orth}"
+            );
+        }
+    }
+    // an all-zero eigenvalue cluster plus tiny noise: B = A A^T + 1e-17 N (N symmetric random)
+    let (d, r) = (60usize, 20usize);
+    let a: Mat<f64> = rng.mat(d, r);
+    let mut g = mul(&a, &a.adjoint());
+    for i in 0..d {
+        for j in 0..=i {
+            let x = 1e-17 * rng.next();
+            g.as_mut_slice()[i * d + j] += x;
+            if i != j {
+                g.as_mut_slice()[j * d + i] += x;
+            }
+        }
+    }
+    let (_, res, orth) = check_eigh(&g, "gram + noise");
+    assert!(
+        res <= 8.0 && orth <= 10.0 * d as f64,
+        "gram + noise: {res} {orth}"
+    );
+}

@@ -9,6 +9,15 @@
 //! `|lambda_i - lambda_i^exact| <= 10 n u |T|_2`, `max |U^T U - I| <= 10 n u` and `|T U - U Lambda|_F <= 10 n u |T|_2`.
 //! Matrices with entries near overflow or underflow are scaled by a power of two first (exact).
 //!
+//! Deflation: an off-diagonal `e_m` is set to zero when it is negligible against its neighbours,
+//! `|e_m| <= eps (|d_m| + |d_{m+1}|)` (the relative test; LAPACK `xSTEQR` uses `eps sqrt(|d_m| |d_{m+1}|)`), or
+//! against the norm seen so far, `|e_m| <= eps tst1`, with the running `tst1 = max_{j <= l} (|d_j| + |e_j|)` updated as
+//! each eigenvalue `l` starts (the norm-wise floor of EISPACK `tql1` / `tql2`, which deflate when `tst1 + |e_m|`
+//! rounds to `tst1`). Without the floor, a cluster near zero whose diagonal entries are far below `|T|` may never
+//! deflate: rounding in the rotations keeps its couplings near `eps |T|`, which is not small against the cluster's own
+//! diagonal, and the iteration limit is hit (the recorded case: 40 eigenvalues of size 1e-16 against `|T|` = 4e-3).
+//! Either test perturbs `T` by at most `eps |T|` per deflation, within the accuracy target.
+//!
 //! Cost: O(n^2) for the eigenvalues plus O(n^3) for the vectors; microseconds at the Krylov dimensions (n <= 128).
 
 #![forbid(unsafe_code)]
@@ -93,6 +102,18 @@ fn scale_for(amax: f64) -> f64 {
     2.0f64.powi(-k)
 }
 
+/// The QL deflation test, shared by every implicit-QL path of the crate (the eigenvector path here and the values-only
+/// path of `dense::eigvalsh`, so that both give the same bits): `e_m` is negligible against its neighbours `d_m`,
+/// `d_{m+1}` (relative), against the running norm `tst1` (the EISPACK `tql2` floor), or is below the
+/// smallest normal number. See the [module documentation](self).
+#[inline]
+pub(crate) fn negligible(e_m: f64, d_m: f64, d_m1: f64, tst1: f64) -> bool {
+    let a = e_m.abs();
+    a <= f64::EPSILON * (d_m.abs() + d_m1.abs())
+        || a <= f64::EPSILON * tst1
+        || a <= f64::MIN_POSITIVE
+}
+
 impl SymTridiagEigen for ImplicitQl {
     fn eigen(
         &mut self,
@@ -123,16 +144,16 @@ impl SymTridiagEigen for ImplicitQl {
         for i in 0..n {
             z[i + n * i] = 1.0;
         }
-        let eps = f64::EPSILON;
-        let tiny = f64::MIN_POSITIVE;
+        // running norm floor of the deflation test (EISPACK tql2's tst1)
+        let mut tst1 = 0.0f64;
         for l in 0..n {
+            tst1 = tst1.max(d[l].abs() + e[l].abs());
             let mut iter = 0u32;
             loop {
                 // the first negligible off-diagonal entry at or after l
                 let mut m = l;
                 while m + 1 < n {
-                    let dd = d[m].abs() + d[m + 1].abs();
-                    if e[m].abs() <= eps * dd || e[m].abs() <= tiny {
+                    if negligible(e[m], d[m], d[m + 1], tst1) {
                         break;
                     }
                     m += 1;
@@ -227,6 +248,20 @@ mod tests {
         let (v, z) = eigh(&[2.0, -1.0, 0.5], &[0.0, 0.0]).unwrap();
         assert_eq!(v, vec![-1.0, 0.5, 2.0]);
         assert_eq!(z[1], 1.0); // vector 0 is e_1
+    }
+
+    #[test]
+    fn deflation_floor() {
+        // relative to the neighbours
+        assert!(negligible(1e-17, 0.5, 0.5, 0.0));
+        assert!(!negligible(1e-15, 0.5, 0.5, 0.0));
+        // a rounding-level coupling inside a rounding-level cluster: only the norm-wise floor catches it
+        assert!(!negligible(3e-17, 1e-17, 2e-17, 0.0));
+        assert!(negligible(3e-17, 1e-17, 2e-17, 1.0));
+        assert!(!negligible(1e-15, 1e-17, 2e-17, 1.0));
+        // below the smallest normal number
+        assert!(negligible(1e-310, 0.0, 0.0, 0.0));
+        assert!(negligible(-1e-17, 0.5, 0.5, 0.0));
     }
 
     #[test]
