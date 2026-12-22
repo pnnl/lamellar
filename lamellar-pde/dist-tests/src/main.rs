@@ -623,7 +623,7 @@ fn tdse(cx: &mut Ctx) -> R {
     )
     .map_err(|e| format!("{e:?}"))?;
     let c = &cmp.theta.stats.counts;
-    let cdrift = c.max_norm_drift / c.norm0.unwrap_or(1.0);
+    let cdrift = c.max_monitor_drift / c.monitor0.unwrap_or(1.0);
     // the CN error: about (dt^2 / 12) t ||H^3 u|| / ||u||, of order 1e-2 on this grid at dt = T/80; the inner
     // tolerance 1e-14 per step keeps the drift at rounding
     let cbound = 5e-2;

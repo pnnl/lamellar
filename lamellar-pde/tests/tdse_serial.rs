@@ -11,7 +11,7 @@ use lamellar_pde::stencil::FdOrder;
 use lamellar_solvers::comm::SerialComm;
 use lamellar_solvers::krylov::{self, KrylovOpts};
 use lamellar_solvers::linear::LinearOpts;
-use lamellar_solvers::time::{TimeOpts, compare};
+use lamellar_solvers::time::{Monitor, TimeOpts, compare};
 
 fn spec(n: u64, order: FdOrder) -> Spec<1> {
     // omega L^2 = 400 (box rule: omega (L - 2a)^2 = 289 >= 75)
@@ -95,7 +95,8 @@ fn crank_nicolson_against_lanczos() {
             |_, _, _, _| Ok(()),
         )
         .unwrap();
-        assert!(cmp.theta.stats.counts.max_norm_drift <= 1e-12);
+        assert!(cmp.theta.stats.counts.max_monitor_drift <= 1e-12);
+        assert_eq!(cmp.theta.stats.counts.monitor, Some(Monitor::Norm));
         errs.push(cmp.rel_diff);
     }
     for o in observed_orders(&errs, 2.0) {

@@ -26,4 +26,4 @@ pub use lamellar_solvers::layout::DistOperator;
 pub use lamellar_solvers::linear::{
     Identity, Jacobi, LinearOperator, LinearOpts, LinearSolver, Method, OpProps, Shifted,
 };
-pub use lamellar_solvers::time::{Integrator, Scheme, TimeOpts};
+pub use lamellar_solvers::time::{Integrator, Monitor, Scheme, TimeOpts};

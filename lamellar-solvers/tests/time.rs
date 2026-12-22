@@ -124,9 +124,9 @@ fn crank_nicolson_is_second_order_and_unitary() {
         .unwrap();
         assert_eq!(outs, [3, 3]);
         assert!(
-            cmp.theta.stats.counts.max_norm_drift <= 1e-12,
+            cmp.theta.stats.counts.max_monitor_drift <= 1e-12,
             "{:e}",
-            cmp.theta.stats.counts.max_norm_drift
+            cmp.theta.stats.counts.max_monitor_drift
         );
         assert!(cmp.lanczos.stats.counts.max_norm_drift <= 1e-12);
         assert_eq!(cmp.theta.stats.counts.steps, (2.0 / dt).round() as u64);

@@ -65,3 +65,7 @@ earlier snapshot:
   `from_canonical_slice` added. `kernel_certificate` returns `KernelResult { rank, rank_cert, kernel_cert }` (was a tuple).
 - `#[must_use]` on `Outcome`, `Partition`, `Start::new`, `SequenceCursor::new`, `check_apply_block` and the option
   types.
+- **Time monitor.** `TimeCounts::norm0` and `max_norm_drift` are renamed `monitor0` and `max_monitor_drift`, and the
+  new `TimeCounts::monitor: Option<Monitor>` says what they track (`Monitor::Norm` for the first-order schemes,
+  `Monitor::Energy` for `run_second_order`). The time state keys become `tcnt_monitor`, `tcnt_monitor0` and
+  `tcnt_max_monitor_drift`; `parse_state` still reads the old `tcnt_norm0` / `tcnt_max_norm_drift`.

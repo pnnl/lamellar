@@ -16,7 +16,8 @@ use lamellar_solvers::krylov::DistOperator;
 use lamellar_solvers::linear::{Identity, Jacobi, LinearOperator, LinearOpts, OpProps, Shifted};
 use lamellar_solvers::scalar::slices_bits_eq;
 use lamellar_solvers::time::{
-    Integrator, Scheme, SecondOrder, SemiDiscrete, StiffnessOperator, TimeOpts, parse_state,
+    Integrator, Monitor, Scheme, SecondOrder, SemiDiscrete, StiffnessOperator, TimeOpts,
+    parse_state,
 };
 use std::convert::Infallible;
 
@@ -161,8 +162,8 @@ fn second(scheme: Scheme, dt: f64) -> (Vec<f64>, Vec<f64>, f64) {
         )
         .unwrap();
     let c = &o.stats.counts;
-    let e0 = c.norm0.unwrap();
-    (u, v, c.max_norm_drift / e0)
+    let e0 = c.monitor0.unwrap();
+    (u, v, c.max_monitor_drift / e0)
 }
 
 fn exact_wave(t: f64) -> (Vec<f64>, Vec<f64>) {
@@ -203,6 +204,8 @@ fn leapfrog_and_newmark_are_second_order() {
     }
 }
 
+/// Newmark resumes bitwise from the state after every step, also from state written with the keys from before the
+/// monitor rename.
 #[test]
 fn newmark_resume_is_bitwise() {
     let opts = TimeOpts::new(
@@ -254,15 +257,32 @@ fn newmark_resume_is_bitwise() {
     };
     let (u, v, o, saved) = run(None);
     assert_eq!(o.result.step, 10);
-    for (k, s) in saved.into_iter().enumerate() {
-        let (ur, vr, or, _) = run(Some(s));
-        assert!(or.resumed);
-        assert!(
-            slices_bits_eq(&ur, &u) && slices_bits_eq(&vr, &v),
-            "after step {}",
-            k + 1
-        );
-        assert!(or.stats.counts.bitwise_eq(&o.stats.counts));
+    assert_eq!(o.stats.counts.monitor, Some(Monitor::Energy));
+    for (k, (su, sv, ss)) in saved.into_iter().enumerate() {
+        // the state as written before the monitor rename: old keys, no `tcnt_monitor`
+        let old: Vec<(String, String)> = ss
+            .iter()
+            .filter(|(key, _)| key != "tcnt_monitor")
+            .map(|(key, val)| {
+                let key = match key.as_str() {
+                    "tcnt_monitor0" => "tcnt_norm0".to_string(),
+                    "tcnt_max_monitor_drift" => "tcnt_max_norm_drift".to_string(),
+                    _ => key.clone(),
+                };
+                (key, val.clone())
+            })
+            .collect();
+        assert!(parse_state(&old).unwrap().counts.monitor.is_none());
+        for s in [ss, old] {
+            let (ur, vr, or, _) = run(Some((su.clone(), sv.clone(), s)));
+            assert!(or.resumed);
+            assert!(
+                slices_bits_eq(&ur, &u) && slices_bits_eq(&vr, &v),
+                "after step {}",
+                k + 1
+            );
+            assert!(or.stats.counts.bitwise_eq(&o.stats.counts));
+        }
     }
 }
 

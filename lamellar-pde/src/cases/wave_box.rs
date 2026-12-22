@@ -226,7 +226,7 @@ pub fn run<C: Comm + ?Sized, const D: usize>(
     crate::grid::field::fill(&lay, &mut ex, |x| c * spec.mode(x))?;
     let err = rel_diff(comm, &u, &ex)?;
     let cnt = &o.stats.counts;
-    let drift = cnt.max_norm_drift / cnt.norm0.unwrap_or(1.0);
+    let drift = cnt.max_monitor_drift / cnt.monitor0.unwrap_or(1.0);
     let (ebound, ewhy) = match spec.scheme {
         Scheme::Leapfrog => (
             0.5 * w2 * spec.dt * spec.dt,

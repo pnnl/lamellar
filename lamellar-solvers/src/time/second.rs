@@ -1,7 +1,9 @@
 //! Second-order problems `u'' = -K u + f(t)`: Störmer-Verlet (leapfrog) and Newmark, through
 //! [`Integrator::run_second_order`].
 
-use super::{Integrator, Scheme, TimeCounts, TimeCursor, TimeError, TimeFailure, TimeStats};
+use super::{
+    Integrator, Monitor, Scheme, TimeCounts, TimeCursor, TimeError, TimeFailure, TimeStats,
+};
 use crate::CallbackError;
 use crate::comm::Comm;
 use crate::error::{SolverError, agree, fallible};
@@ -299,8 +301,11 @@ impl<S: Scalar> Integrator<S> {
             // the resumed run recomputes the state's acceleration: not counted (the counters stay bitwise)
             st.counts.applies -= 1;
         }
-        if opts.monitor_norm && st.counts.norm0.is_none() {
-            st.counts.norm0 = Some(energy(comm, u, v, &self.tmp)?);
+        if opts.monitor_norm {
+            st.counts.monitor = Some(Monitor::Energy);
+            if st.counts.monitor0.is_none() {
+                st.counts.monitor0 = Some(energy(comm, u, v, &self.tmp)?);
+            }
         }
         while ti < times.len() && out_steps[ti] == step {
             let tc = Instant::now();
@@ -374,8 +379,8 @@ impl<S: Scalar> Integrator<S> {
                 if !e.is_finite() {
                     return Err(SolverError::Method(TimeFailure::NonFinite { step }));
                 }
-                let d = (e - st.counts.norm0.unwrap_or(e)).abs();
-                st.counts.max_norm_drift = st.counts.max_norm_drift.max(d);
+                let d = (e - st.counts.monitor0.unwrap_or(e)).abs();
+                st.counts.max_monitor_drift = st.counts.max_monitor_drift.max(d);
             }
             let tc = Instant::now();
             while ti < times.len() && out_steps[ti] == step {

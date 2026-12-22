@@ -45,7 +45,8 @@
 //!
 //! The acceleration is recomputed from the equilibrium `a = f - K u` (it equals the Newmark update up to the inner
 //! tolerance), so the state is `(u, v)` and a resume is bitwise. [`Scheme::Leapfrog`] is `β = 0, γ = 1/2`
-//! (Störmer-Verlet, one `K` product per step). With the monitor on, `norm0` and `max_norm_drift` track the energy
+//! (Störmer-Verlet, one `K` product per step). With the monitor on, `monitor0` and `max_monitor_drift` track the energy
+//! ([`Monitor::Energy`])
 //! `E = (|v|^2 + <u, K u>) / 2` (for `f = 0`).
 //!
 //! # Output times and resume
@@ -172,7 +173,8 @@ pub struct TimeOpts {
     pub inner_rtol: InnerTol,
     /// the inner method; `None` (default) chooses from the system's properties (module documentation)
     pub method: Option<Method>,
-    /// compute `|u|` after every step (one all-reduce) and track its drift in [`TimeCounts::max_norm_drift`]
+    /// compute `|u|` after every step (one all-reduce) and track its drift in [`TimeCounts::max_monitor_drift`]
+    /// ([`Monitor::Norm`]; the energy, [`Monitor::Energy`], for [`Integrator::run_second_order`])
     pub monitor_norm: bool,
     /// use the rayon pool for the local kernels (never changes results)
     pub par: bool,
@@ -291,7 +293,7 @@ pub enum TimeFailure {
         /// the inner failure
         failure: LinearFailure,
     },
-    /// The monitored norm became non-finite after step `step`.
+    /// The monitored quantity ([`Monitor`]) became non-finite after step `step`.
     NonFinite {
         /// the step reached
         step: u64,
@@ -345,12 +347,42 @@ pub struct TimeCounts {
     pub inner_iters: u64,
     /// the largest inner iteration count of a step
     pub max_inner_iters: u64,
-    /// `|u|` at the start (with the norm monitor; for [`Integrator::run_second_order`] the energy
-    /// `(|v|^2 + <u, K u>) / 2`)
-    pub norm0: Option<f64>,
-    /// maximum over the steps of `| |u| - norm0 |` (with the norm monitor; the energy's for
-    /// [`Integrator::run_second_order`]), absolute (the relative drift is `max_norm_drift / norm0`)
-    pub max_norm_drift: f64,
+    /// what [`Self::monitor0`] and [`Self::max_monitor_drift`] track (`None`: the monitor is off)
+    pub monitor: Option<Monitor>,
+    /// the monitored quantity at the start: `|u|` ([`Monitor::Norm`]) or, for [`Integrator::run_second_order`],
+    /// the energy `(|v|^2 + <u, K u>) / 2` ([`Monitor::Energy`])
+    pub monitor0: Option<f64>,
+    /// maximum over the steps of `|m - monitor0|` with `m` the monitored quantity, absolute (the relative drift is
+    /// `max_monitor_drift / monitor0`)
+    pub max_monitor_drift: f64,
+}
+
+/// What a run's monitor tracks ([`TimeCounts::monitor`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Monitor {
+    /// the norm `|u|` (the first-order schemes; conserved by a unitary evolution)
+    Norm,
+    /// the energy `(|v|^2 + <u, K u>) / 2` ([`Integrator::run_second_order`]; conserved for `f = 0`)
+    Energy,
+}
+
+impl Monitor {
+    /// The name in checkpoint state (`norm`, `energy`).
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Norm => "norm",
+            Self::Energy => "energy",
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "norm" => Some(Self::Norm),
+            "energy" => Some(Self::Energy),
+            _ => None,
+        }
+    }
 }
 
 impl TimeCounts {
@@ -360,8 +392,9 @@ impl TimeCounts {
             && self.applies == o.applies
             && self.inner_iters == o.inner_iters
             && self.max_inner_iters == o.max_inner_iters
-            && self.norm0.map(f64::to_bits) == o.norm0.map(f64::to_bits)
-            && self.max_norm_drift.to_bits() == o.max_norm_drift.to_bits()
+            && self.monitor == o.monitor
+            && self.monitor0.map(f64::to_bits) == o.monitor0.map(f64::to_bits)
+            && self.max_monitor_drift.to_bits() == o.max_monitor_drift.to_bits()
     }
 
     /// The cursor and these counters as checkpoint state entries (keys `tcur_*`, `tcnt_*`; floats as hex bit
@@ -379,15 +412,23 @@ impl TimeCounts {
                 self.max_inner_iters.to_string(),
             ),
             (
-                "tcnt_norm0".into(),
-                self.norm0.map_or_else(|| "none".to_string(), hex),
+                "tcnt_monitor".into(),
+                self.monitor.map_or("none", Monitor::as_str).into(),
             ),
-            ("tcnt_max_norm_drift".into(), hex(self.max_norm_drift)),
+            (
+                "tcnt_monitor0".into(),
+                self.monitor0.map_or_else(|| "none".to_string(), hex),
+            ),
+            ("tcnt_max_monitor_drift".into(), hex(self.max_monitor_drift)),
         ]
     }
 }
 
 /// The inverse of [`TimeCounts::to_state`]: the start of a resumed run.
+///
+/// State written before the monitor fields were renamed (keys `tcnt_norm0`, `tcnt_max_norm_drift`, no
+/// `tcnt_monitor`) is still read; its [`TimeCounts::monitor`] is `None` until the resumed run, which sets it from
+/// its options and scheme.
 pub fn parse_state(
     state: &[(String, String)],
 ) -> Result<Start<TimeCursor, TimeCounts>, &'static str> {
@@ -410,14 +451,22 @@ pub fn parse_state(
         step: int("tcur_step")?,
         ti: usize::try_from(int("tcur_ti")?).map_err(|_| "bad cursor")?,
     };
-    let n0 = get("tcnt_norm0")?;
+    let opt = |k: &str| state.iter().find(|(a, _)| a == k).map(|(_, v)| v.as_str());
+    // the keys before the monitor rename are read too
+    let n0 = opt("tcnt_monitor0").map_or_else(|| get("tcnt_norm0"), Ok)?;
+    let drift = opt("tcnt_max_monitor_drift").map_or_else(|| get("tcnt_max_norm_drift"), Ok)?;
+    let monitor = match opt("tcnt_monitor") {
+        None | Some("none") => None,
+        Some(m) => Some(Monitor::parse(m).ok_or("bad monitor in time state")?),
+    };
     let counts = TimeCounts {
         steps: int("tcnt_steps")?,
         applies: int("tcnt_applies")?,
         inner_iters: int("tcnt_inner_iters")?,
         max_inner_iters: int("tcnt_max_inner_iters")?,
-        norm0: if n0 == "none" { None } else { Some(flt(n0)?) },
-        max_norm_drift: flt(get("tcnt_max_norm_drift")?)?,
+        monitor,
+        monitor0: if n0 == "none" { None } else { Some(flt(n0)?) },
+        max_monitor_drift: flt(drift)?,
     };
     Ok(Start::new(cursor, counts))
 }
@@ -647,8 +696,11 @@ impl<S: Scalar> Integrator<S> {
             comm.allreduce_sum(&mut b)?;
             Ok(b[0].sqrt())
         };
-        if opts.monitor_norm && st.counts.norm0.is_none() {
-            st.counts.norm0 = Some(norm(comm, u)?);
+        if opts.monitor_norm {
+            st.counts.monitor = Some(Monitor::Norm);
+            if st.counts.monitor0.is_none() {
+                st.counts.monitor0 = Some(norm(comm, u)?);
+            }
         }
         let callback = |r: Result<(), CallbackError>| -> Result<(), TimeError<P::Error, M::Error>> {
             r.map_err(SolverError::Callback)
@@ -815,8 +867,8 @@ impl<S: Scalar> Integrator<S> {
                 if !nn.is_finite() {
                     return Err(SolverError::Method(TimeFailure::NonFinite { step }));
                 }
-                let d = (nn - st.counts.norm0.unwrap_or(nn)).abs();
-                st.counts.max_norm_drift = st.counts.max_norm_drift.max(d);
+                let d = (nn - st.counts.monitor0.unwrap_or(nn)).abs();
+                st.counts.max_monitor_drift = st.counts.max_monitor_drift.max(d);
             }
             let tc = Instant::now();
             while ti < times.len() && out_steps[ti] == step {
