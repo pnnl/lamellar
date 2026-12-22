@@ -2,7 +2,7 @@
 
 use lamellar_solvers::SolverError;
 use lamellar_solvers::c64;
-use lamellar_solvers::comm::{Comm, CommError, SerialComm};
+use lamellar_solvers::comm::{Comm, CommError, ReduceOp, SerialComm};
 use lamellar_solvers::dense::{DenseError, Mat, MatRef, SvdOpts, UNIT_ROUNDOFF as U};
 use lamellar_solvers::scalar::Scalar;
 use lamellar_solvers::tsqr::{
@@ -14,6 +14,7 @@ use std::sync::{Arc, Barrier, Mutex};
 struct Shared {
     barrier: Barrier,
     slots: Mutex<Vec<Vec<f64>>>,
+    slots_u: Mutex<Vec<Vec<u64>>>,
 }
 
 struct SimComm {
@@ -46,6 +47,26 @@ impl Comm for SimComm {
         self.sh.barrier.wait();
         Ok(())
     }
+    fn allreduce_u64(&mut self, buf: &mut [u64], op: ReduceOp) -> Result<(), CommError> {
+        self.sh.slots_u.lock().unwrap()[self.me] = buf.to_vec();
+        self.sh.barrier.wait();
+        {
+            let s = self.sh.slots_u.lock().unwrap();
+            let mut acc = s[0].clone();
+            for p in &s[1..] {
+                for (a, b) in acc.iter_mut().zip(p) {
+                    *a = match op {
+                        ReduceOp::Sum => a.wrapping_add(*b),
+                        ReduceOp::Max => (*a).max(*b),
+                        _ => *a | *b,
+                    };
+                }
+            }
+            buf.copy_from_slice(&acc);
+        }
+        self.sh.barrier.wait();
+        Ok(())
+    }
     fn barrier(&mut self) -> Result<(), CommError> {
         self.sh.barrier.wait();
         Ok(())
@@ -60,6 +81,7 @@ fn sim<T: Send + 'static>(
     let sh = Arc::new(Shared {
         barrier: Barrier::new(np),
         slots: Mutex::new(vec![Vec::new(); np]),
+        slots_u: Mutex::new(vec![Vec::new(); np]),
     });
     let f = Arc::new(f);
     let hs: Vec<_> = (0..np)
@@ -380,10 +402,14 @@ fn tall_svd_rank_null_space() {
         RankTol::Absolute(-0.5),
     ] {
         assert!(t.validate().is_err());
-        assert!(matches!(s.rank(t), Err(DenseError::InvalidOpts(_))), "{t:?}");
+        assert!(
+            matches!(s.rank(t), Err(DenseError::InvalidOpts(_))),
+            "{t:?}"
+        );
         assert!(s.null_space(t).is_err());
     }
-    assert_eq!(s.rank(RankTol::Absolute(0.0)).unwrap(), 3);
+    // Absolute(0) is a valid tolerance (it counts every nonzero sigma, rounding noise included)
+    assert!(s.rank(RankTol::Absolute(0.0)).unwrap() >= 3);
     assert_eq!(s.global_rows, m as u64);
     let ns = s.null_space(RankTol::Relative(1e-11)).unwrap().unwrap();
     assert_eq!((ns.rows(), ns.cols()), (n, 3));
@@ -480,7 +506,10 @@ fn from_local_rows_and_conveniences() {
         let (lo, hi) = (off[me], off[me + 1]);
         let blk = a2[lo * n..hi * n].to_vec();
         let d = DistTallMat::from_local_rows(c, n, blk.clone()).unwrap();
-        assert_eq!((d.global_rows(), d.rows()), (m as u64, lo as u64..hi as u64));
+        assert_eq!(
+            (d.global_rows(), d.rows()),
+            (m as u64, lo as u64..hi as u64)
+        );
         let t = TallRef::from_local_rows(c, n, &blk).unwrap();
         let r_borrowed = tsqr_r(c, t, &TsqrOpts::new()).unwrap().result;
         let f = tsqr(c, d, &TsqrOpts::new()).unwrap().result;
@@ -490,10 +519,20 @@ fn from_local_rows_and_conveniences() {
             .result
             .r()
             .clone();
-        assert!(lamellar_solvers::scalar::slices_bits_eq(f.r().as_slice(), r_ref.as_slice()));
-        assert!(lamellar_solvers::scalar::slices_bits_eq(r_borrowed.as_slice(), r_ref.as_slice()));
+        assert!(lamellar_solvers::scalar::slices_bits_eq(
+            f.r().as_slice(),
+            r_ref.as_slice()
+        ));
+        assert!(lamellar_solvers::scalar::slices_bits_eq(
+            r_borrowed.as_slice(),
+            r_ref.as_slice()
+        ));
         // a length that is not a multiple of cols on PE 2 only: Shape there, Remote elsewhere
-        let bad = if me == 2 { vec![0.0; 7] } else { vec![0.0; 2 * n] };
+        let bad = if me == 2 {
+            vec![0.0; 7]
+        } else {
+            vec![0.0; 2 * n]
+        };
         let e = DistTallMat::from_local_rows(c, n, bad).unwrap_err();
         if me == 2 {
             assert!(matches!(e, SolverError::Shape { .. }), "{e:?}");
@@ -510,7 +549,9 @@ fn from_local_rows_and_conveniences() {
         }
         assert!(matches!(
             conv(),
-            Err(SolverError::Method(TsqrFailure::Dense(DenseError::Shape { .. })))
+            Err(SolverError::Method(TsqrFailure::Dense(
+                DenseError::Shape { .. }
+            )))
         ));
     });
     assert_eq!(out.len(), 4);

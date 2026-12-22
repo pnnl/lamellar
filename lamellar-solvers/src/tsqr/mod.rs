@@ -131,7 +131,7 @@ fn agreed_local_rows<C: Comm + ?Sized>(
         Err(SolverError::InvalidInput(
             "from_local_rows: cols must be at least 1",
         ))
-    } else if len % cols != 0 {
+    } else if !len.is_multiple_of(cols) {
         Err(SolverError::Shape {
             what: "local block length (a multiple of cols)",
             expected: (len - len % cols) as u64,
