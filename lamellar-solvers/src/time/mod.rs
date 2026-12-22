@@ -19,7 +19,9 @@
 //!
 //! with `L_n = L(t_n, u_n)` and `L_{n+1} = L(t_{n+1}, u_n)` (linearly implicit for a nonlinear `L`). `θ = 1/2` is
 //! Crank-Nicolson (second order; for `L = -i H` the Cayley transform, unitary up to the inner tolerance), `θ = 1`
-//! backward Euler. The system is solved by a reusable [`LinearSolver`] from the initial guess `u_n`, with the
+//! backward Euler. The explicit part `F_E` is taken by forward Euler (an IMEX-Euler splitting), so with a nonzero
+//! `F_E` the scheme is first order for every `θ`, Crank-Nicolson included; second order needs `F_E = 0` (put a
+//! linear term into `L`, or use [`Scheme::Rk4`]). The system is solved by a reusable [`LinearSolver`] from the initial guess `u_n`, with the
 //! caller's preconditioner for [`Integrator::theta_system`]. The method is the option's, or chosen from the
 //! system's properties: CG for Hermitian positive definite, COCG for complex symmetric (CN for a real symmetric
 //! `H`), GMRES otherwise.

@@ -29,7 +29,10 @@
 //!
 //! Jacobian ([`JacobianMode`]): the problem's [`NonlinearProblem::apply_jacobian`], or the finite difference
 //! `J v ~ (F(u + h v) - F(u)) / h` with `h = eps (1 + |u|) / |v|` (JFNK; one more residual evaluation and one
-//! all-reduce per product, and one more vector).
+//! all-reduce per product, and one more vector). The finite-difference product is not symmetric to rounding: a
+//! problem that declares an SPD Jacobian ([`NonlinearProblem::jacobian_properties`]) and solves it with
+//! [`Method::Cg`] under JFNK can stop with `Indefinite`; use GMRES (the default) or declare the properties of the
+//! product.
 //!
 //! # Resume and determinism
 //!
