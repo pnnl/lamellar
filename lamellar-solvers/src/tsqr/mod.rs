@@ -44,7 +44,7 @@ use crate::comm::{Comm, CommError, check_agreement};
 use crate::dense::householder::{geqr2, leaf_apply_q, leaf_apply_qh, leaf_r};
 use crate::dense::{DenseError, Mat, MatRef, SvdOpts, svd};
 use crate::error::{SolverError, agree};
-use crate::layout::{DistOperator, agree_entry};
+use crate::layout::{DistOperator, Partition, agree_entry};
 use crate::outcome::Outcome;
 use crate::scalar::Scalar;
 use std::convert::Infallible;
@@ -92,6 +92,36 @@ pub type TsqrError = SolverError<Infallible, TsqrFailure>;
 
 fn dense_err(e: DenseError) -> TsqrError {
     SolverError::Method(TsqrFailure::Dense(e))
+}
+
+/// A local dense error as `Method(TsqrFailure::Dense)`, so `?` works on the dense kernels and the constructors in
+/// code returning [`TsqrError`]. (`From<LayoutError>` and `From<CommError>` come with [`SolverError`].)
+impl From<DenseError> for TsqrError {
+    fn from(e: DenseError) -> Self {
+        dense_err(e)
+    }
+}
+
+/// The local row count of a block of `len` scalars in `cols` columns, checked locally and agreed (collective).
+fn agreed_local_rows<C: Comm + ?Sized>(
+    comm: &mut C,
+    cols: usize,
+    len: usize,
+) -> Result<u64, TsqrError> {
+    let local = if cols == 0 {
+        Err(SolverError::InvalidInput(
+            "from_local_rows: cols must be at least 1",
+        ))
+    } else if len % cols != 0 {
+        Err(SolverError::Shape {
+            what: "local block length (a multiple of cols)",
+            expected: (len - len % cols) as u64,
+            got: len as u64,
+        })
+    } else {
+        Ok((len / cols) as u64)
+    };
+    agree(comm, local, false)
 }
 
 /// Options of the TSQR entry points.
@@ -253,6 +283,21 @@ fn check_local(
 }
 
 impl<S: Scalar> DistTallMat<S> {
+    /// **Collective.** From each PE's own rows (`data.len() / cols` of them, in PE order): the global row count and
+    /// this PE's range come from one all-reduce of the counts ([`Partition::from_local_rows`]). A length that is not
+    /// a multiple of `cols`, or `cols = 0`, is an agreed error (that PE `Shape` / `InvalidInput`, the others
+    /// `Remote`). The column count itself is agreed by the entry points.
+    pub fn from_local_rows<C: Comm + ?Sized>(
+        comm: &mut C,
+        cols: usize,
+        data: Vec<S>,
+    ) -> Result<Self, TsqrError> {
+        let rows = agreed_local_rows(comm, cols, data.len())?;
+        let part = Partition::from_local_rows(comm, rows)?;
+        let range = part.range(comm.rank());
+        Ok(Self::from_local(part.n(), range, cols, data)?)
+    }
+
     /// This PE's block (`data.len() == range.len() * cols`). Local; the layout is checked collectively by the entry
     /// points.
     pub fn from_local(
@@ -327,6 +372,18 @@ pub struct TallRef<'a, S> {
 }
 
 impl<'a, S: Scalar> TallRef<'a, S> {
+    /// **Collective.** As [`DistTallMat::from_local_rows`], borrowed.
+    pub fn from_local_rows<C: Comm + ?Sized>(
+        comm: &mut C,
+        cols: usize,
+        data: &'a [S],
+    ) -> Result<Self, TsqrError> {
+        let rows = agreed_local_rows(comm, cols, data.len())?;
+        let part = Partition::from_local_rows(comm, rows)?;
+        let range = part.range(comm.rank());
+        Ok(Self::new(part.n(), range, cols, data)?)
+    }
+
     /// As [`DistTallMat::from_local`], borrowed.
     pub fn new(
         global_rows: u64,
@@ -372,6 +429,11 @@ pub struct TsqrFactors<S> {
 }
 
 impl<S: Scalar> TsqrFactors<S> {
+    /// This PE's global rows (the range of the factored block).
+    pub fn rows(&self) -> Range<u64> {
+        self.range.clone()
+    }
+
     /// `R` (`n x n`, upper triangular, real diagonal of either sign), bitwise identical on every PE.
     pub fn r(&self) -> &Mat<S> {
         &self.r
@@ -945,6 +1007,13 @@ impl TallSvdOpts {
         self.svd = v;
         self
     }
+    /// Set `svd.compute_u` (whether `U = Q U_R` is formed; default false).
+    #[must_use]
+    pub fn with_compute_u(mut self, v: bool) -> Self {
+        self.svd.compute_u = v;
+        self
+    }
+
     /// Set `keep_r`.
     #[must_use]
     pub fn with_keep_r(mut self, v: bool) -> Self {

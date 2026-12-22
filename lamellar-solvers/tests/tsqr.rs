@@ -468,6 +468,54 @@ fn errors_are_agreed() {
     assert!(SvdOpts::new().with_max_sweeps(0).validate().is_err());
 }
 
+/// The collective constructors, the `rows` accessor, `with_compute_u` and `From<DenseError>` (additive API).
+#[test]
+fn from_local_rows_and_conveniences() {
+    let (m, n) = (600usize, 5usize);
+    let off = vec![0, 3, 3, 503, 600];
+    let a = Arc::new(rand_mat::<f64>(m, n, 21));
+    let a2 = a.clone();
+    let out = sim(4, move |c| {
+        let me = c.rank();
+        let (lo, hi) = (off[me], off[me + 1]);
+        let blk = a2[lo * n..hi * n].to_vec();
+        let d = DistTallMat::from_local_rows(c, n, blk.clone()).unwrap();
+        assert_eq!((d.global_rows(), d.rows()), (m as u64, lo as u64..hi as u64));
+        let t = TallRef::from_local_rows(c, n, &blk).unwrap();
+        let r_borrowed = tsqr_r(c, t, &TsqrOpts::new()).unwrap().result;
+        let f = tsqr(c, d, &TsqrOpts::new()).unwrap().result;
+        assert_eq!(f.rows(), lo as u64..hi as u64);
+        let r_ref = tsqr(c, local(&a2, n, &off, me), &TsqrOpts::new())
+            .unwrap()
+            .result
+            .r()
+            .clone();
+        assert!(lamellar_solvers::scalar::slices_bits_eq(f.r().as_slice(), r_ref.as_slice()));
+        assert!(lamellar_solvers::scalar::slices_bits_eq(r_borrowed.as_slice(), r_ref.as_slice()));
+        // a length that is not a multiple of cols on PE 2 only: Shape there, Remote elsewhere
+        let bad = if me == 2 { vec![0.0; 7] } else { vec![0.0; 2 * n] };
+        let e = DistTallMat::from_local_rows(c, n, bad).unwrap_err();
+        if me == 2 {
+            assert!(matches!(e, SolverError::Shape { .. }), "{e:?}");
+        } else {
+            assert!(matches!(e, SolverError::Remote), "{e:?}");
+        }
+        // with_compute_u, and `?` on a dense error inside a TsqrError function
+        let opts = TallSvdOpts::new().with_compute_u(true);
+        let s = tall_svd(c, local(&a2, n, &off, me), &opts).unwrap().result;
+        assert_eq!(s.u.as_ref().map(|u| u.rows()), Some(lo as u64..hi as u64));
+        fn conv() -> Result<(), TsqrError> {
+            Mat::<f64>::from_row_major(2, 2, vec![0.0; 3])?;
+            Ok(())
+        }
+        assert!(matches!(
+            conv(),
+            Err(SolverError::Method(TsqrFailure::Dense(DenseError::Shape { .. })))
+        ));
+    });
+    assert_eq!(out.len(), 4);
+}
+
 #[test]
 fn serial_comm_and_views() {
     let a = rand_mat::<c64>(50, 3, 29);
