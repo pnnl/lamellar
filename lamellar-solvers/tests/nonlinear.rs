@@ -3,6 +3,9 @@
 //! - `-u'' + u^3 = f` (1D, Dirichlet, second differences): quadratic convergence with tight inner solves, the
 //!   Eisenstat-Walker sequence recomputed from the recorded norms (bitwise), a resume from every iterate (bitwise),
 //!   and JFNK reaching the same solution.
+//! - Inner GMRES solves stopped at 2 iterations (NotConverged, used as they are): the recorded forcing terms are
+//!   the achieved relative residuals (above the requested 1e-10, at most 1), and `jacobian_applies` equals the
+//!   products the problem saw (the solver's initial and true residuals included).
 //! - `atan(u) = 0` from far away: the full step diverges, backtracking and the nonmonotone search converge.
 //! - Bratu `-u'' = lambda e^u` continued from `lambda = 0` to 3: second order in `h` against the analytic lower
 //!   branch, and a bitwise resume with the constant predictor.
@@ -30,6 +33,8 @@ struct Prob {
     f: Vec<f64>,
     // linearization: the diagonal of the nonlinear part's derivative
     d: Vec<f64>,
+    // Jacobian products so far
+    jprods: u64,
 }
 
 impl Prob {
@@ -72,6 +77,7 @@ impl NonlinearProblem<f64> for Prob {
         Ok(())
     }
     fn apply_jacobian(&mut self, x: &[f64], y: &mut [f64]) -> Result<(), Infallible> {
+        self.jprods += 1;
         self.lap(x, y);
         for i in 0..self.n {
             y[i] += self.d[i] * x[i];
@@ -113,6 +119,7 @@ fn cubic(n: usize) -> (Prob, Vec<f64>) {
         lam: 0.0,
         f: vec![0.0; n],
         d: vec![0.0; n],
+        jprods: 0,
     };
     let mut f = vec![0.0; n];
     p.residual(&us, &mut f).unwrap();
@@ -389,6 +396,7 @@ fn bratu(n: usize) -> Prob {
         lam: 0.0,
         f: vec![0.0; n],
         d: vec![0.0; n],
+        jprods: 0,
     }
 }
 
@@ -470,4 +478,43 @@ fn continuation_resume_is_bitwise() {
         assert!(v.iter().zip(&u).all(|(a, b)| a.to_bits() == b.to_bits()));
         assert!(r.stats.counts.bitwise_eq(&o.stats.counts));
     }
+}
+
+#[test]
+fn inexact_inner_solves_record_the_achieved_forcing_and_every_product() {
+    let n = 63;
+    let (mut p, _) = cubic(n);
+    let opts = NewtonOpts::new(1e-12, 6)
+        .with_forcing(Forcing::Constant(1e-10))
+        .with_globalization(Globalization::None)
+        .with_inner(LinearOpts::new(1e-10, 2));
+    let mut u = vec![0.0; n];
+    let mut seen = Vec::new();
+    let _ = newton_krylov(
+        &mut p,
+        &mut SerialComm,
+        &mut u,
+        &opts,
+        |p: &mut Prob| Ok(Identity::new(&*p)),
+        None,
+        |p, _, s| {
+            seen.push((
+                p.jprods,
+                s.counts.jacobian_applies,
+                s.counts.forcing.clone(),
+            ));
+            Ok(())
+        },
+    );
+    assert!(seen.len() >= 3, "{} iterations", seen.len());
+    for (prods, applies, forcing) in &seen {
+        assert_eq!(prods, applies, "jacobian_applies vs the products");
+        assert!(
+            forcing.iter().all(|&e| e > 1e-10 && e <= 1.0),
+            "forcing {forcing:?}"
+        );
+    }
+    // more than the two Krylov iterations per inner solve: the residual products are counted too
+    let (_, applies, forcing) = &seen[seen.len() - 1];
+    assert!(*applies > 2 * forcing.len() as u64, "{applies}");
 }

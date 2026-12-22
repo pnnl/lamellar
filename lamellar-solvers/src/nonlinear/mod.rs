@@ -12,7 +12,8 @@
 //! From `u_0`: `F_0 = F(u_0)`; stop when `|F_k| <= max(rtol |F_0|, atol)`. Iteration `k`: linearize at `u_k`, (re)build
 //! the preconditioner every `precond_lag` iterations through the caller's `precond` closure (which owns its
 //! result; a set-up error is typed as a preconditioner error), solve `J s = -F_k` to the forcing term `eta_k` from
-//! `s = 0` (an inner solve that stops at its iteration limit is accepted: inexact Newton), then the globalization:
+//! `s = 0` (an inner solve that stops at its iteration limit is accepted: inexact Newton, and `eta_k` is then the
+//! achieved relative residual, at most 1, in the tests below and in the forcing history), then the globalization:
 //!
 //! - [`Globalization::None`]: `u_{k+1} = u_k + s`.
 //! - [`Globalization::Backtracking`]: `lambda = 1, 1/2, 1/4, ...` until `|F(u_k + lambda s)| <= (1 - c lambda (1 -
@@ -471,7 +472,8 @@ pub struct NewtonCounts {
     pub iters: u64,
     /// `|F_k|`, `k = 0 ..= iters`
     pub fnorms: Vec<f64>,
-    /// the forcing term of each iteration
+    /// the forcing term of each iteration: the requested one, or the achieved relative residual (at most 1) of an
+    /// inner solve that did not converge; the sufficient-decrease test and the Eisenstat-Walker history use it
     pub forcing: Vec<f64>,
     /// the accepted step length `lambda` of each iteration
     pub steps: Vec<f64>,
@@ -674,6 +676,38 @@ impl<E: std::fmt::Display> std::fmt::Display for FdError<E> {
 }
 
 impl<E: std::error::Error> std::error::Error for FdError<E> {}
+
+/// An operator that counts its products (the Jacobian products of an inner solve, also when it did not converge).
+struct Counted<O> {
+    op: O,
+    applies: u64,
+}
+
+impl<O: DistOperator> DistOperator for Counted<O> {
+    fn global_len(&self) -> u64 {
+        self.op.global_len()
+    }
+    fn local_range(&self) -> Range<u64> {
+        self.op.local_range()
+    }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        self.op.identity_entries()
+    }
+}
+
+impl<S: Scalar, O: LinearOperator<S>> LinearOperator<S> for Counted<O> {
+    type Error = O::Error;
+    fn apply(&mut self, x: &[S], y: &mut [S]) -> Result<(), Self::Error> {
+        self.applies += 1;
+        self.op.apply(x, y)
+    }
+    fn properties(&self) -> OpProps {
+        self.op.properties()
+    }
+    fn diagonal(&self, d: &mut [S]) -> Option<()> {
+        self.op.diagonal(d)
+    }
+}
 
 struct FdJacobian<'a, 'c, 'd, S, P: ?Sized, C: ?Sized> {
     p: &'a mut P,
@@ -970,10 +1004,14 @@ where
         k.copy(&mut ftrial, &f, par);
         k.scale_real(-1.0, &mut ftrial, par);
         let ts = Instant::now();
-        let res = match opts.jacobian {
+        let (res, applies) = match opts.jacobian {
             JacobianMode::Problem => {
-                let mut jac = Jacobian(&mut *p);
-                solver.solve(&mut jac, mm, comm, &ftrial, &mut s)
+                let mut jac = Counted {
+                    op: Jacobian(&mut *p),
+                    applies: 0,
+                };
+                let r = solver.solve(&mut jac, mm, comm, &ftrial, &mut s);
+                (r, jac.applies)
             }
             JacobianMode::FiniteDifference { eps } => {
                 let unorm = norm(comm, u, par)?;
@@ -993,16 +1031,23 @@ where
                 let r = solver
                     .solve(&mut fd, mm, &mut sc, &ftrial, &mut s)
                     .map_err(map_fd);
+                // one residual evaluation per product
                 st.counts.residual_evals += fd.evals;
-                r
+                (r, fd.evals)
             }
         };
         st.timings.solve += ts.elapsed().as_secs_f64();
-        let (its, applies) = match res {
-            Ok(o) => (o.stats.counts.iters, o.stats.counts.matvecs),
-            Err(SolverError::Method(LinearFailure::NotConverged { iters, .. })) => {
-                // inexact Newton: the step is used as it is
-                (iters, iters)
+        // the forcing term the step satisfies: eta, or the achieved relative residual of an inner solve that did
+        // not converge (inexact Newton: the step is used as it is), at most 1
+        let (its, eta) = match res {
+            Ok(o) => (o.stats.counts.iters, eta),
+            Err(SolverError::Method(LinearFailure::NotConverged { iters, rel_res })) => {
+                let achieved = if rel_res.is_finite() {
+                    rel_res.max(eta).min(1.0)
+                } else {
+                    1.0
+                };
+                (iters, achieved)
             }
             Err(e) => return Err(inner_err(iter)(e)),
         };
