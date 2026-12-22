@@ -1229,8 +1229,8 @@ fn agree(cx: &mut Ctx) -> R {
     }
     let h = Schrodinger::new(
         &cx.team,
-        g,
-        dec,
+        g.clone(),
+        dec.clone(),
         sp.order,
         sp.potential(),
         GridHaloOpts::default(),
@@ -1248,9 +1248,35 @@ fn agree(cx: &mut Ctx) -> R {
         Err(e) => Err(format!("Jacobi::new_agreed: unexpected {e:?}")),
     };
     cx.agree(local)?;
+    // a Variable stencil built for PE 0's box on the last PE only (np > 1): refused there, Remote elsewhere
+    if cx.np > 1 {
+        let offs = vec![[0i8, 0, 0], [1, 0, 0], [-1, 0, 0]];
+        let me_lay = GridLayout::new(&g, &dec, cx.me).map_err(e2s)?;
+        let lay0 = GridLayout::new(&g, &dec, 0).map_err(e2s)?;
+        let var = lamellar_pde::stencil::Variable::<c64, 3>::new(
+            if cx.me == last { &lay0 } else { &me_lay },
+            offs,
+            |_, t| c64::new(t as f64, 0.0),
+        );
+        let r = StencilOperator::new(
+            &cx.team,
+            g.clone(),
+            dec.clone(),
+            var,
+            Homogeneous,
+            GridHaloOpts::default(),
+        );
+        let local = match &r {
+            Ok(_) => Err("a Variable of another box was accepted".to_string()),
+            Err(e) if want(cx.me, e) => Ok(()),
+            Err(e) => Err(format!("Variable: unexpected {e:?}")),
+        };
+        drop(r);
+        cx.agree(local)?;
+    }
     if cx.me == 0 {
         println!(
-            "  agree: a bad potential / diagonal on PE {last} only: every PE got an error (PE {last} its own, the others Remote)"
+            "  agree: a bad potential / diagonal / Variable box on PE {last} only: every PE got an error (PE {last} its own, the others Remote)"
         );
     }
     Ok(())

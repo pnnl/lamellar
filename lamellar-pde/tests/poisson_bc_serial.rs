@@ -8,7 +8,8 @@
 //!   further refinement. The inner solves to 1e-13 relative are far below the errors (the smallest about 3e-9). FD4 with the default odd reflection stays below order 3 (it is second order
 //!   at the boundary for general data), which is why the extrapolating rule exists.
 //! - `Variable` with the weights of a `Taps` stencil gives the same bits as the `Taps` operator (apply, block apply
-//!   and diagonal), and a variable-coefficient `Variable` applies its weights point by point.
+//!   and diagonal), a variable-coefficient `Variable` applies its weights point by point, and a `Variable` built
+//!   for another layout is refused.
 
 use lamellar_pde::bc::{FnData, Homogeneous};
 use lamellar_pde::grid::{Boundary, Grid, GridLayout, field};
@@ -132,6 +133,18 @@ fn variable_matches_taps_and_applies_its_weights() {
     let ws: Vec<f64> = taps.iter().map(|(_, w)| *w).collect();
     let mut t = StencilOperator::serial(g.clone(), Taps::new(taps.clone()), Homogeneous).unwrap();
     let var = Variable::new(&lay, offs.clone(), |_, k| ws[k]);
+    // a Variable built for another layout (one more point in x) is refused
+    let g2 = Grid::<2>::new(
+        [10, 7],
+        [0.0; 2],
+        [1.0; 2],
+        [Boundary::Dirichlet, Boundary::Periodic],
+    )
+    .unwrap();
+    let other = Variable::new(&GridLayout::serial(&g2).unwrap(), offs.clone(), |_, k| {
+        ws[k]
+    });
+    assert!(StencilOperator::serial(g.clone(), other, Homogeneous).is_err());
     let mut v = StencilOperator::serial(g.clone(), var, Homogeneous).unwrap();
     let nl = lay.local_len();
     let x: Vec<f64> = (0..nl)

@@ -54,6 +54,12 @@ pub trait Stencil<S: Scalar, const D: usize>: Sync {
     fn properties(&self) -> OpProps {
         OpProps::GENERAL
     }
+    /// For a stencil built for one PE's box (as [`Variable`]): that box's lower corner and extent, checked against
+    /// the operator's layout when the operator is built. `None` (the default): valid on any layout. Must be `Some`
+    /// on every PE or on none (the distributed operator then agrees the check over the team).
+    fn bound_box(&self) -> Option<([u64; D], [u64; D])> {
+        None
+    }
 }
 
 /// A constant-coefficient stencil: `sum_k w_k at(offset_k)`, in the given order.
@@ -124,14 +130,15 @@ impl<S: Scalar, const D: usize> Stencil<S, D> for Taps<S, D> {
 
 /// A stencil with per-point weights on one PE's box (assembled Jacobians, Galerkin coarse operators): `sum_t w_t(i)
 /// at(offset_t)`, in the order of the offsets, like [`Taps`] (with equal weights everywhere it gives the same bits as
-/// [`Taps`]). The weights are this PE's, so a `Variable` belongs to the layout it was built for (its operator must
-/// use that layout).
+/// [`Taps`]). The weights are this PE's, so a `Variable` belongs to the layout it was built for: building an
+/// operator on another layout is refused (`Invalid`; agreed over the team by the distributed constructor).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Variable<S, const D: usize> {
     offsets: Vec<[i8; D]>,
     // point-major: weights of point k at k * offsets.len() ..
     w: Vec<S>,
     lo: [u64; D],
+    ext: [u64; D],
     sd: [usize; D],
     width: usize,
     reach: Reach,
@@ -168,6 +175,7 @@ impl<S: Scalar, const D: usize> Variable<S, D> {
             offsets,
             w,
             lo: b.lo,
+            ext: std::array::from_fn(|d| ext[d] as u64),
             sd: crate::grid::field::strides(ext),
             width,
             reach: if all { Reach::All } else { Reach::Faces },
@@ -208,6 +216,9 @@ impl<S: Scalar, const D: usize> Stencil<S, D> for Variable<S, D> {
     }
     fn properties(&self) -> OpProps {
         self.props
+    }
+    fn bound_box(&self) -> Option<([u64; D], [u64; D])> {
+        Some((self.lo, self.ext))
     }
 }
 
@@ -469,6 +480,23 @@ pub struct StencilOperator<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, 
 impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
     StencilOperator<S, St, B, D>
 {
+    /// A stencil bound to one PE's box ([`Stencil::bound_box`]) must be bound to this layout's box (local check).
+    fn check_bound(layout: &GridLayout<D>, stencil: &St) -> Result<(), PdeLocalError> {
+        match stencil.bound_box() {
+            Some((lo, ext)) => {
+                let b = layout.local_box();
+                let bext = b.extent();
+                if lo != b.lo || (0..D).any(|d| ext[d] != bext[d] as u64) {
+                    return Err(PdeLocalError::Invalid(
+                        "the stencil (a Variable) was built for another box than the operator's layout",
+                    ));
+                }
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
     fn check(layout: &GridLayout<D>, w: usize) -> Result<(), PdeLocalError> {
         let g = layout.grid();
         for d in 0..D {
@@ -492,6 +520,7 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
         let layout = GridLayout::serial(&grid)?;
         let width = stencil.width();
         Self::check(&layout, width)?;
+        Self::check_bound(&layout, &stencil)?;
         Ok(Self {
             geo: Geo::new(&layout),
             layout,
@@ -529,6 +558,14 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
         let layout = GridLayout::new(&grid, &decomp, me)?;
         let width = stencil.width();
         Self::check(&layout, width)?;
+        if stencil.bound_box().is_some() {
+            // a per-PE check: agreed, so that no PE goes on into the halo construction alone
+            let local = Self::check_bound(&layout, &stencil)
+                .map_err(crate::error::PdeError::<Infallible>::from);
+            let mut comm =
+                lamellar_solvers::comm::TeamComm::new(team).map_err(SolverError::from)?;
+            lamellar_solvers::error::agree_result(&mut comm, local)?;
+        }
         let h = crate::halo::GridHalo::new(
             team,
             &layout,
