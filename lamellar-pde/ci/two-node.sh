@@ -55,5 +55,16 @@ for p in 2:2:1 3:1:3 8:2:4 4:2:2; do
   if [ $rc -ne 0 ] || ! grep -q '^PASS restart' "$log"; then echo "FAIL restart resume np=$np rc=$rc"; fail=1; fi
 done
 grep '^DIGEST' "$WORK/restart-$BE-write.log" >> "$WORK/digests-$BE-np4.txt"
+# the wave benchmark (case 4, leapfrog, 96^3) at the large PE count: no solver collective per step, with either halo
+# synchronization (the counts at 50 and 100 steps are equal), and the case's accuracy checks
+WB="$(dirname "$BIN")/wave_bench"
+if [ -x "$WB" ]; then
+  BIN="$WB" launch "$np" "$PPN" 96 50 > "$WORK/wave-bench-$BE.log" 2>&1
+  rc=$?
+  grep -E '^(PASS|FAIL) |^BENCH ' "$WORK/wave-bench-$BE.log"
+  if [ $rc -ne 0 ] || [ "$(grep -c '^PASS wave_bench' "$WORK/wave-bench-$BE.log")" -ne 2 ]; then echo "FAIL wave_bench rc=$rc"; fail=1; fi
+else
+  echo "FAIL wave_bench: $WB not built"; fail=1
+fi
 rm -rf "$rs"
 exit $fail

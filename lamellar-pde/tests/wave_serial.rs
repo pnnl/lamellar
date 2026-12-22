@@ -1,6 +1,7 @@
 //! Case 4 smoke (serial): leapfrog and Newmark from a standing wave of the FD2 Laplacian on 15^2 points, mode (1, 2).
 //! The report's checks pass (error below the phase-error bound, energy drift below its bound), and the time error
 //! against `cos(ω_h t) φ_k` is second order in `dt` (`2 +- 0.2`; the space error is absent by construction).
+//! Without the energy monitor leapfrog does no reduction per step.
 
 use lamellar_pde::cases::wave_box::{Spec, Wave, run};
 use lamellar_pde::grid::field;
@@ -57,4 +58,56 @@ fn wave_spec_checks() {
             .validate()
             .is_err()
     );
+}
+
+/// A serial communicator that counts its collective calls.
+#[derive(Default)]
+struct Counting(usize);
+impl lamellar_solvers::comm::Comm for Counting {
+    fn rank(&self) -> usize {
+        0
+    }
+    fn size(&self) -> usize {
+        1
+    }
+    fn allreduce_sum(&mut self, b: &mut [f64]) -> Result<(), lamellar_solvers::comm::CommError> {
+        self.0 += 1;
+        SerialComm.allreduce_sum(b)
+    }
+    fn barrier(&mut self) -> Result<(), lamellar_solvers::comm::CommError> {
+        self.0 += 1;
+        Ok(())
+    }
+    fn allreduce_u64(
+        &mut self,
+        b: &mut [u64],
+        op: lamellar_solvers::comm::ReduceOp,
+    ) -> Result<(), lamellar_solvers::comm::CommError> {
+        self.0 += 1;
+        SerialComm.allreduce_u64(b, op)
+    }
+}
+
+/// Without the monitor, leapfrog does no reduction per step: the collective count of a run to `2 t` equals that of a
+/// run to `t`; the state equals the monitored run's bitwise (the monitor only reads it), and the end-energy check
+/// passes.
+#[test]
+fn unmonitored_leapfrog_does_no_reduction_per_step() {
+    let base = Spec::<2>::new(15, [1, 2], FdOrder::Fd2).with_dt(0.5 / 40.0);
+    let count = |sp: &Spec<2>| {
+        let mut w = Wave::serial(sp).unwrap();
+        let mut c = Counting::default();
+        let (r, u) = run(&mut w, &mut c, sp).unwrap();
+        assert!(r.passed(), "{}", r.to_json());
+        (c.0, u)
+    };
+    let (n1, u1) = count(&base.clone().with_monitor(false));
+    let (n2, _) = count(&base.clone().with_monitor(false).with_t_end(1.0));
+    assert_eq!(n1, n2, "collectives grow with the steps");
+    let (nm, um) = count(&base);
+    assert!(
+        nm > n1 + 19,
+        "the monitor costs one reduction per step: {nm} vs {n1}"
+    );
+    assert!(u1.iter().zip(&um).all(|(a, b)| a.to_bits() == b.to_bits()));
 }
