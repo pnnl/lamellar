@@ -854,9 +854,15 @@ fn factor_leaves<S: Scalar>(
     res.into_iter().unzip()
 }
 
-/// **Collective.** The TSQR of `a` (consumed: its storage holds the Householder vectors). `R` is `n x n` and bitwise
-/// identical on every PE; for wide input (`m < n`) the economy `R` is its first `min(m, n)` rows. See the
-/// [module documentation](self).
+/// **Collective.** The TSQR of `a`, keeping `Q` implicit: `a` is **consumed** and its storage holds the Householder
+/// vectors, so the factors can form `Q` ([`TsqrFactors::form_q`]) or apply `Q` / `Q^H` to other matrices
+/// ([`TsqrFactors::apply_q`], [`TsqrFactors::apply_qh`]) as often as needed. Memory: the block plus the small
+/// trees; `form_q` allocates a second `local_rows x n` block. When only the explicit `Q` is wanted, use
+/// [`tsqr_inplace`], which writes `Q` over `a` (no second block, `a` is borrowed); for `R` alone, [`tsqr_r`] (`a`
+/// borrowed and left unchanged). The three give bitwise the same `R`.
+///
+/// `R` is `n x n` and bitwise identical on every PE; for wide input (`m < n`) the economy `R` is its first
+/// `min(m, n)` rows (see the [module documentation](self), which also covers the algorithm and determinism).
 pub fn tsqr<S: Scalar, C: Comm + ?Sized>(
     comm: &mut C,
     a: DistTallMat<S>,
@@ -909,8 +915,8 @@ fn factor<S: Scalar, C: Comm + ?Sized>(
     ))
 }
 
-/// **Collective.** `R` only, from a borrowed block (one leaf copied at a time per worker). For wide input (`m < n`)
-/// the economy `R` is its first `min(m, n)` rows.
+/// **Collective.** `R` only, from a borrowed block (one leaf copied at a time per worker; `a` is unchanged). `R` is
+/// `n x n`, bitwise equal to [`tsqr`]'s; for wide input (`m < n`) the economy `R` is its first `min(m, n)` rows.
 pub fn tsqr_r<S: Scalar, C: Comm + ?Sized>(
     comm: &mut C,
     a: TallRef<'_, S>,
@@ -956,9 +962,12 @@ pub fn tsqr_r<S: Scalar, C: Comm + ?Sized>(
     Ok(Outcome::new(r, stats, false))
 }
 
-/// **Collective.** The TSQR of `a` in place: on return `a` holds this PE's rows of the explicit thin `Q`, and the
-/// result is `R` (bitwise identical on every PE). Transient memory: one leaf per worker. For wide input (`m < n`)
-/// the economy factors are the first `min(m, n)` columns of `Q` (the others are zero) and rows of `R`.
+/// **Collective.** The TSQR of `a` in place, the memory-reuse form of [`tsqr`]: `a` is **borrowed mutably** and on
+/// return holds this PE's rows of the explicit thin `Q` (same shape, `local_rows x n`), and the result is `R`
+/// (`n x n`, bitwise identical on every PE and to [`tsqr`]'s). `Q` comes out bitwise equal to
+/// [`TsqrFactors::form_q`], without a second `local_rows x n` block (transient memory: one leaf per worker), but no
+/// factors are kept, so `Q` cannot be applied to other matrices afterwards (use [`tsqr`] for that). For wide input
+/// (`m < n`) the economy factors are the first `min(m, n)` columns of `Q` (the others are zero) and rows of `R`.
 ///
 /// On an argument error `a` is unchanged; on a later error (a non-finite `R`) it holds partial results.
 pub fn tsqr_inplace<S: Scalar, C: Comm + ?Sized>(
@@ -1161,7 +1170,7 @@ impl<S: Scalar> TallSvd<S> {
 }
 
 /// **Collective.** TSQR, then the SVD of `R` on every PE (redundant and bitwise identical, no further
-/// communication); `U = Q U_R` with `svd.compute_u`.
+/// communication); `U = Q U_R` with `svd.compute_u`. `a` is consumed (`U` is written over its storage).
 ///
 /// Shapes: `n` singular values, `V` `n x n`, `U` `local_rows x n`. For wide input (`m < n`) only the first
 /// `min(m, n)` values and columns of `U` are the economy SVD (the other values are negligible, the other `U`
