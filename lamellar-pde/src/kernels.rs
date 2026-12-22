@@ -26,11 +26,12 @@ pub(crate) trait GridKernels {
         out: &mut [f64],
     );
 
-    /// `y = stencil(x)` on the interior sub-box `lo <= i < hi` (every tap inside the block), `cols` columns;
-    /// `origin` is the grid index of the block's first point. With `par`, rows of the first dimension run on the
-    /// rayon pool (point-wise: the same bits).
+    /// `y = post(k, stencil(x), x)` on the interior sub-box `lo <= i < hi` (every tap inside the block), `cols`
+    /// columns, with `k` the point's local index (`post` is applied at the store: a point-wise operation of the
+    /// caller fused into the stencil pass); `origin` is the grid index of the block's first point. With `par`, rows
+    /// of the first dimension run on the rayon pool (point-wise: the same bits).
     #[allow(clippy::too_many_arguments)]
-    fn interior<S: Scalar, St: Stencil<S, D>, const D: usize>(
+    fn interior<S: Scalar, St: Stencil<S, D>, P: Fn(usize, S, S) -> S + Sync, const D: usize>(
         &self,
         st: &St,
         x: &[S],
@@ -41,6 +42,7 @@ pub(crate) trait GridKernels {
         lo: [usize; D],
         hi: [usize; D],
         par: bool,
+        post: &P,
     );
 }
 
@@ -82,7 +84,7 @@ impl GridKernels for HostGrid {
         });
     }
 
-    fn interior<S: Scalar, St: Stencil<S, D>, const D: usize>(
+    fn interior<S: Scalar, St: Stencil<S, D>, P: Fn(usize, S, S) -> S + Sync, const D: usize>(
         &self,
         st: &St,
         x: &[S],
@@ -93,6 +95,7 @@ impl GridKernels for HostGrid {
         lo: [usize; D],
         hi: [usize; D],
         par: bool,
+        post: &P,
     ) {
         if D == 0 || (0..D).any(|d| lo[d] >= hi[d]) {
             return;
@@ -115,13 +118,14 @@ impl GridKernels for HostGrid {
                 let gi: [usize; D] = std::array::from_fn(|d| origin[d] as usize + i[d]);
                 let local = k - i0 * sd[0];
                 for c in 0..cols {
-                    yr[local * cols + c] = st.point(gi, |off| {
+                    let v = st.point(gi, |off| {
                         let mut kk = k as isize;
                         for d in 0..D {
                             kk += off[d] * sd[d] as isize;
                         }
                         x[kk as usize * cols + c]
                     });
+                    yr[local * cols + c] = post(k, v, x[k * cols + c]);
                 }
             });
         };

@@ -199,6 +199,8 @@ pub(crate) trait Kernels<S: Scalar> {
     fn axpy(&self, a: S, x: &[S], y: &mut [S], par: bool);
     /// `y = x + a y`.
     fn xpay(&self, x: &[S], a: S, y: &mut [S], par: bool);
+    /// `y_i <- a y_i + s x_i` for each `(a, s)` of `chain` in order, per element (one pass).
+    fn affine_chain(&self, chain: &[(S, S)], x: &[S], y: &mut [S], par: bool);
     /// `x *= a` for a real `a`.
     fn scale_real(&self, a: f64, x: &mut [S], par: bool);
     /// `out = d .* x`.
@@ -296,6 +298,34 @@ impl<S: Scalar> Kernels<S> for Host {
             let off = b * VCHUNK;
             for (t, e) in c.iter_mut().enumerate() {
                 *e = x[off + t] + a * *e;
+            }
+        });
+    }
+    fn affine_chain(&self, chain: &[(S, S)], x: &[S], y: &mut [S], par: bool) {
+        if chain.is_empty() {
+            return;
+        }
+        // as a zip: elements past the shorter slice are left alone
+        let n = x.len().min(y.len());
+        // the same per-element expressions, innermost pair first; chains of one and two pairs (a shift, and a
+        // shift of a shift such as a theta system) get straight-line loops the compiler can vectorize
+        gen_chunks_mut(&mut y[..n], par, |(b, c)| {
+            let off = b * VCHUNK;
+            let xs = &x[off..off + c.len()];
+            match *chain {
+                [(a, s)] => c
+                    .iter_mut()
+                    .zip(xs)
+                    .for_each(|(e, &xi)| *e = a * *e + s * xi),
+                [(a1, s1), (a2, s2)] => c.iter_mut().zip(xs).for_each(|(e, &xi)| {
+                    let t = a1 * *e + s1 * xi;
+                    *e = a2 * t + s2 * xi;
+                }),
+                _ => c.iter_mut().zip(xs).for_each(|(e, &xi)| {
+                    for &(a, s) in chain {
+                        *e = a * *e + s * xi;
+                    }
+                }),
             }
         });
     }

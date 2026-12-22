@@ -54,6 +54,7 @@ pub use solve::{
 
 use crate::c64;
 use crate::error::SolverError;
+use crate::kernels::{Host, Kernels};
 use crate::krylov::HermitianOperator;
 pub use crate::layout::DistOperator;
 use crate::scalar::Scalar;
@@ -84,6 +85,33 @@ pub trait LinearOperator<S: Scalar>: DistOperator {
         let _ = d;
         None
     }
+    /// Crate-internal (its argument type cannot be named outside the crate, so it cannot be called or overridden
+    /// there): `y = A x` (`b` columns; `b == 0` means [`Self::apply`]) followed by the point-wise chain
+    /// `y_i <- a y_i + s x_i` for each `(a, s)` of `chain` in order, in one parallel pass. [`Shifted`] overrides it
+    /// to add its own pair and forward, so nested shifts cost one pass instead of one serial pass each.
+    #[doc(hidden)]
+    fn apply_affine_chain(
+        &mut self,
+        chain: sealed::Chain<'_, S>,
+        b: usize,
+        x: &[S],
+        y: &mut [S],
+    ) -> Result<(), Self::Error> {
+        if b == 0 {
+            self.apply(x, y)?;
+        } else {
+            self.apply_block(b, x, y)?;
+        }
+        Host.affine_chain(chain.0, x, y, true);
+        Ok(())
+    }
+}
+
+/// The argument type of the crate-internal [`LinearOperator::apply_affine_chain`] (unnameable outside the crate).
+pub(crate) mod sealed {
+    /// The point-wise chain `y <- a y + s x`, innermost first.
+    #[derive(Clone, Copy, Debug)]
+    pub struct Chain<'a, S>(pub(crate) &'a [(S, S)]);
 }
 
 impl<S: Scalar, O: LinearOperator<S> + ?Sized> LinearOperator<S> for &mut O {
@@ -93,6 +121,15 @@ impl<S: Scalar, O: LinearOperator<S> + ?Sized> LinearOperator<S> for &mut O {
     }
     fn apply_block(&mut self, b: usize, x: &[S], y: &mut [S]) -> Result<(), Self::Error> {
         (**self).apply_block(b, x, y)
+    }
+    fn apply_affine_chain(
+        &mut self,
+        chain: sealed::Chain<'_, S>,
+        b: usize,
+        x: &[S],
+        y: &mut [S],
+    ) -> Result<(), Self::Error> {
+        (**self).apply_affine_chain(chain, b, x, y)
     }
     fn properties(&self) -> OpProps {
         (**self).properties()
@@ -298,21 +335,29 @@ impl<S: Scalar, Op: DistOperator> DistOperator for Shifted<S, Op> {
 
 impl<S: Scalar, Op: LinearOperator<S>> LinearOperator<S> for Shifted<S, Op> {
     type Error = Op::Error;
+    /// `y = alpha A x + sigma x`, per element `alpha (A x)_i + sigma x_i`; nested shifts are applied in one
+    /// parallel pass after the innermost operator (the same per-element expressions, innermost first).
     fn apply(&mut self, x: &[S], y: &mut [S]) -> Result<(), Self::Error> {
-        self.op.apply(x, y)?;
-        let (a, s) = (self.alpha, self.sigma);
-        for (yi, xi) in y.iter_mut().zip(x) {
-            *yi = a * *yi + s * *xi;
-        }
-        Ok(())
+        self.apply_affine_chain(sealed::Chain(&[]), 0, x, y)
     }
     fn apply_block(&mut self, b: usize, x: &[S], y: &mut [S]) -> Result<(), Self::Error> {
-        self.op.apply_block(b, x, y)?;
-        let (a, s) = (self.alpha, self.sigma);
-        for (yi, xi) in y.iter_mut().zip(x) {
-            *yi = a * *yi + s * *xi;
+        if b == 0 {
+            return Ok(());
         }
-        Ok(())
+        self.apply_affine_chain(sealed::Chain(&[]), b, x, y)
+    }
+    fn apply_affine_chain(
+        &mut self,
+        chain: sealed::Chain<'_, S>,
+        b: usize,
+        x: &[S],
+        y: &mut [S],
+    ) -> Result<(), Self::Error> {
+        // this shift applies before the outer ones
+        let mut c = Vec::with_capacity(chain.0.len() + 1);
+        c.push((self.alpha, self.sigma));
+        c.extend_from_slice(chain.0);
+        self.op.apply_affine_chain(sealed::Chain(&c), b, x, y)
     }
     fn properties(&self) -> OpProps {
         let p = self.op.properties();

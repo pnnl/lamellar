@@ -109,16 +109,16 @@ impl<const D: usize> Schrodinger<D> {
         self.lap.halo_stats(1)
     }
 
+    /// `y = -1/2 Δ_h x + V x` for `b` columns: the potential term is applied at the stencil's store (one pass over
+    /// `y`, on the rayon pool with the interior), with the same per-element expression as the separate loop it
+    /// replaces, `(Δ_h x).mul_real(-1/2) + x.mul_real(V)` component by component.
     fn h(&mut self, b: usize, x: &[c64], y: &mut [c64]) {
-        let _ = self.lap.apply_block(b, x, y);
-        for (i, vi) in self.v.iter().enumerate() {
-            for c in 0..b {
-                let k = i * b + c;
-                if let (Some(yk), Some(xk)) = (y.get_mut(k), x.get(k)) {
-                    *yk = c64::new(yk.re * -0.5, yk.im * -0.5) + c64::new(xk.re * vi, xk.im * vi);
-                }
-            }
-        }
+        let v = &self.v;
+        let post = |k: usize, yk: c64, xk: c64| {
+            let vi = v.get(k).copied().unwrap_or(0.0);
+            c64::new(yk.re * -0.5, yk.im * -0.5) + c64::new(xk.re * vi, xk.im * vi)
+        };
+        self.lap.apply_cols_post(b, x, y, &post);
     }
 }
 

@@ -501,6 +501,7 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
         y: &mut [S],
         b: usize,
         ghost: impl Fn([isize; D], usize) -> S,
+        post: &impl Fn(usize, S, S) -> S,
     ) {
         let ext: [usize; D] = std::array::from_fn(|d| geo.ext[d] as usize);
         let sd = crate::grid::field::strides(ext);
@@ -517,16 +518,30 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
                         ghost(j, c)
                     }
                 };
-                y[k * b + c] = stencil.point(gi, |off| {
+                let v = stencil.point(gi, |off| {
                     let j: [isize; D] = std::array::from_fn(|d| i[d] as isize + off[d]);
                     resolve(geo, j, &inside, &zero, false)
                 });
+                y[k * b + c] = post(k, v, x[k * b + c]);
             }
         });
     }
 
     /// `y = A x` for `b` columns (row-major `local_len x b`).
     fn apply_cols(&mut self, b: usize, x: &[S], y: &mut [S]) {
+        self.apply_cols_post(b, x, y, &|_, v, _| v);
+    }
+
+    /// `y_kc = post(k, (A x)_kc, x_kc)` for `b` columns, `k` the local point index: a point-wise operation fused
+    /// into the stencil's store (one pass over `y`; the same bits as `apply_cols` followed by a loop applying
+    /// `post`). Collective as `apply_cols`.
+    pub(crate) fn apply_cols_post<P: Fn(usize, S, S) -> S + Sync>(
+        &mut self,
+        b: usize,
+        x: &[S],
+        y: &mut [S],
+        post: &P,
+    ) {
         let n = self.layout.local_len();
         let ext = self.layout.extent();
         let origin = self.layout.local_box().lo;
@@ -572,14 +587,24 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
                 x,
                 || {
                     let mut y = ycell.borrow_mut();
-                    HostGrid.interior(stencil, x, &mut y, ext, b, origin, ilo, ihi, par);
+                    HostGrid.interior(stencil, x, &mut y, ext, b, origin, ilo, ihi, par, post);
                 },
                 |gh| {
                     let mut y = ycell.borrow_mut();
-                    Self::shell(stencil, geo, w, origin, x, &mut y, b, |j, c| {
-                        gh.get(j, c)
-                            .unwrap_or_else(|| crate::error::fatal("a ghost outside the halo"))
-                    });
+                    Self::shell(
+                        stencil,
+                        geo,
+                        w,
+                        origin,
+                        x,
+                        &mut y,
+                        b,
+                        |j, c| {
+                            gh.get(j, c)
+                                .unwrap_or_else(|| crate::error::fatal("a ghost outside the halo"))
+                        },
+                        post,
+                    );
                 },
             );
             match r {
@@ -592,7 +617,7 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
         if !ok {
             return;
         }
-        HostGrid.interior(stencil, x, y, ext, b, origin, ilo, ihi, par);
+        HostGrid.interior(stencil, x, y, ext, b, origin, ilo, ihi, par, post);
         let ghost = |j: [isize; D], c: usize| -> S {
             // serial: the box is the grid; wrap the periodic dimensions
             let g = geo.wrapped_global(j);
@@ -600,7 +625,7 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
             let kk: usize = (0..D).map(|d| g[d] as usize * sd[d]).sum();
             x[kk * b + c]
         };
-        Self::shell(stencil, geo, w, origin, x, y, b, ghost);
+        Self::shell(stencil, geo, w, origin, x, y, b, ghost, post);
     }
 }
 
