@@ -3,7 +3,7 @@
 //! backends and processes.
 //!
 //! ```text
-//! solvers-dist [all | fold | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
+//! solvers-dist [all | fold | tree | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
 //!               | ckpt DIR full|die:K|resume | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR | modp-kill DIR full|run|resume]
 //!               -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
@@ -16,7 +16,8 @@ use lamellar::{LamellarTeam, LamellarWorld};
 use lamellar_solvers::c64;
 use lamellar_solvers::checkpoint::{CheckpointConfig, Checkpointer, Resume, Slots};
 use lamellar_solvers::comm::{
-    Comm, CommError, ReduceOp, TeamComm, any_failed, check_agreement, left_fold, left_fold_u64,
+    Comm, CommError, CommOpts, ReduceOp, TeamComm, TreeSync, any_failed, check_agreement,
+    left_fold, left_fold_u64,
 };
 use lamellar_solvers::dist::{HaloOpts, Partition};
 use lamellar_solvers::krylov::{
@@ -122,6 +123,57 @@ fn fold(cx: &mut Ctx) -> R {
 }
 
 /// check_agreement: equal values pass; one bit on the last PE fails on every PE.
+/// The tree reduction (both synchronizations, the flag one with stress delays) gives the same bits as the default
+/// all-gather for every length up to `tree_max` (and past it, where it falls back), for f64 sums and the u64 ops,
+/// over many consecutive calls (both slots, several epochs).
+fn tree(cx: &mut Ctx) -> R {
+    let me = cx.me;
+    let syncs = [
+        TreeSync::Barrier,
+        TreeSync::EpochFlag {
+            timeout_s: 120.0,
+            stress: true,
+        },
+    ];
+    let mut total = 0usize;
+    for sync in syncs {
+        let mut tc = TeamComm::with_opts(
+            &cx.team,
+            CommOpts::tree().with_tree_max(64).with_tree_sync(sync),
+        )
+        .map_err(e2s)?;
+        for len in (1usize..=66).chain([4096]) {
+            for rep in 0..3u64 {
+                let seed = 0x7ee ^ (len as u64) << 8 ^ rep;
+                let x: Vec<f64> = (0..len).map(|i| val(seed, me, i)).collect();
+                let (mut a, mut b) = (x.clone(), x);
+                cx.comm.allreduce_sum(&mut a).map_err(e2s)?;
+                tc.allreduce_sum(&mut b).map_err(e2s)?;
+                ensure!(
+                    a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits()),
+                    "{sync:?} f64 len {len}: the tree differs from the all-gather"
+                );
+                for op in [ReduceOp::Sum, ReduceOp::Max, ReduceOp::Or] {
+                    let y: Vec<u64> = (0..len)
+                        .map(|i| mix(seed ^ (me as u64) << 40 ^ i as u64))
+                        .collect();
+                    let (mut a, mut b) = (y.clone(), y);
+                    cx.comm.allreduce_u64(&mut a, op).map_err(e2s)?;
+                    tc.allreduce_u64(&mut b, op).map_err(e2s)?;
+                    ensure!(a == b, "{sync:?} u64 {op:?} len {len}: the tree differs");
+                }
+                total += 1;
+            }
+        }
+        let used = tc.stats().tree_reductions;
+        if me == 0 {
+            println!("  tree {sync:?}: {total} reductions compared, {used} went by the tree");
+        }
+        ensure!(cx.np == 1 || used > 0, "the tree was never used");
+    }
+    Ok(())
+}
+
 fn agree(cx: &mut Ctx) -> R {
     check_agreement(&mut cx.comm, &[1, 2, u64::MAX, 0xdead_beef]).map_err(e2s)?;
     if cx.np >= 2 {
@@ -673,6 +725,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
     };
     match cmd {
         "fold" => fold(cx),
+        "tree" => tree(cx),
         "agree" => agree(cx),
         "layout" => layout(cx),
         "xx" => xx(cx),
@@ -736,6 +789,7 @@ fn main() {
         None | Some("all") => (
             [
                 "fold",
+                "tree",
                 "agree",
                 "layout",
                 "xx",

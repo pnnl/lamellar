@@ -24,6 +24,28 @@
 //! system's properties: CG for Hermitian positive definite, COCG for complex symmetric (CN for a real symmetric
 //! `H`), GMRES otherwise.
 //!
+//! # Runge-Kutta 4 ([`Scheme::Rk4`])
+//!
+//! The classical four-stage method on `F(t, u) = F_E(t, u) + L(t, u) u + g(t, u)` (whichever parts the problem
+//! has); explicit, fourth order. 6 vectors (4 stages, the stage point, a scratch).
+//!
+//! # Second-order problems ([`Scheme::Leapfrog`], [`Scheme::Newmark`])
+//!
+//! `u'' = -K u + f(t)` ([`SecondOrder`], identity mass), through [`Integrator::run_second_order`] with the state
+//! `(u, v = u')`. Each step, with `a_n = f(t_n) - K u_n`:
+//!
+//! ```text
+//! u~      = u_n + dt v_n + (1/2 - β) dt^2 a_n
+//! u_{n+1} = u~                                     (β = 0), or the solution of (I + β dt^2 K) u = u~ + β dt^2 f_{n+1}
+//! a_{n+1} = f(t_{n+1}) - K u_{n+1}
+//! v_{n+1} = v_n + dt ((1 - γ) a_n + γ a_{n+1})
+//! ```
+//!
+//! The acceleration is recomputed from the equilibrium `a = f - K u` (it equals the Newmark update up to the inner
+//! tolerance), so the state is `(u, v)` and a resume is bitwise. [`Scheme::Leapfrog`] is `β = 0, γ = 1/2`
+//! (Störmer-Verlet, one `K` product per step). With the monitor on, `norm0` and `max_norm_drift` track the energy
+//! `E = (|v|^2 + <u, K u>) / 2` (for `f = 0`).
+//!
 //! # Output times and resume
 //!
 //! Every output time must be a multiple of `dt` (to `1e-9` relative); `out` is called at each, in order, and `ckpt`
@@ -38,6 +60,10 @@
 //! COCG: 4, GMRES(m): `m + 3`).
 
 #![forbid(unsafe_code)]
+
+mod second;
+
+pub use second::{SecondOrder, StiffnessOperator, TimeStep2};
 
 use crate::comm::Comm;
 use crate::error::{SolverError, agree, fallible};
@@ -97,6 +123,19 @@ pub enum Scheme {
     Theta {
         /// `θ` in `[0, 1]`
         theta: f64,
+    },
+    /// The classical explicit Runge-Kutta method of order 4 on `F = F_E + L u + g` (6 vectors).
+    Rk4,
+    /// Störmer-Verlet (velocity form, kick-drift-kick) for a [`SecondOrder`] problem: Newmark with `β = 0,
+    /// γ = 1/2`; explicit, second order, symplectic. Through [`Integrator::run_second_order`].
+    Leapfrog,
+    /// Newmark for a [`SecondOrder`] problem; `β = 1/4, γ = 1/2` is the average acceleration (implicit,
+    /// unconditionally stable, energy-conserving for linear `K`). Through [`Integrator::run_second_order`].
+    Newmark {
+        /// `β` in `[0, 1/2]`
+        beta: f64,
+        /// `γ` in `[1/2, 1]` (`1/2`: second order, no numerical damping)
+        gamma: f64,
     },
 }
 
@@ -200,6 +239,12 @@ impl TimeOpts {
             Scheme::Theta { theta } => {
                 if !(0.0..=1.0).contains(&theta) {
                     return Err("theta must be in [0, 1]");
+                }
+            }
+            Scheme::Rk4 | Scheme::Leapfrog => {}
+            Scheme::Newmark { beta, gamma } => {
+                if !((0.0..=0.5).contains(&beta) && (0.5..=1.0).contains(&gamma)) {
+                    return Err("Newmark needs beta in [0, 1/2] and gamma in [1/2, 1]");
                 }
             }
         }
@@ -402,6 +447,8 @@ pub struct Integrator<S: Scalar> {
     rhs: Vec<S>,
     tmp: Vec<S>,
     g: Vec<S>,
+    /// RK4 stages; second-order schemes: the acceleration and its new value
+    stages: Vec<Vec<S>>,
 }
 
 impl<S: Scalar> Integrator<S> {
@@ -418,6 +465,7 @@ impl<S: Scalar> Integrator<S> {
             rhs: Vec::new(),
             tmp: Vec::new(),
             g: Vec::new(),
+            stages: Vec::new(),
         })
     }
 
@@ -429,8 +477,25 @@ impl<S: Scalar> Integrator<S> {
     /// The step's system matrix `I - θ dt L` for an implicit operator `l` (to build a preconditioner, for example
     /// `Jacobi::new(&integrator.theta_system(&mut l))`).
     pub fn theta_system<L: LinearOperator<S>>(&self, l: L) -> Shifted<S, L> {
-        let Scheme::Theta { theta } = self.opts.scheme;
+        let theta = match self.opts.scheme {
+            Scheme::Theta { theta } => theta,
+            _ => 0.0,
+        };
         Shifted::new(l, S::from_real(-theta * self.opts.dt), S::one())
+    }
+
+    /// The Newmark step's system matrix `I + β dt^2 K` for a stiffness operator `k` (to build a preconditioner;
+    /// [`StiffnessOperator`] views a [`SecondOrder`] problem's `K` as an operator).
+    pub fn newmark_system<K: LinearOperator<S>>(&self, k: K) -> Shifted<S, K> {
+        let beta = match self.opts.scheme {
+            Scheme::Newmark { beta, .. } => beta,
+            _ => 0.0,
+        };
+        Shifted::new(
+            k,
+            S::from_real(beta * self.opts.dt * self.opts.dt),
+            S::one(),
+        )
     }
 
     /// Integrate `u` (this PE's block at `t = 0`, or at the start cursor) to the output `times`, calling
@@ -456,7 +521,10 @@ impl<S: Scalar> Integrator<S> {
         let t_start = Instant::now();
         let opts = self.opts.clone();
         let (dt, par) = (opts.dt, opts.par);
-        let Scheme::Theta { theta } = opts.scheme;
+        let theta = match opts.scheme {
+            Scheme::Theta { theta } => Some(theta),
+            _ => None,
+        };
         let skip_p = !fallible::<P::Error>();
         let nl = p.local_len();
         let resumed = start.is_some();
@@ -504,10 +572,20 @@ impl<S: Scalar> Integrator<S> {
                     "the start cursor does not fit the output times",
                 ));
             }
-            if p.implicit(0.0, u).is_none() {
-                return Err(SolverError::InvalidInput(
-                    "the θ-method needs the problem's implicit operator",
-                ));
+            match opts.scheme {
+                Scheme::Theta { .. } => {
+                    if p.implicit(0.0, u).is_none() {
+                        return Err(SolverError::InvalidInput(
+                            "the θ-method needs the problem's implicit operator",
+                        ));
+                    }
+                }
+                Scheme::Rk4 => {}
+                _ => {
+                    return Err(SolverError::InvalidInput(
+                        "a second-order scheme runs through run_second_order",
+                    ));
+                }
             }
             Ok(())
         })();
@@ -516,6 +594,14 @@ impl<S: Scalar> Integrator<S> {
         for v in [&mut self.rhs, &mut self.tmp, &mut self.g] {
             if v.len() != nl {
                 *v = k.alloc(nl);
+            }
+        }
+        if theta.is_none() {
+            self.stages.resize_with(4, Vec::new);
+            for v in &mut self.stages {
+                if v.len() != nl {
+                    *v = k.alloc(nl);
+                }
             }
         }
         let mut st = TimeStats::default();
@@ -548,78 +634,141 @@ impl<S: Scalar> Integrator<S> {
             SolverError::Operator(ApplyError::Operator(e))
         };
         while ti < times.len() {
-            let (t0, t1) = (step as f64 * dt, (step + 1) as f64 * dt);
-            let tr = Instant::now();
-            // rhs = u_n + (1 - θ) dt L_n u_n + dt F_E + dt ((1 - θ) g_n + θ g_{n+1})
-            k.copy(&mut self.rhs, u, par);
-            if theta < 1.0 {
-                let r = match p.implicit(t0, u) {
-                    Some(l) => l.apply(u, &mut self.tmp).map_err(op_err),
-                    None => Err(SolverError::InvalidInput("implicit operator vanished")),
-                };
-                agree(comm, r, skip_p)?;
-                st.counts.applies += 1;
-                k.axpy(
-                    S::from_real((1.0 - theta) * dt),
-                    &self.tmp,
-                    &mut self.rhs,
-                    par,
-                );
-            }
-            if !p.explicit_is_zero() {
-                let r = p.rhs_explicit(t0, u, &mut self.tmp).map_err(op_err);
-                agree(comm, r, skip_p)?;
-                st.counts.applies += 1;
-                k.axpy(S::from_real(dt), &self.tmp, &mut self.rhs, par);
-            }
-            if p.has_implicit_affine() {
-                for (tt, w) in [(t0, 1.0 - theta), (t1, theta)] {
-                    if w != 0.0 {
-                        let r = p.implicit_affine(tt, u, &mut self.g).map_err(op_err);
-                        agree(comm, r, skip_p)?;
-                        k.axpy(S::from_real(w * dt), &self.g, &mut self.rhs, par);
+            if let Some(theta) = theta {
+                let (t0, t1) = (step as f64 * dt, (step + 1) as f64 * dt);
+                let tr = Instant::now();
+                // rhs = u_n + (1 - θ) dt L_n u_n + dt F_E + dt ((1 - θ) g_n + θ g_{n+1})
+                k.copy(&mut self.rhs, u, par);
+                if theta < 1.0 {
+                    let r = match p.implicit(t0, u) {
+                        Some(l) => l.apply(u, &mut self.tmp).map_err(op_err),
+                        None => Err(SolverError::InvalidInput("implicit operator vanished")),
+                    };
+                    agree(comm, r, skip_p)?;
+                    st.counts.applies += 1;
+                    k.axpy(
+                        S::from_real((1.0 - theta) * dt),
+                        &self.tmp,
+                        &mut self.rhs,
+                        par,
+                    );
+                }
+                if !p.explicit_is_zero() {
+                    let r = p.rhs_explicit(t0, u, &mut self.tmp).map_err(op_err);
+                    agree(comm, r, skip_p)?;
+                    st.counts.applies += 1;
+                    k.axpy(S::from_real(dt), &self.tmp, &mut self.rhs, par);
+                }
+                if p.has_implicit_affine() {
+                    for (tt, w) in [(t0, 1.0 - theta), (t1, theta)] {
+                        if w != 0.0 {
+                            let r = p.implicit_affine(tt, u, &mut self.g).map_err(op_err);
+                            agree(comm, r, skip_p)?;
+                            k.axpy(S::from_real(w * dt), &self.g, &mut self.rhs, par);
+                        }
                     }
                 }
-            }
-            st.timings.rhs += tr.elapsed().as_secs_f64();
-            let ts = Instant::now();
-            if theta > 0.0 {
-                let Some(l) = p.implicit(t1, u) else {
-                    return Err(SolverError::InvalidInput("implicit operator vanished"));
-                };
-                let mut a = Shifted::new(l, S::from_real(-theta * dt), S::one());
-                if self.solver.is_none() {
-                    let method = opts.method.unwrap_or_else(|| {
-                        let pr = a.properties();
-                        if pr.hermitian && pr.positive_definite {
-                            Method::Cg
-                        } else if pr.is_symmetric() {
-                            Method::Cocg
-                        } else {
-                            Method::Gmres
-                        }
-                    });
-                    let inner = opts.inner.clone().with_rtol(opts.inner_rtol_value());
-                    let s = LinearSolver::new(method, inner).map_err(|e| {
-                        e.widen()
-                            .map_method(|failure| TimeFailure::Inner { step, failure })
+                st.timings.rhs += tr.elapsed().as_secs_f64();
+                let ts = Instant::now();
+                if theta > 0.0 {
+                    let Some(l) = p.implicit(t1, u) else {
+                        return Err(SolverError::InvalidInput("implicit operator vanished"));
+                    };
+                    let mut a = Shifted::new(l, S::from_real(-theta * dt), S::one());
+                    if self.solver.is_none() {
+                        let method = opts.method.unwrap_or_else(|| {
+                            let pr = a.properties();
+                            if pr.hermitian && pr.positive_definite {
+                                Method::Cg
+                            } else if pr.is_symmetric() {
+                                Method::Cocg
+                            } else {
+                                Method::Gmres
+                            }
+                        });
+                        let inner = opts.inner.clone().with_rtol(opts.inner_rtol_value());
+                        let s = LinearSolver::new(method, inner).map_err(|e| {
+                            e.widen()
+                                .map_method(|failure| TimeFailure::Inner { step, failure })
+                        })?;
+                        self.solver = Some(s);
+                    }
+                    let Some(solver) = self.solver.as_mut() else {
+                        return Err(SolverError::InvalidInput("inner solver"));
+                    };
+                    let o = solver.solve(&mut a, m, comm, &self.rhs, u).map_err(|e| {
+                        e.map_method(|failure| TimeFailure::Inner { step, failure })
                     })?;
-                    self.solver = Some(s);
+                    let c = &o.stats.counts;
+                    st.counts.applies += c.matvecs;
+                    st.counts.inner_iters += c.iters;
+                    st.counts.max_inner_iters = st.counts.max_inner_iters.max(c.iters);
+                } else {
+                    k.copy(u, &self.rhs, par);
                 }
-                let Some(solver) = self.solver.as_mut() else {
-                    return Err(SolverError::InvalidInput("inner solver"));
-                };
-                let o = solver
-                    .solve(&mut a, m, comm, &self.rhs, u)
-                    .map_err(|e| e.map_method(|failure| TimeFailure::Inner { step, failure }))?;
-                let c = &o.stats.counts;
-                st.counts.applies += c.matvecs;
-                st.counts.inner_iters += c.iters;
-                st.counts.max_inner_iters = st.counts.max_inner_iters.max(c.iters);
+                st.timings.solve += ts.elapsed().as_secs_f64();
             } else {
-                k.copy(u, &self.rhs, par);
+                // RK4: k_1 .. k_4 in the stages, the stage point in rhs, tmp a scratch
+                let t0 = step as f64 * dt;
+                let tr = Instant::now();
+                let [k1, k2, k3, k4] = match self.stages.get_mut(..4) {
+                    Some([a, b, c, d]) => [a, b, c, d],
+                    _ => return Err(SolverError::InvalidInput("stage vectors")),
+                };
+                k.copy(&mut self.rhs, u, par);
+                st.counts.applies += eval_full::<S, P, M::Error, C>(
+                    p,
+                    comm,
+                    t0,
+                    &self.rhs,
+                    k1,
+                    &mut self.tmp,
+                    par,
+                    skip_p,
+                )?;
+                k.copy(&mut self.rhs, u, par);
+                k.axpy(S::from_real(0.5 * dt), k1, &mut self.rhs, par);
+                st.counts.applies += eval_full::<S, P, M::Error, C>(
+                    p,
+                    comm,
+                    t0 + 0.5 * dt,
+                    &self.rhs,
+                    k2,
+                    &mut self.tmp,
+                    par,
+                    skip_p,
+                )?;
+                k.copy(&mut self.rhs, u, par);
+                k.axpy(S::from_real(0.5 * dt), k2, &mut self.rhs, par);
+                st.counts.applies += eval_full::<S, P, M::Error, C>(
+                    p,
+                    comm,
+                    t0 + 0.5 * dt,
+                    &self.rhs,
+                    k3,
+                    &mut self.tmp,
+                    par,
+                    skip_p,
+                )?;
+                k.copy(&mut self.rhs, u, par);
+                k.axpy(S::from_real(dt), k3, &mut self.rhs, par);
+                st.counts.applies += eval_full::<S, P, M::Error, C>(
+                    p,
+                    comm,
+                    t0 + dt,
+                    &self.rhs,
+                    k4,
+                    &mut self.tmp,
+                    par,
+                    skip_p,
+                )?;
+                // u += dt/6 (k1 + 2 k2 + 2 k3 + k4)
+                k.axpy(S::from_real(dt / 6.0), k1, u, par);
+                k.axpy(S::from_real(dt / 3.0), k2, u, par);
+                k.axpy(S::from_real(dt / 3.0), k3, u, par);
+                k.axpy(S::from_real(dt / 6.0), k4, u, par);
+                st.timings.rhs += tr.elapsed().as_secs_f64();
             }
-            st.timings.solve += ts.elapsed().as_secs_f64();
             step += 1;
             st.counts.steps += 1;
             if opts.monitor_norm {
@@ -671,6 +820,85 @@ impl<S: Scalar> Integrator<S> {
     {
         self.run_resumable(p, m, comm, u, times, None, out, |_, _, _| Ok(()))
     }
+}
+
+/// The step of every output time: each a multiple of `dt` (to `1e-9` relative), non-decreasing, and not before the
+/// start cursor's step (local check).
+fn output_steps<A, M>(
+    times: &[f64],
+    dt: f64,
+    cursor: Option<&TimeCursor>,
+) -> Result<Vec<u64>, TimeError<A, M>> {
+    let mut out = Vec::with_capacity(times.len());
+    for &t in times {
+        let k = (t / dt).round();
+        if !(t.is_finite() && t >= 0.0 && (k * dt - t).abs() <= 1e-9 * t.max(dt)) {
+            return Err(SolverError::InvalidInput(
+                "output times must be finite, >= 0 and multiples of dt",
+            ));
+        }
+        out.push(k as u64);
+    }
+    if out.windows(2).any(|w| w[0] > w[1]) {
+        return Err(SolverError::InvalidInput(
+            "output times must be non-decreasing",
+        ));
+    }
+    if let Some(c) = cursor
+        && (c.ti > times.len() || out.get(c.ti).is_some_and(|&k| k < c.step))
+    {
+        return Err(SolverError::InvalidInput(
+            "the start cursor does not fit the output times",
+        ));
+    }
+    Ok(out)
+}
+
+/// `out = F_E(t, u) + L(t, u) u + g(t, u)` (the parts the problem has), `tmp` a scratch; returns the operator
+/// applications.
+#[allow(clippy::too_many_arguments)]
+fn eval_full<S, P, ME, C>(
+    p: &mut P,
+    comm: &mut C,
+    t: f64,
+    u: &[S],
+    out: &mut [S],
+    tmp: &mut [S],
+    par: bool,
+    skip_p: bool,
+) -> Result<u64, TimeError<P::Error, ME>>
+where
+    S: Scalar,
+    P: SemiDiscrete<S>,
+    C: Comm + ?Sized,
+{
+    let k = Host;
+    let op_err =
+        |e: P::Error| -> TimeError<P::Error, ME> { SolverError::Operator(ApplyError::Operator(e)) };
+    let mut applies = 0;
+    if p.explicit_is_zero() {
+        k.fill(out, S::zero(), par);
+    } else {
+        let r = p.rhs_explicit(t, u, out).map_err(op_err);
+        agree(comm, r, skip_p)?;
+        applies += 1;
+    }
+    let has_l = p.implicit(t, u).is_some();
+    if has_l {
+        let r = match p.implicit(t, u) {
+            Some(l) => l.apply(u, tmp).map_err(op_err),
+            None => Err(SolverError::InvalidInput("implicit operator vanished")),
+        };
+        agree(comm, r, skip_p)?;
+        applies += 1;
+        k.axpy(S::one(), tmp, out, par);
+    }
+    if p.has_implicit_affine() {
+        let r = p.implicit_affine(t, u, tmp).map_err(op_err);
+        agree(comm, r, skip_p)?;
+        k.axpy(S::one(), tmp, out, par);
+    }
+    Ok(applies)
 }
 
 /// The Schrödinger form `du/dt = -i H u` of a Hermitian `H` (a [`LinearOperator<c64>`]): its implicit operator is

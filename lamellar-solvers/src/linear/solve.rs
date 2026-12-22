@@ -1,4 +1,5 @@
-//! CG / PCG (classic), COCG and GMRES(m), and the reusable [`LinearSolver`] workspace.
+//! CG / PCG (classic and single-reduction), COCG, GMRES(m), FGMRES(m) and BiCGSTAB, and the reusable
+//! [`LinearSolver`] workspace.
 
 use super::{ApplyError, LinearError, LinearFailure, LinearOperator, Preconditioner};
 use crate::comm::Comm;
@@ -25,10 +26,12 @@ pub enum Orth {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum CgVariant {
-    /// Hestenes-Stiefel with two reductions per iteration. The default (single-reduction CG, with different
-    /// rounding, comes as a separate variant).
+    /// Hestenes-Stiefel with two reductions per iteration. The default.
     #[default]
     Classic,
+    /// Chronopoulos-Gear: one reduction per iteration (`<r, z>`, `<A z, z>` and `|r|^2` together) and one more
+    /// vector. Different rounding from [`CgVariant::Classic`], so a separate variant (it is not bitwise equal to it).
+    SingleReduction,
 }
 
 /// The method of a [`LinearSolver`].
@@ -41,6 +44,10 @@ pub enum Method {
     Cocg,
     /// [`gmres`]
     Gmres,
+    /// [`fgmres`]
+    Fgmres,
+    /// [`bicgstab`]
+    Bicgstab,
 }
 
 /// Options of the linear solvers. `#[non_exhaustive]`: build with [`LinearOpts::new`] or `Default` and the
@@ -277,9 +284,24 @@ impl<S: Scalar> LinearSolver<S> {
                 skip_m: !fallible::<M::Error>(),
             };
             match self.method {
-                Method::Cg => cg_impl(&mut cx, a, m, b, x, &self.opts, &mut ws, false),
-                Method::Cocg => cg_impl(&mut cx, a, m, b, x, &self.opts, &mut ws, true),
+                Method::Cg | Method::Cocg => {
+                    let sym = self.method == Method::Cocg;
+                    match self.opts.cg {
+                        CgVariant::Classic => {
+                            cg_impl(&mut cx, a, m, b, x, &self.opts, &mut ws, sym)
+                        }
+                        CgVariant::SingleReduction => super::methods::cg_sr_impl(
+                            &mut cx, a, m, b, x, &self.opts, &mut ws, sym,
+                        ),
+                    }
+                }
                 Method::Gmres => gmres_impl(&mut cx, a, m, b, x, &self.opts, &mut ws),
+                Method::Fgmres => {
+                    super::methods::fgmres_impl(&mut cx, a, m, b, x, &self.opts, &mut ws)
+                }
+                Method::Bicgstab => {
+                    super::methods::bicgstab_impl(&mut cx, a, m, b, x, &self.opts, &mut ws)
+                }
             }
         };
         self.ws = ws;
@@ -348,6 +370,45 @@ where
     run_once(Method::Gmres, a, m, comm, b, x, opts)
 }
 
+/// Right-preconditioned flexible GMRES(m) (Saad 1993): the preconditioner may change between iterations (an inner
+/// iteration, a nonlinear smoother); it keeps `M^{-1} v_j` for every basis vector (`2 m + 2` vectors).
+/// **Collective.**
+pub fn fgmres<S, A, M, C>(
+    a: &mut A,
+    m: &mut M,
+    comm: &mut C,
+    b: &[S],
+    x: &mut [S],
+    opts: &LinearOpts,
+) -> Result<Outcome<Converged, LinearStats>, LinearError<A::Error, M::Error>>
+where
+    S: Scalar,
+    A: LinearOperator<S> + ?Sized,
+    M: Preconditioner<S> + ?Sized,
+    C: Comm + ?Sized,
+{
+    run_once(Method::Fgmres, a, m, comm, b, x, opts)
+}
+
+/// Right-preconditioned BiCGSTAB (van der Vorst 1992) for general `A`, with the conjugated inner product. Three
+/// reductions per iteration; 8 vectors. The preconditioner must be fixed. **Collective.**
+pub fn bicgstab<S, A, M, C>(
+    a: &mut A,
+    m: &mut M,
+    comm: &mut C,
+    b: &[S],
+    x: &mut [S],
+    opts: &LinearOpts,
+) -> Result<Outcome<Converged, LinearStats>, LinearError<A::Error, M::Error>>
+where
+    S: Scalar,
+    A: LinearOperator<S> + ?Sized,
+    M: Preconditioner<S> + ?Sized,
+    C: Comm + ?Sized,
+{
+    run_once(Method::Bicgstab, a, m, comm, b, x, opts)
+}
+
 fn run_once<S, A, M, C>(
     method: Method,
     a: &mut A,
@@ -374,17 +435,17 @@ where
 
 // ------------------------------------------------------------------------------------------------ internals
 
-struct Ctx<'a, C: ?Sized> {
-    comm: &'a mut C,
-    st: &'a mut LinearStats,
-    par: bool,
-    skip_a: bool,
-    skip_m: bool,
+pub(super) struct Ctx<'a, C: ?Sized> {
+    pub(super) comm: &'a mut C,
+    pub(super) st: &'a mut LinearStats,
+    pub(super) par: bool,
+    pub(super) skip_a: bool,
+    pub(super) skip_m: bool,
 }
 
 impl<C: Comm + ?Sized> Ctx<'_, C> {
     /// All-reduce `vals` (scalars) and `reals` together; one call.
-    fn reduce<S: Scalar>(
+    pub(super) fn reduce<S: Scalar>(
         &mut self,
         vals: &mut [S],
         reals: &mut [f64],
@@ -402,7 +463,7 @@ impl<C: Comm + ?Sized> Ctx<'_, C> {
         r
     }
 
-    fn apply<S: Scalar, A: LinearOperator<S> + ?Sized, ME>(
+    pub(super) fn apply<S: Scalar, A: LinearOperator<S> + ?Sized, ME>(
         &mut self,
         a: &mut A,
         x: &[S],
@@ -417,7 +478,7 @@ impl<C: Comm + ?Sized> Ctx<'_, C> {
         agree(self.comm, r, self.skip_a)
     }
 
-    fn precond<S: Scalar, M: Preconditioner<S> + ?Sized, AE>(
+    pub(super) fn precond<S: Scalar, M: Preconditioner<S> + ?Sized, AE>(
         &mut self,
         m: &mut M,
         r: &[S],
@@ -433,7 +494,7 @@ impl<C: Comm + ?Sized> Ctx<'_, C> {
     }
 }
 
-fn ensure_ws<S: Scalar>(ws: &mut Vec<Vec<S>>, k: usize, n: usize) {
+pub(super) fn ensure_ws<S: Scalar>(ws: &mut Vec<Vec<S>>, k: usize, n: usize) {
     if ws.len() < k {
         ws.resize_with(k, Vec::new);
     }
@@ -445,7 +506,7 @@ fn ensure_ws<S: Scalar>(ws: &mut Vec<Vec<S>>, k: usize, n: usize) {
 }
 
 /// Argument checks, agreed with the layout check in one all-reduce.
-fn entry<S, A, M, C>(
+pub(super) fn entry<S, A, M, C>(
     cx: &mut Ctx<'_, C>,
     a: &A,
     m: &M,
@@ -512,13 +573,21 @@ where
                     ));
                 }
             }
+            Method::Bicgstab => {
+                if !m.is_fixed() {
+                    return Err(SolverError::InvalidInput(
+                        "bicgstab: the preconditioner is not fixed",
+                    ));
+                }
+            }
+            Method::Fgmres => {}
         }
         Ok(())
     })();
     agree_entry(cx.comm, local, a).map(|_| ())
 }
 
-fn nonfinite<A, M>(iter: u64) -> LinearError<A, M> {
+pub(super) fn nonfinite<A, M>(iter: u64) -> LinearError<A, M> {
     SolverError::Method(LinearFailure::NonFinite { iter })
 }
 
@@ -659,7 +728,7 @@ where
 }
 
 /// A Givens rotation `(c, s)` with `c` real, mapping `(a, b)` to `(r, 0)`: `r = c a + s b`, `0 = -conj(s) a + c b`.
-fn givens<S: Scalar>(a: S, b: S) -> (f64, S) {
+pub(super) fn givens<S: Scalar>(a: S, b: S) -> (f64, S) {
     let (aa, bb) = (a.abs(), b.abs());
     if bb == 0.0 {
         return (1.0, S::zero());

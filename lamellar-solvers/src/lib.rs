@@ -34,7 +34,9 @@
 //! - [`linear`]: linear operators ([`linear::LinearOperator`], [`linear::OpProps`], [`linear::Shifted`],
 //!   [`linear::AsHermitian`] / [`linear::AsLinear`]), preconditioners ([`linear::Identity`], [`linear::Jacobi`])
 //!   and the solvers CG / PCG, COCG and GMRES(m) ([`linear::LinearSolver`]).
-//! - [`time`]: fixed-step integrators (the θ-method, Crank-Nicolson) for semi-discrete systems, and
+//! - [`nonlinear`]: inexact Newton-Krylov (Eisenstat-Walker forcing, backtracking and nonmonotone line searches,
+//!   JFNK) and parameter continuation.
+//! - [`time`]: fixed-step integrators (the θ-method, Crank-Nicolson, RK4; leapfrog and Newmark for `u'' = -K u + f`), and
 //!   [`time::compare`] (Crank-Nicolson against the Lanczos propagator on one operator).
 //! - [`seed`]: a counter-based generator (SplitMix64 of `(seed, stream, index)`).
 //!
@@ -168,6 +170,7 @@ pub mod linalg;
 pub mod linear;
 #[cfg(feature = "modp")]
 pub mod modp;
+pub mod nonlinear;
 pub mod outcome;
 pub mod scalar;
 pub mod seed;

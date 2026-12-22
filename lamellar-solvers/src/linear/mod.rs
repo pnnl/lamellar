@@ -1,5 +1,5 @@
 //! Linear operators on distributed vectors of `f64` or [`c64`], their adaptors, preconditioners, and
-//! the Krylov linear solvers CG / PCG (classic), COCG and GMRES(m).
+//! the Krylov linear solvers CG / PCG (classic and single-reduction), COCG, GMRES(m), FGMRES(m) and BiCGSTAB.
 //!
 //! # Operators
 //!
@@ -14,7 +14,7 @@
 //!
 //! # Solvers
 //!
-//! [`cg`], [`cocg`] and [`gmres`] (or a reusable [`LinearSolver`] workspace) solve `A x = b` from the initial guess
+//! [`cg`], [`cocg`], [`gmres`], [`fgmres`] and [`bicgstab`] (or a reusable [`LinearSolver`] workspace) solve `A x = b` from the initial guess
 //! in `x`, with a [`Preconditioner`] `M` ([`Identity`], [`Jacobi`]). They stop when `||r|| <= max(rtol ||b||, atol)`
 //! (`r` the recurrence residual; GMRES: the Arnoldi estimate, confirmed by the true residual at a restart).
 //!
@@ -22,7 +22,10 @@
 //! |---|---|---|---|
 //! | [`cg`] (PCG classic) | `A` Hermitian positive definite, `M` HPD | 4 (`r, p, q, z`) | 2 |
 //! | [`cocg`] | `A` complex symmetric (`A^T = A`), `M` complex symmetric | 4 | 2 |
-//! | [`gmres`] (right-preconditioned, restarted) | any nonsingular `A`, fixed `M` | `m + 2` | 3 (CGS2) or `j + 2` (MGS) |
+//! | [`cg`] / [`cocg`] with [`CgVariant::SingleReduction`] | as above | 5 (`r, u, w, p, s`) | 1 |
+//! | [`gmres`] (right-preconditioned, restarted) | any nonsingular `A`, fixed `M` | `m + 3` | 3 (CGS2) or `j + 2` (MGS) |
+//! | [`fgmres`] (flexible) | any nonsingular `A`, any `M` (may vary) | `2 m + 2` | as GMRES |
+//! | [`bicgstab`] (right-preconditioned) | any nonsingular `A`, fixed `M` | 7 | 3 |
 //!
 //! # Determinism
 //!
@@ -39,13 +42,14 @@
 
 #![forbid(unsafe_code)]
 
+mod methods;
 mod precond;
 mod solve;
 
 pub use precond::{Identity, Jacobi, Preconditioner};
 pub use solve::{
     CgVariant, Converged, LinearCounts, LinearOpts, LinearSolver, LinearStats, LinearTimings,
-    Method, Orth, cg, cocg, gmres,
+    Method, Orth, bicgstab, cg, cocg, fgmres, gmres,
 };
 
 use crate::c64;
