@@ -35,6 +35,25 @@
 //! Tier 1: bitwise identical for a fixed PE count, row split and `chunk_rows`, whatever the thread count, `par`, run
 //! or backend. Tier 2: across PE counts and row splits the results agree to the backward-error bounds (they are
 //! independent of `P` for `P <= m / n`).
+//!
+//! # Accuracy and limits
+//!
+//! - Backward error and loss of orthogonality are at LAPACK level for `P <= m / n`. In the short-PE regime
+//!   (`P > m / n`, many PEs with fewer than `n` rows) they are about twice LAPACK's on small matrices: still a few
+//!   `u`, far inside the `sqrt(m n) u` bounds.
+//! - **Wide input** (`m < n` globally): `R` is `min(m, n) x n` padded to `n x n` (its rows from `m` on are zero) and
+//!   `R^H R = A^H A` holds, but only the first `m` columns of the explicit `Q` (and of `tall_svd`'s `U`) are
+//!   orthonormal; the others are zero. TSQR is meant for `m >= n`.
+//!
+//! # Usage notes
+//!
+//! - [`TsqrOpts::par`] runs the leaves on the **caller's current rayon pool**: outside `pool.install` that is the
+//!   global pool, which has one thread per core of the node. With one process per core (e.g. 16 PEs per node)
+//!   every PE then starts all-core pools and the node is oversubscribed: install a small pool per PE, size the
+//!   global pool (`RAYON_NUM_THREADS`), or set `par = false`. Results do not depend on it.
+//! - With the Lamellar backend, drop the `TeamComm` and every team handle (`Arc<LamellarTeam>`) **before** the
+//!   world: a team handle still alive past `drop(world)` makes the program hang at exit. (TSQR's factors and
+//!   matrices hold no team.)
 
 #![forbid(unsafe_code)]
 
@@ -131,7 +150,8 @@ pub struct TsqrOpts {
     /// Rows per leaf. 0 (default) = auto: `max(4 n, 2048)` rounded up to a multiple of 64. Part of the tier-1
     /// configuration (recorded in [`TsqrCounts::chunk_rows`]).
     pub chunk_rows: usize,
-    /// Factor the leaves on the caller's rayon pool (default true). Does not change results.
+    /// Factor the leaves on the caller's current rayon pool (default true; see the module's usage notes on
+    /// oversubscription). Does not change results.
     pub par: bool,
     /// The largest all-gather, in f64 words per PE, before `Unsupported` (default `2^24`).
     pub gather_max_words: usize,
