@@ -103,7 +103,7 @@ impl<E, K> SolverError<E, K> {
     }
 
     /// Map the family failure (`Method(k)` becomes `Method(f(k))`); every other variant is kept.
-    pub(crate) fn map_method<K2>(self, f: impl FnOnce(K) -> K2) -> SolverError<E, K2> {
+    pub fn map_method<K2>(self, f: impl FnOnce(K) -> K2) -> SolverError<E, K2> {
         match self {
             SolverError::InvalidOpts(s) => SolverError::InvalidOpts(s),
             SolverError::InvalidInput(s) => SolverError::InvalidInput(s),
@@ -129,7 +129,7 @@ impl<E, K> SolverError<E, K> {
     }
 
     /// Map the operator error (`Operator(e)` becomes `Operator(f(e))`); every other variant is kept.
-    pub(crate) fn map_operator<E2>(self, f: impl FnOnce(E) -> E2) -> SolverError<E2, K> {
+    pub fn map_operator<E2>(self, f: impl FnOnce(E) -> E2) -> SolverError<E2, K> {
         match self {
             SolverError::InvalidOpts(s) => SolverError::InvalidOpts(s),
             SolverError::InvalidInput(s) => SolverError::InvalidInput(s),

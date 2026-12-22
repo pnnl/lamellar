@@ -210,6 +210,15 @@ pub enum ApplyError<A, M> {
     Precond(M),
 }
 
+impl ApplyError<Infallible, Infallible> {
+    /// An error of an infallible operator and preconditioner cannot exist: convert it to any type.
+    pub fn absurd<T>(self) -> T {
+        match self {
+            ApplyError::Operator(e) | ApplyError::Precond(e) => match e {},
+        }
+    }
+}
+
 impl<A: std::fmt::Display, M: std::fmt::Display> std::fmt::Display for ApplyError<A, M> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

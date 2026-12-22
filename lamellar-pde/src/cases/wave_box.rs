@@ -16,7 +16,7 @@
 #![forbid(unsafe_code)]
 
 use crate::bc::Homogeneous;
-use crate::error::{PdeError, PdeFailure, PdeLocalError};
+use crate::error::{PdeError, PdeLocalError, pde_error};
 use crate::grid::{Boundary, Grid, GridLayout};
 use crate::report::{CaseReport, rel_diff};
 use crate::stencil::{FdOrder, Laplacian, StencilOperator};
@@ -189,35 +189,6 @@ impl<const D: usize> SecondOrder<f64> for Wave<D> {
     }
 }
 
-/// A solver error as the crate's (`Method` through `f`; an operator error cannot occur: the grid operators are
-/// infallible).
-fn conv<E, K>(
-    e: lamellar_solvers::SolverError<E, K>,
-    f: impl FnOnce(K) -> PdeFailure,
-) -> PdeError<Infallible> {
-    use lamellar_solvers::SolverError as S;
-    match e {
-        S::Method(k) => S::Method(f(k)),
-        S::InvalidOpts(s) => S::InvalidOpts(s),
-        S::InvalidInput(s) => S::InvalidInput(s),
-        S::Shape {
-            what,
-            expected,
-            got,
-        } => S::Shape {
-            what,
-            expected,
-            got,
-        },
-        S::Callback(c) => S::Callback(c),
-        S::Checkpoint(c) => S::Checkpoint(c),
-        S::Comm(c) => S::Comm(c),
-        S::Unsupported(s) => S::Unsupported(s),
-        S::Remote => S::Remote,
-        _ => S::InvalidInput("wave_box: an operator error"),
-    }
-}
-
 /// **Collective**: run the case on `wave` (built from `spec`) and report the error against `cos(ω_h t) φ_k` and the
 /// energy drift (module documentation); also returns this PE's final `u`.
 pub fn run<C: Comm + ?Sized, const D: usize>(
@@ -231,9 +202,9 @@ pub fn run<C: Comm + ?Sized, const D: usize>(
     let opts = TimeOpts::new(spec.scheme, spec.dt)
         .with_inner(LinearOpts::new(1e-13, 500))
         .with_monitor_norm(true);
-    let mut integ = Integrator::<f64>::new(opts, nl).map_err(|e| conv(e, PdeFailure::Time))?;
+    let mut integ = Integrator::<f64>::new(opts, nl).map_err(pde_error)?;
     let mut m = Jacobi::new_agreed(comm, &integ.newmark_system(StiffnessOperator(&mut *wave)))
-        .map_err(|e| conv(e, PdeFailure::Linear))?;
+        .map_err(pde_error)?;
     let mut u = vec![0.0; nl];
     crate::grid::field::fill(&lay, &mut u, |x| spec.mode(x))?;
     let mut v = vec![0.0; nl];
@@ -247,7 +218,7 @@ pub fn run<C: Comm + ?Sized, const D: usize>(
             &[spec.t_end],
             |_, _, _, _, _| Ok(()),
         )
-        .map_err(|e| conv(e, PdeFailure::Time))?;
+        .map_err(pde_error)?;
     let w2 = spec.omega2();
     let w = w2.sqrt();
     let c = (w * spec.t_end).cos();
