@@ -14,7 +14,6 @@ use lamellar_pde::halo::GridHaloOpts;
 use lamellar_pde::report::{CaseReport, rel_diff};
 use lamellar_pde::stencil::{Laplacian, StencilOperator};
 use lamellar_solvers::comm::TeamComm;
-use lamellar_solvers::layout::DistOperator;
 use lamellar_solvers::linear::{Jacobi, LinearOperator, LinearOpts, Shifted, cg};
 use lamellar_solvers::seed;
 use std::time::Instant;

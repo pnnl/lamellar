@@ -102,3 +102,26 @@ fn crank_nicolson_against_lanczos() {
         assert!((o - 2.0).abs() < 0.1, "CN orders from {errs:?}");
     }
 }
+
+/// The box-rule helper: the coherent-state edge amplitude, the rule's boundary, squeezing, and the serial
+/// constructor's refusal of a non-finite potential.
+#[test]
+fn edge_amplitude_and_potential_checks() {
+    use lamellar_pde::cases::tdse_harmonic::{BOX_RULE_EDGE, edge_amplitude};
+    // omega = 1, L = 12, a = 1: exp(-(6 - 1)^2 / 2)
+    assert!((edge_amplitude(1.0, 12.0, 1.0, 1.0) / (-12.5f64).exp() - 1.0).abs() < 1e-14);
+    // on the rule's boundary omega (L - 2a)^2 = 75 the amplitude is exp(-75/8)
+    let l = 75f64.sqrt() + 2.0;
+    assert!((edge_amplitude(1.0, l, 1.0, 1.0) / BOX_RULE_EDGE - 1.0).abs() < 1e-12);
+    // squeezing by s or 1/s widens the state the same way
+    assert_eq!(
+        edge_amplitude(1.0, 12.0, 1.0, 2.0),
+        edge_amplitude(1.0, 12.0, 1.0, 0.5)
+    );
+    assert!(edge_amplitude(1.0, 12.0, 1.0, 2.0) > edge_amplitude(1.0, 12.0, 1.0, 1.0));
+    assert_eq!(edge_amplitude(1.0, 2.0, 1.0, 1.0), 1.0);
+    let sp = Spec::<3>::new(16, 12.0, 1.0, [1.0, 0.0, 0.0], FdOrder::Fd2);
+    let g = sp.grid().unwrap();
+    let bad = |x: [f64; 3]| if x[0] > 5.0 { f64::NAN } else { 0.0 };
+    assert!(Schrodinger::serial(g, FdOrder::Fd2, bad).is_err());
+}

@@ -448,6 +448,13 @@ impl<const D: usize> GridLayout<D> {
         }
     }
 
+    /// This PE's number of points (the box volume; the same as `DistOperator::local_len`, without the trait
+    /// import).
+    pub fn local_len(&self) -> usize {
+        let r = self.part.range(self.me);
+        (r.end - r.start) as usize
+    }
+
     /// The partition of the PE-blocked numbering (the box sizes in rank order).
     pub fn partition(&self) -> &Partition {
         &self.part

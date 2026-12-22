@@ -17,6 +17,8 @@
 //!   Lanczos), so the time and space errors are separated.
 //! - **Box rule:** `ω (L - 2 max |a_d|)^2 >= 75` ([`Spec::validate`]): the Gaussian is below `exp(-75/8) ≈ 8e-5` of
 //!   its peak at the box edge, and the periodic wrap of `V` is invisible to it. The defaults keep it far above that.
+//!   That level is also a floor on the spatial error ([`edge_amplitude`]): for a target accuracy below it, enlarge
+//!   the box until the edge amplitude is below the target.
 
 #![forbid(unsafe_code)]
 
@@ -27,6 +29,26 @@ use lamellar_solvers::c64;
 use lamellar_solvers::comm::Comm;
 use lamellar_solvers::linear::LinearOperator;
 use std::convert::Infallible;
+
+/// The edge amplitude of [`Spec::validate`]'s box rule: `exp(-75 / 8)`, about 8.5e-5.
+pub const BOX_RULE_EDGE: f64 = 8.481_823_524_646_916e-5;
+
+/// The amplitude, relative to the peak, at the nearest box edge of a Gaussian of width `max(s, 1/s) / sqrt(ω)` (a
+/// coherent state for `s = 1`, a squeezed one otherwise) whose centre moves within `|x_d| <= a_max` in the box
+/// `[-L/2, L/2)`: `exp(-ω (L/2 - a_max)^2 / (2 max(s, 1/s)^2))` (1 if the centre reaches the edge).
+///
+/// The periodic box truncates the state at about this level, which sets a floor on any discretization error: with
+/// FD4 the observed order collapses once the error reaches it (on the rule's boundary, `edge_amplitude =
+/// BOX_RULE_EDGE`, about 3e-5 at n = 128). Choose `L` so that this is below the target accuracy; `Spec::validate`
+/// only enforces `BOX_RULE_EDGE`, and [`crate::disc::Schrodinger`] (a general operator) checks nothing.
+pub fn edge_amplitude(omega: f64, l: f64, a_max: f64, s: f64) -> f64 {
+    let free = 0.5 * l - a_max.abs();
+    let w = s.abs().max(1.0 / s.abs());
+    if free <= 0.0 || !w.is_finite() {
+        return 1.0;
+    }
+    (-omega * free * free / (2.0 * w * w)).exp()
+}
 
 /// The specification of a case-1 run.
 #[derive(Clone, Debug, PartialEq)]
@@ -102,7 +124,10 @@ impl<const D: usize> Spec<D> {
         }
         let amax = self.a.iter().fold(0.0f64, |m, v| m.max(v.abs()));
         let free = self.l - 2.0 * amax;
-        if !(free > 0.0 && self.omega * free * free >= 75.0) {
+        // omega free^2 >= 75, that is an edge amplitude <= exp(-75/8) (rounding margin for the boundary case)
+        if !(free > 0.0
+            && edge_amplitude(self.omega, self.l, amax, 1.0) <= BOX_RULE_EDGE * (1.0 + 1e-12))
+        {
             return Err(PdeLocalError::Invalid(
                 "tdse_harmonic: the box rule omega (L - 2 max|a|)^2 >= 75 fails",
             ));

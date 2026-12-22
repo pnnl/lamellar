@@ -332,3 +332,32 @@ fn output_times_must_be_multiples_of_dt() {
     ));
     let _ = c64::zero();
 }
+
+/// `TimeOpts::output_times` gives exact multiples of dt that `run` accepts, and refuses a spacing that is not one.
+#[test]
+fn output_times_helper() {
+    let opts = TimeOpts::crank_nicolson(0.1);
+    let t = opts.output_times(1.2, 4).unwrap();
+    assert_eq!(t.len(), 5);
+    assert_eq!(t[0], 0.0);
+    for (k, &tk) in t.iter().enumerate() {
+        assert_eq!(tk, 3.0 * k as f64 * 0.1);
+    }
+    assert!(opts.output_times(1.25, 4).is_err());
+    assert!(opts.output_times(0.0, 4).is_err());
+    let mut prob = UnitaryProblem::new(Chain::new(8));
+    let mut integ = Integrator::<c64>::new(opts, 8).unwrap();
+    let mut m = Jacobi::new(&integ.theta_system(prob.generator())).unwrap();
+    let mut u = packet(8);
+    let o = integ
+        .run(
+            &mut prob,
+            &mut m,
+            &mut SerialComm,
+            &mut u,
+            &t,
+            |_, _, _, _| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(o.result.step, 12);
+}

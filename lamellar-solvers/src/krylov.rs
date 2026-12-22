@@ -394,7 +394,8 @@ pub struct KrylovCounts {
     pub steps: Vec<f64>,
     /// `|psi(0)|` as seen by the first step
     pub norm0: Option<f64>,
-    /// [`Evolution::Unitary`]: maximum over the steps of `| |psi| - norm0 |`
+    /// [`Evolution::Unitary`]: maximum over the steps of `| |psi| - norm0 |`, absolute (the relative drift is
+    /// `max_norm_drift / norm0`)
     pub max_norm_drift: f64,
 }
 

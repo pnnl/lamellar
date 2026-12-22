@@ -18,7 +18,6 @@ use lamellar_pde::report::{CaseReport, rel_diff};
 use lamellar_pde::stencil::FdOrder;
 use lamellar_solvers::comm::TeamComm;
 use lamellar_solvers::krylov::{self, KrylovOpts};
-use lamellar_solvers::layout::DistOperator;
 use std::time::Instant;
 
 fn run(world: &LamellarWorld, n: u64, order: FdOrder, n_out: usize) -> Result<CaseReport, String> {

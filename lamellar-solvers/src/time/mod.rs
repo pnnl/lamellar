@@ -192,6 +192,21 @@ impl TimeOpts {
     pub fn crank_nicolson(dt: f64) -> Self {
         Self::new(Scheme::Theta { theta: 0.5 }, dt)
     }
+    /// The output times `0, t_end / n_out, ..., t_end` as exact multiples of `dt` (`k s dt` with `s` the whole number
+    /// of steps per output), for [`Integrator::run`]. `InvalidInput`-style message if `t_end / n_out` is not a
+    /// multiple of `dt` (to 1e-9 relative), or for a non-positive or non-finite `t_end`, or `n_out = 0`.
+    pub fn output_times(&self, t_end: f64, n_out: usize) -> Result<Vec<f64>, &'static str> {
+        if !(t_end.is_finite() && t_end > 0.0 && n_out > 0 && self.dt.is_finite() && self.dt > 0.0)
+        {
+            return Err("output_times needs t_end > 0, n_out > 0 and a positive dt");
+        }
+        let per = t_end / n_out as f64 / self.dt;
+        if per.round() < 1.0 || (per - per.round()).abs() > 1e-9 * per {
+            return Err("output_times: t_end / n_out must be a multiple of dt");
+        }
+        let s = per.round();
+        Ok((0..=n_out).map(|k| s * k as f64 * self.dt).collect())
+    }
     /// Set [`Self::inner`].
     #[must_use]
     pub fn with_inner(mut self, v: LinearOpts) -> Self {
@@ -325,9 +340,11 @@ pub struct TimeCounts {
     pub inner_iters: u64,
     /// the largest inner iteration count of a step
     pub max_inner_iters: u64,
-    /// `|u|` at the start (with the norm monitor)
+    /// `|u|` at the start (with the norm monitor; for [`Integrator::run_second_order`] the energy
+    /// `(|v|^2 + <u, K u>) / 2`)
     pub norm0: Option<f64>,
-    /// maximum over the steps of `| |u| - norm0 |` (with the norm monitor)
+    /// maximum over the steps of `| |u| - norm0 |` (with the norm monitor; the energy's for
+    /// [`Integrator::run_second_order`]), absolute (the relative drift is `max_norm_drift / norm0`)
     pub max_norm_drift: f64,
 }
 

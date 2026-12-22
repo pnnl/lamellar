@@ -4,7 +4,7 @@
 //!   field views, [`grid::gather_grid`].
 //! - [`bc`]: Dirichlet boundary data (homogeneous, functions) and the affine split.
 //! - `halo` (feature `lamellar`): `GridHalo`, the one-sided pack/publish/pull halo exchange with registered ghost
-//!   buffers, two slots, team-barrier (default) or neighbour-flag synchronization.
+//!   buffers, two slots, `HaloSync::TeamBarrier` (default) or neighbour-flag synchronization.
 //! - [`stencil`]: the [`stencil::Stencil`] trait, [`stencil::Taps`], [`stencil::Laplacian`] (FD2, FD4), and
 //!   [`stencil::StencilOperator`], a `LinearOperator<S>` with `Error = Infallible`, bitwise equal to the serial
 //!   operator on every decomposition.
