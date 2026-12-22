@@ -1,0 +1,1023 @@
+//! Distributed tall-skinny QR (TSQR) and SVD of a matrix distributed by contiguous rows, generic over the
+//! [`Scalar`] `f64` / [`c64`](crate::c64).
+//!
+//! # Algorithm
+//!
+//! - **Leaves.** Each PE splits its rows into leaves of `chunk_rows` rows (the last one shorter; a PE with no rows has
+//!   one empty leaf whose R is the `n x n` zero matrix) and factors each leaf by Householder QR, sequentially inside
+//!   a leaf; with `par` the leaves run on the caller's rayon pool. `chunk_rows` depends on `n` only, never on the
+//!   thread count.
+//! - **Tree.** The leaf R factors (`n x n`, zero rows padded) are merged by a **binary tree in a canonical order**:
+//!   inside each PE over its leaves, then over the PE roots in PE order. At every level nodes `(0, 1), (2, 3), ...` are
+//!   merged with the lower-numbered one on top; an odd last node is carried up unchanged. Two full nodes merge by the
+//!   structured triangle merge; a node with fewer than `n` rows below it (a short leaf or PE, or an empty PE) merges by
+//!   a dense QR of the real rows only, so the padding rows never enter a reflector (the thin Q of a rank-deficient
+//!   matrix stays orthonormal).
+//! - **Transport.** The PE roots are all-gathered through [`Comm::allreduce_sum`] of a zero-padded buffer of
+//!   `P (n (n + 1) / 2` scalars + 1 word) (every slot has one nonzero contribution, so the sum is exact in any order;
+//!   the extra word is the PE's row count `min(rows, n)`), and
+//!   **every PE merges the PE-level tree from the gathered buffer only**, its own slot included. `R` is therefore
+//!   bitwise identical on every PE, and so are the singular values and `V` of [`tall_svd`], which every PE computes
+//!   from `R` itself.
+//! - **Q.** Implicit: the leaf reflectors (in the consumed block), the local tree and this PE's path of the PE-level
+//!   tree. [`TsqrFactors::form_q`], [`TsqrFactors::apply_q`] are local; [`TsqrFactors::apply_qh`] needs one
+//!   all-reduce of `n k` scalars.
+//!
+//! # Cost and envelope (transport A)
+//!
+//! The gather moves `P n (n + 1) / 2` scalars per PE, and every PE runs all `P - 1` PE-level merges (`O(P n^3)` flops
+//! per PE, about `(2/3) n^3` real or `(8/3) n^3` complex each). Comfortable: `n <= 64` at `P <= 512`, `n <= 128` at
+//! `P <= 256`. Beyond [`TsqrOpts::gather_max_words`] (default `2^24` f64 words, 128 MiB per PE) the entry points return
+//! `Unsupported` on every PE before any exchange; `n = 256` complex is beyond it from `P = 256`.
+//!
+//! # Determinism
+//!
+//! Tier 1: bitwise identical for a fixed PE count, row split and `chunk_rows`, whatever the thread count, `par`, run
+//! or backend. Tier 2: across PE counts and row splits the results agree to the backward-error bounds (they are
+//! independent of `P` for `P <= m / n`).
+
+#![forbid(unsafe_code)]
+
+mod tree;
+
+use crate::comm::{Comm, CommError, check_agreement};
+use crate::dense::householder::{geqr2, leaf_apply_q, leaf_apply_qh, leaf_r};
+use crate::dense::{DenseError, Mat, MatRef, SvdOpts, UNIT_ROUNDOFF, svd};
+use crate::error::{SolverError, agree};
+use crate::layout::{DistOperator, agree_entry};
+use crate::outcome::Outcome;
+use crate::scalar::Scalar;
+use std::convert::Infallible;
+use std::fmt;
+use std::ops::Range;
+use std::time::Instant;
+use tree::Tree;
+
+#[cfg(feature = "rayon")]
+use rayon::prelude::*;
+
+/// The failures of the TSQR family.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum TsqrFailure {
+    /// A NaN or infinite value in the input or in R.
+    NonFinite {
+        /// where
+        what: &'static str,
+    },
+    /// A local dense kernel failed (on every PE alike: its input is replicated).
+    Dense(DenseError),
+}
+
+impl fmt::Display for TsqrFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            TsqrFailure::NonFinite { what } => write!(f, "tsqr: non-finite value in the {what}"),
+            TsqrFailure::Dense(e) => write!(f, "tsqr: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for TsqrFailure {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            TsqrFailure::Dense(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+/// Errors of the TSQR entry points.
+pub type TsqrError = SolverError<Infallible, TsqrFailure>;
+
+fn dense_err(e: DenseError) -> TsqrError {
+    SolverError::Method(TsqrFailure::Dense(e))
+}
+
+/// Options of the TSQR entry points.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TsqrOpts {
+    /// Rows per leaf. 0 (default) = auto: `max(4 n, 2048)` rounded up to a multiple of 64. Part of the tier-1
+    /// configuration (recorded in [`TsqrCounts::chunk_rows`]).
+    pub chunk_rows: usize,
+    /// Factor the leaves on the caller's rayon pool (default true). Does not change results.
+    pub par: bool,
+    /// The largest all-gather, in f64 words per PE, before `Unsupported` (default `2^24`).
+    pub gather_max_words: usize,
+}
+
+impl Default for TsqrOpts {
+    fn default() -> Self {
+        Self {
+            chunk_rows: 0,
+            par: true,
+            gather_max_words: 1 << 24,
+        }
+    }
+}
+
+impl TsqrOpts {
+    /// The defaults.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Set `chunk_rows`.
+    #[must_use]
+    pub fn with_chunk_rows(mut self, v: usize) -> Self {
+        self.chunk_rows = v;
+        self
+    }
+    /// Set `par`.
+    #[must_use]
+    pub fn with_par(mut self, v: bool) -> Self {
+        self.par = v;
+        self
+    }
+    /// Set `gather_max_words`.
+    #[must_use]
+    pub fn with_gather_max_words(mut self, v: usize) -> Self {
+        self.gather_max_words = v;
+        self
+    }
+    /// `chunk_rows` 0 (auto) or in `1..=2^31`, `gather_max_words >= 1`. The `P n (n + 1) / 2` limit is checked by the
+    /// entry points (`Unsupported`).
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.chunk_rows > 1 << 31 {
+            return Err("TsqrOpts: chunk_rows above 2^31");
+        }
+        if self.gather_max_words == 0 {
+            return Err("TsqrOpts: gather_max_words must be at least 1");
+        }
+        Ok(())
+    }
+    /// The leaf size used for `n` columns.
+    pub fn chunk_rows_for(&self, n: usize) -> usize {
+        if self.chunk_rows > 0 {
+            self.chunk_rows
+        } else {
+            (4 * n).max(2048).div_ceil(64) * 64
+        }
+    }
+}
+
+/// Deterministic counters of a TSQR (identical on every PE except the per-PE leaf counts; tier 1).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct TsqrCounts {
+    /// PEs.
+    pub pes: u64,
+    /// Rows per leaf.
+    pub chunk_rows: u64,
+    /// Leaves on this PE.
+    pub leaves_local: u64,
+    /// Merges of this PE's leaf tree.
+    pub merges_local: u64,
+    /// Merges of the PE-level tree (run on every PE).
+    pub merges_tree: u64,
+    /// f64 words of the all-gather.
+    pub gathered_words: u64,
+    /// Jacobi sweeps of the small SVD ([`tall_svd`]; 0 otherwise).
+    pub svd_sweeps: u64,
+}
+
+impl TsqrCounts {
+    /// Field-by-field equality.
+    pub fn bitwise_eq(&self, other: &Self) -> bool {
+        self == other
+    }
+}
+
+/// Seconds on this PE (informational).
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct TsqrTimings {
+    /// Leaf factorizations.
+    pub leaves: f64,
+    /// The local leaf tree.
+    pub local_tree: f64,
+    /// The all-gather (and the entry agreements).
+    pub gather: f64,
+    /// The PE-level tree.
+    pub tree: f64,
+    /// The small SVD.
+    pub svd: f64,
+    /// Forming Q or U.
+    pub form_q: f64,
+}
+
+/// Statistics of a TSQR entry point.
+#[derive(Clone, Debug, Default)]
+#[non_exhaustive]
+pub struct TsqrStats {
+    /// Deterministic counters.
+    pub counts: TsqrCounts,
+    /// This PE's seconds.
+    pub timings: TsqrTimings,
+}
+
+// ------------------------------------------------------------------------------------------------ matrices
+
+/// A tall matrix distributed by contiguous rows: this PE holds rows `range` (global indices) of a `global_rows x
+/// cols` matrix, row-major. Over the PEs the ranges form a partition of `0..global_rows` in rank order (checked by
+/// the collective entry points).
+#[derive(Clone, Debug)]
+pub struct DistTallMat<S> {
+    global_rows: u64,
+    cols: usize,
+    range: Range<u64>,
+    data: Vec<S>,
+}
+
+fn check_local(
+    global_rows: u64,
+    range: &Range<u64>,
+    cols: usize,
+    len: usize,
+) -> Result<(), DenseError> {
+    if range.start > range.end || range.end > global_rows {
+        return Err(DenseError::InvalidInput(
+            "rows: the range must lie inside 0..global_rows",
+        ));
+    }
+    let need = (range.end - range.start) as usize * cols;
+    if len != need {
+        return Err(DenseError::Shape {
+            what: "local block",
+            expected: need as u64,
+            got: len as u64,
+        });
+    }
+    Ok(())
+}
+
+impl<S: Scalar> DistTallMat<S> {
+    /// This PE's block (`data.len() == range.len() * cols`). Local; the layout is checked collectively by the entry
+    /// points.
+    pub fn from_local(
+        global_rows: u64,
+        range: Range<u64>,
+        cols: usize,
+        data: Vec<S>,
+    ) -> Result<Self, DenseError> {
+        check_local(global_rows, &range, cols, data.len())?;
+        Ok(Self {
+            global_rows,
+            cols,
+            range,
+            data,
+        })
+    }
+    /// This PE's block as a matrix view.
+    pub fn local(&self) -> MatRef<'_, S> {
+        MatRef::raw(self.local_rows(), self.cols, &self.data)
+    }
+    /// This PE's block, mutable (row-major).
+    pub fn local_mut(&mut self) -> &mut [S] {
+        &mut self.data
+    }
+    /// Columns.
+    pub fn cols(&self) -> usize {
+        self.cols
+    }
+    /// Global rows.
+    pub fn global_rows(&self) -> u64 {
+        self.global_rows
+    }
+    /// This PE's rows.
+    pub fn rows(&self) -> Range<u64> {
+        self.range.clone()
+    }
+    /// Rows on this PE.
+    pub fn local_rows(&self) -> usize {
+        (self.range.end - self.range.start) as usize
+    }
+    /// The block, by value.
+    pub fn into_local(self) -> Vec<S> {
+        self.data
+    }
+    /// A borrowed view.
+    pub fn as_tall_ref(&self) -> TallRef<'_, S> {
+        TallRef {
+            global_rows: self.global_rows,
+            cols: self.cols,
+            range: self.range.clone(),
+            data: &self.data,
+        }
+    }
+}
+
+impl<S> DistOperator for DistTallMat<S> {
+    fn global_len(&self) -> u64 {
+        self.global_rows
+    }
+    fn local_range(&self) -> Range<u64> {
+        self.range.clone()
+    }
+}
+
+/// A borrowed tall matrix (for example a block method's `local_len x b` row-major block).
+#[derive(Clone, Debug)]
+pub struct TallRef<'a, S> {
+    global_rows: u64,
+    cols: usize,
+    range: Range<u64>,
+    data: &'a [S],
+}
+
+impl<'a, S: Scalar> TallRef<'a, S> {
+    /// As [`DistTallMat::from_local`], borrowed.
+    pub fn new(
+        global_rows: u64,
+        range: Range<u64>,
+        cols: usize,
+        data: &'a [S],
+    ) -> Result<Self, DenseError> {
+        check_local(global_rows, &range, cols, data.len())?;
+        Ok(Self {
+            global_rows,
+            cols,
+            range,
+            data,
+        })
+    }
+}
+
+impl<S> DistOperator for TallRef<'_, S> {
+    fn global_len(&self) -> u64 {
+        self.global_rows
+    }
+    fn local_range(&self) -> Range<u64> {
+        self.range.clone()
+    }
+}
+
+// ------------------------------------------------------------------------------------------------ factors
+
+/// The TSQR of a [`DistTallMat`]: `R` (replicated) and the implicit `Q` of this PE's rows.
+#[derive(Clone, Debug)]
+pub struct TsqrFactors<S> {
+    n: usize,
+    global_rows: u64,
+    range: Range<u64>,
+    chunk: usize,
+    /// the factored block (reflector vectors below the diagonals of the leaves)
+    data: Vec<S>,
+    leaf_taus: Vec<Vec<S>>,
+    local_tree: Tree<S>,
+    /// this PE's `n x n` block of the PE-level tree's Q
+    x_pe: Vec<S>,
+    r: Mat<S>,
+}
+
+impl<S: Scalar> TsqrFactors<S> {
+    /// `R` (`n x n`, upper triangular, real diagonal of either sign), bitwise identical on every PE.
+    pub fn r(&self) -> &Mat<S> {
+        &self.r
+    }
+    /// Columns.
+    pub fn cols(&self) -> usize {
+        self.n
+    }
+    /// Rows on this PE.
+    pub fn local_rows(&self) -> usize {
+        (self.range.end - self.range.start) as usize
+    }
+
+    fn leaf_rows(&self, l: usize) -> usize {
+        let lr = self.local_rows();
+        (lr - (l * self.chunk).min(lr)).min(self.chunk)
+    }
+
+    /// `out (local_rows x kk) = this PE's rows of Q C`, for the replicated `n x kk` matrix `c` (row-major).
+    fn apply_q_raw(&self, c: &[S], kk: usize, out: &mut [S], par: bool) {
+        let n = self.n;
+        // the root matrix of this PE's leaf tree: X_pe C
+        let mut root = vec![S::zero(); n * kk];
+        for i in 0..n {
+            for l in 0..n {
+                let x = self.x_pe[i * n + l];
+                for j in 0..kk {
+                    root[i * kk + j] += x * c[l * kk + j];
+                }
+            }
+        }
+        let ys = self.local_tree.down_all(root, n, kk);
+        if self.local_rows() == 0 {
+            return;
+        }
+        let chunk = self.chunk;
+        let work = |(l, blk): (usize, &mut [S])| {
+            let k = self.leaf_rows(l);
+            let v = &self.data[l * chunk * n..(l * chunk + k) * n];
+            leaf_apply_q(v, &self.leaf_taus[l], k, n, &ys[l], kk, blk);
+        };
+        for_each_chunk(out, chunk * kk, par, work);
+    }
+
+    /// This PE's rows of the explicit thin `Q` (`local_rows x n`). Local.
+    pub fn form_q(&self) -> Result<DistTallMat<S>, TsqrError> {
+        let mut out = vec![S::zero(); self.local_rows() * self.n];
+        self.form_q_into(&mut out)?;
+        DistTallMat::from_local(self.global_rows, self.range.clone(), self.n, out)
+            .map_err(dense_err)
+    }
+
+    /// [`Self::form_q`] into a caller buffer of `local_rows * n` scalars. Local.
+    pub fn form_q_into(&self, out: &mut [S]) -> Result<(), TsqrError> {
+        let n = self.n;
+        if out.len() != self.local_rows() * n {
+            return Err(SolverError::Shape {
+                what: "q block",
+                expected: (self.local_rows() * n) as u64,
+                got: out.len() as u64,
+            });
+        }
+        let id = Mat::<S>::identity(n);
+        self.apply_q_raw(id.as_slice(), n, out, true);
+        Ok(())
+    }
+
+    /// This PE's rows of `Q C` (`local_rows x kk`) for a replicated `n x kk` matrix `c`. Local.
+    pub fn apply_q(&self, c: MatRef<'_, S>, out: &mut [S]) -> Result<(), TsqrError> {
+        if c.rows() != self.n {
+            return Err(SolverError::Shape {
+                what: "c rows",
+                expected: self.n as u64,
+                got: c.rows() as u64,
+            });
+        }
+        let kk = c.cols();
+        if out.len() != self.local_rows() * kk {
+            return Err(SolverError::Shape {
+                what: "apply_q output",
+                expected: (self.local_rows() * kk) as u64,
+                got: out.len() as u64,
+            });
+        }
+        let cm = c.to_mat();
+        self.apply_q_raw(cm.as_slice(), kk, out, true);
+        Ok(())
+    }
+
+    /// **Collective.** `Q^H B` (`n x kk`, replicated, bitwise identical on every PE) for a distributed `B` with this
+    /// PE's `local_rows x kk` block `b`: one all-reduce of `n kk` scalars in the fixed PE order, after an agreement
+    /// on the shapes.
+    pub fn apply_qh<C: Comm + ?Sized>(
+        &self,
+        comm: &mut C,
+        b: MatRef<'_, S>,
+    ) -> Result<Mat<S>, TsqrError> {
+        let n = self.n;
+        let kk = b.cols();
+        let local: Result<(), TsqrError> = if b.rows() != self.local_rows() {
+            Err(SolverError::Shape {
+                what: "apply_qh rows",
+                expected: self.local_rows() as u64,
+                got: b.rows() as u64,
+            })
+        } else {
+            Ok(())
+        };
+        agree(comm, local, false)?;
+        check_agreement(comm, &[kk as u64]).map_err(disagree)?;
+        // Y_pe = Q_loc^H B (leaves, then up the local tree)
+        let nl = self.leaf_taus.len();
+        let mut ys: Vec<Vec<S>> = Vec::with_capacity(nl);
+        for l in 0..nl {
+            let k = self.leaf_rows(l);
+            let lo = l * self.chunk;
+            let v = &self.data[lo * n..(lo + k) * n];
+            let blk = b_rows(&b, lo, k);
+            let bl = MatRef::from_slice(k, kk, &blk).map_err(dense_err)?;
+            ys.push(leaf_apply_qh(v, &self.leaf_taus[l], k, n, bl, kk));
+        }
+        let y = self.local_tree.up_all(ys, n, kk);
+        // Z = X_pe^H Y_pe, summed over the PEs
+        let mut z = vec![S::zero(); n * kk];
+        for i in 0..n {
+            for l in 0..n {
+                let x = self.x_pe[l * n + i].conj();
+                for j in 0..kk {
+                    z[i * kk + j] += x * y[l * kk + j];
+                }
+            }
+        }
+        let mut w = Vec::with_capacity(n * kk * S::WORDS);
+        crate::scalar::push_words(&z, &mut w);
+        comm.allreduce_sum(&mut w)?;
+        crate::scalar::from_words_into(&w, &mut z);
+        Mat::from_row_major(n, kk, z).map_err(dense_err)
+    }
+}
+
+/// Rows `lo..lo + k` of a view, copied contiguously.
+fn b_rows<S: Scalar>(b: &MatRef<'_, S>, lo: usize, k: usize) -> Vec<S> {
+    let mut v = Vec::with_capacity(k * b.cols());
+    for i in lo..lo + k {
+        v.extend_from_slice(b.row(i));
+    }
+    v
+}
+
+fn disagree(e: CommError) -> TsqrError {
+    match e {
+        CommError::Disagreement { .. } => {
+            SolverError::InvalidInput("tsqr: the column count or the options differ between PEs")
+        }
+        e => SolverError::from(e),
+    }
+}
+
+/// Run `work((index, chunk))` over the chunks of `data` (chunk length `len`, at least one element each), in
+/// parallel with `par` (and the `rayon` feature).
+fn for_each_chunk<S: Send>(
+    data: &mut [S],
+    len: usize,
+    par: bool,
+    work: impl Fn((usize, &mut [S])) + Sync + Send,
+) {
+    if data.is_empty() || len == 0 {
+        return;
+    }
+    #[cfg(feature = "rayon")]
+    if par {
+        data.par_chunks_mut(len).enumerate().for_each(work);
+        return;
+    }
+    let _ = par;
+    data.chunks_mut(len).enumerate().for_each(work);
+}
+
+/// `map(index, chunk)` over the chunks of `data`, results in chunk order.
+fn map_chunks<S: Send, T: Send>(
+    data: &mut [S],
+    len: usize,
+    par: bool,
+    f: impl Fn(usize, &mut [S]) -> T + Sync + Send,
+) -> Vec<T> {
+    if data.is_empty() || len == 0 {
+        return Vec::new();
+    }
+    #[cfg(feature = "rayon")]
+    if par {
+        return data
+            .par_chunks_mut(len)
+            .enumerate()
+            .map(|(i, c)| f(i, c))
+            .collect();
+    }
+    let _ = par;
+    data.chunks_mut(len)
+        .enumerate()
+        .map(|(i, c)| f(i, c))
+        .collect()
+}
+
+// ------------------------------------------------------------------------------------------------ entry points
+
+/// The first agreement: options, shape, finiteness, the gather limit and the layout; then the column count and the
+/// options agreed exactly. Returns the leaf size.
+fn entry<S: Scalar, C: Comm + ?Sized, O: DistOperator + ?Sized>(
+    comm: &mut C,
+    a: &O,
+    cols: usize,
+    data: &[S],
+    opts: &TsqrOpts,
+) -> Result<usize, TsqrError> {
+    let np = comm.size();
+    let t = cols * (cols + 1) / 2;
+    let local: Result<(), TsqrError> = (|| {
+        opts.validate().map_err(SolverError::InvalidOpts)?;
+        if cols == 0 {
+            return Err(SolverError::InvalidInput("tsqr: zero columns"));
+        }
+        if np.saturating_mul(t.saturating_mul(S::WORDS) + 1) > opts.gather_max_words {
+            return Err(SolverError::Unsupported(
+                "tsqr: the all-gather of P n (n + 1) / 2 scalars exceeds gather_max_words",
+            ));
+        }
+        if !data.iter().all(|x| x.is_finite()) {
+            return Err(SolverError::Method(TsqrFailure::NonFinite {
+                what: "input",
+            }));
+        }
+        Ok(())
+    })();
+    let _partition = agree_entry(comm, local, a)?;
+    let chunk = opts.chunk_rows_for(cols);
+    check_agreement(
+        comm,
+        &[cols as u64, chunk as u64, opts.gather_max_words as u64],
+    )
+    .map_err(disagree)?;
+    Ok(chunk)
+}
+
+/// The leaf roots of this PE -> (the local tree, its root), then the gather and the PE-level tree. Returns
+/// `(local tree, R, x_pe, counts)`.
+#[allow(clippy::type_complexity)]
+fn reduce<S: Scalar, C: Comm + ?Sized>(
+    comm: &mut C,
+    leaf_rs: Vec<(Vec<S>, usize)>,
+    n: usize,
+    keep_q: bool,
+    stats: &mut TsqrStats,
+) -> Result<(Tree<S>, Mat<S>, Vec<S>), TsqrError> {
+    let (me, np) = (comm.rank(), comm.size());
+    let t0 = Instant::now();
+    let nleaves = leaf_rs.len();
+    let (pe_root, pe_k, local_tree) = Tree::reduce(leaf_rs, n, |_, _| keep_q);
+    stats.counts.leaves_local = nleaves as u64;
+    stats.counts.merges_local = nleaves.saturating_sub(1) as u64;
+    stats.timings.local_tree = t0.elapsed().as_secs_f64();
+    // all-gather of the packed upper triangles, each followed by its row count
+    let t1 = Instant::now();
+    let tw = n * (n + 1) / 2 * S::WORDS + 1;
+    let mut buf = vec![0.0f64; np * tw];
+    pack_upper(&pe_root, n, &mut buf[me * tw..(me + 1) * tw - 1]);
+    buf[(me + 1) * tw - 1] = pe_k as f64;
+    comm.allreduce_sum(&mut buf)?;
+    stats.counts.gathered_words = buf.len() as u64;
+    stats.timings.gather += t1.elapsed().as_secs_f64();
+    // the PE-level tree from the gathered buffer only (N2), keeping this PE's path
+    let t2 = Instant::now();
+    let roots: Vec<(Vec<S>, usize)> = (0..np)
+        .map(|p| {
+            let k = buf[(p + 1) * tw - 1];
+            (
+                unpack_upper(&buf[p * tw..(p + 1) * tw - 1], n),
+                // a count from the buffer: an integer below n by construction (clamped for safety)
+                if k >= 0.0 { (k as usize).min(n) } else { 0 },
+            )
+        })
+        .collect();
+    let path = tree::path_of(me, np);
+    let (r, _, global) = Tree::reduce(roots, n, |level, k| keep_q && path.get(level) == Some(&k));
+    stats.counts.merges_tree = np.saturating_sub(1) as u64;
+    if !r.iter().all(|x| x.is_finite()) {
+        return Err(SolverError::Method(TsqrFailure::NonFinite {
+            what: "R factor",
+        }));
+    }
+    let x_pe = if keep_q {
+        global.down_one(me, n)
+    } else {
+        Vec::new()
+    };
+    stats.timings.tree = t2.elapsed().as_secs_f64();
+    Ok((
+        local_tree,
+        Mat::from_row_major(n, n, r).map_err(dense_err)?,
+        x_pe,
+    ))
+}
+
+fn pack_upper<S: Scalar>(r: &[S], n: usize, out: &mut [f64]) {
+    let mut o = 0;
+    for i in 0..n {
+        for j in i..n {
+            r[i * n + j].to_words(&mut out[o..o + S::WORDS]);
+            o += S::WORDS;
+        }
+    }
+}
+
+fn unpack_upper<S: Scalar>(w: &[f64], n: usize) -> Vec<S> {
+    let mut r = vec![S::zero(); n * n];
+    let mut o = 0;
+    for i in 0..n {
+        for j in i..n {
+            r[i * n + j] = S::from_words(&w[o..o + S::WORDS]);
+            o += S::WORDS;
+        }
+    }
+    r
+}
+
+fn new_stats(np: usize, chunk: usize) -> TsqrStats {
+    let mut st = TsqrStats::default();
+    st.counts.pes = np as u64;
+    st.counts.chunk_rows = chunk as u64;
+    st
+}
+
+/// The leaf factorizations of a block in place: (the leaf R factors with their row counts, the leaf taus). A PE
+/// without rows has one empty leaf (a zero R with row count 0, N4).
+#[allow(clippy::type_complexity)]
+fn factor_leaves<S: Scalar>(
+    data: &mut [S],
+    n: usize,
+    chunk: usize,
+    par: bool,
+) -> (Vec<(Vec<S>, usize)>, Vec<Vec<S>>) {
+    let res = map_chunks(data, chunk * n, par, |_, blk| {
+        let k = blk.len() / n;
+        let taus = geqr2(blk, k, n);
+        ((leaf_r(blk, k, n), k.min(n)), taus)
+    });
+    if res.is_empty() {
+        return (vec![(vec![S::zero(); n * n], 0)], vec![Vec::new()]);
+    }
+    res.into_iter().unzip()
+}
+
+/// **Collective.** The TSQR of `a` (consumed: its storage holds the Householder vectors). `R` is bitwise identical on
+/// every PE. See the [module documentation](self).
+pub fn tsqr<S: Scalar, C: Comm + ?Sized>(
+    comm: &mut C,
+    a: DistTallMat<S>,
+    opts: &TsqrOpts,
+) -> Result<Outcome<TsqrFactors<S>, TsqrStats>, TsqrError> {
+    let t0 = Instant::now();
+    let chunk = entry(comm, &a, a.cols, &a.data, opts)?;
+    factor(comm, a, chunk, opts, t0).map_err(|(e, _)| e)
+}
+
+/// After the entry agreement: the factorization. On an error the (partly factored) block is handed back.
+fn factor<S: Scalar, C: Comm + ?Sized>(
+    comm: &mut C,
+    a: DistTallMat<S>,
+    chunk: usize,
+    opts: &TsqrOpts,
+    t0: Instant,
+) -> Result<Outcome<TsqrFactors<S>, TsqrStats>, (TsqrError, Vec<S>)> {
+    let mut stats = new_stats(comm.size(), chunk);
+    stats.timings.gather = t0.elapsed().as_secs_f64();
+    let n = a.cols;
+    let DistTallMat {
+        global_rows,
+        range,
+        mut data,
+        ..
+    } = a;
+    let t1 = Instant::now();
+    let (leaf_rs, leaf_taus) = factor_leaves(&mut data, n, chunk, opts.par);
+    stats.timings.leaves = t1.elapsed().as_secs_f64();
+    let (local_tree, r, x_pe) = match reduce(comm, leaf_rs, n, true, &mut stats) {
+        Ok(v) => v,
+        Err(e) => return Err((e, data)),
+    };
+    Ok(Outcome::new(
+        TsqrFactors {
+            n,
+            global_rows,
+            range,
+            chunk,
+            data,
+            leaf_taus,
+            local_tree,
+            x_pe,
+            r,
+        },
+        stats,
+        false,
+    ))
+}
+
+/// **Collective.** `R` only, from a borrowed block (one leaf copied at a time per worker).
+pub fn tsqr_r<S: Scalar, C: Comm + ?Sized>(
+    comm: &mut C,
+    a: TallRef<'_, S>,
+    opts: &TsqrOpts,
+) -> Result<Outcome<Mat<S>, TsqrStats>, TsqrError> {
+    let t0 = Instant::now();
+    let chunk = entry(comm, &a, a.cols, a.data, opts)?;
+    let mut stats = new_stats(comm.size(), chunk);
+    stats.timings.gather = t0.elapsed().as_secs_f64();
+    let n = a.cols;
+    let t1 = Instant::now();
+    let nl = a.data.len().div_ceil(chunk * n);
+    let leaf = |l: usize| {
+        let lo = l * chunk * n;
+        let hi = (lo + chunk * n).min(a.data.len());
+        let mut blk = a.data[lo..hi].to_vec();
+        let k = blk.len() / n;
+        geqr2(&mut blk, k, n);
+        (leaf_r(&blk, k, n), k.min(n))
+    };
+    #[cfg(feature = "rayon")]
+    let mut leaf_rs: Vec<(Vec<S>, usize)> = if opts.par {
+        (0..nl).into_par_iter().map(leaf).collect()
+    } else {
+        (0..nl).map(leaf).collect()
+    };
+    #[cfg(not(feature = "rayon"))]
+    let mut leaf_rs: Vec<(Vec<S>, usize)> = (0..nl).map(leaf).collect();
+    if leaf_rs.is_empty() {
+        leaf_rs.push((vec![S::zero(); n * n], 0));
+    }
+    stats.timings.leaves = t1.elapsed().as_secs_f64();
+    let (_, r, _) = reduce(comm, leaf_rs, n, false, &mut stats)?;
+    Ok(Outcome::new(r, stats, false))
+}
+
+/// **Collective.** The TSQR of `a` in place: on return `a` holds this PE's rows of the explicit thin `Q`, and the
+/// result is `R` (bitwise identical on every PE). Transient memory: one leaf per worker. On an argument error `a`
+/// is unchanged; on a later error (a non-finite `R`) it holds partial results.
+pub fn tsqr_inplace<S: Scalar, C: Comm + ?Sized>(
+    comm: &mut C,
+    a: &mut DistTallMat<S>,
+    opts: &TsqrOpts,
+) -> Result<Outcome<Mat<S>, TsqrStats>, TsqrError> {
+    let t00 = Instant::now();
+    let chunk = entry(comm, &*a, a.cols, &a.data, opts)?;
+    let tmp = DistTallMat {
+        global_rows: a.global_rows,
+        cols: a.cols,
+        range: a.range.clone(),
+        data: std::mem::take(&mut a.data),
+    };
+    let out = match factor(comm, tmp, chunk, opts, t00) {
+        Ok(o) => o,
+        Err((e, data)) => {
+            a.data = data;
+            return Err(e);
+        }
+    };
+    let Outcome {
+        result: mut f,
+        mut stats,
+        ..
+    } = out;
+    let t0 = Instant::now();
+    // Q in place, leaf by leaf: each worker copies its leaf's reflectors first
+    let n = f.n;
+    let ys = f.local_tree.down_all(f.x_pe.clone(), n, n);
+    let chunk = f.chunk;
+    let lr = f.local_rows();
+    let taus = std::mem::take(&mut f.leaf_taus);
+    let mut data = std::mem::take(&mut f.data);
+    if lr > 0 {
+        for_each_chunk(&mut data, chunk * n, opts.par, |(l, blk)| {
+            let k = blk.len() / n;
+            let v = blk.to_vec();
+            leaf_apply_q(&v, &taus[l], k, n, &ys[l], n, blk);
+        });
+    }
+    a.data = data;
+    stats.timings.form_q = t0.elapsed().as_secs_f64();
+    Ok(Outcome::new(f.r, stats, false))
+}
+
+// ------------------------------------------------------------------------------------------------ SVD
+
+/// Options of [`tall_svd`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct TallSvdOpts {
+    /// The TSQR options.
+    pub tsqr: TsqrOpts,
+    /// The small SVD of R (default: `compute_u = false`, `compute_v = true`).
+    pub svd: SvdOpts,
+    /// Keep `R` in the result (default false).
+    pub keep_r: bool,
+}
+
+impl Default for TallSvdOpts {
+    fn default() -> Self {
+        Self {
+            tsqr: TsqrOpts::default(),
+            svd: SvdOpts::default().with_compute_u(false),
+            keep_r: false,
+        }
+    }
+}
+
+impl TallSvdOpts {
+    /// The defaults.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Set the TSQR options.
+    #[must_use]
+    pub fn with_tsqr(mut self, v: TsqrOpts) -> Self {
+        self.tsqr = v;
+        self
+    }
+    /// Set the small-SVD options.
+    #[must_use]
+    pub fn with_svd(mut self, v: SvdOpts) -> Self {
+        self.svd = v;
+        self
+    }
+    /// Set `keep_r`.
+    #[must_use]
+    pub fn with_keep_r(mut self, v: bool) -> Self {
+        self.keep_r = v;
+        self
+    }
+    /// Both option sets valid.
+    pub fn validate(&self) -> Result<(), &'static str> {
+        self.tsqr.validate()?;
+        self.svd.validate()
+    }
+}
+
+/// The SVD of a tall matrix, `A = U diag(sigma) V^H`.
+#[derive(Clone, Debug)]
+#[non_exhaustive]
+pub struct TallSvd<S> {
+    /// The `n` singular values, descending; bitwise identical on every PE.
+    pub sigma: Vec<f64>,
+    /// `n x n`, columns in the order of `sigma`, replicated (with `svd.compute_v`).
+    pub v: Option<Mat<S>>,
+    /// This PE's rows of `U = Q U_R` (with `svd.compute_u`).
+    pub u: Option<DistTallMat<S>>,
+    /// `R` (with `keep_r`).
+    pub r: Option<Mat<S>>,
+    /// The global row count `m`.
+    pub global_rows: u64,
+}
+
+/// The numerical-rank threshold (no default: the caller states it).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum RankTol {
+    /// `sigma_i > rtol sigma_1`.
+    Relative(f64),
+    /// `sigma_i > atol`.
+    Absolute(f64),
+    /// `sigma_i > max(m, n) u sigma_1` (the LAPACK / `numpy.linalg.matrix_rank` rule).
+    Roundoff,
+}
+
+impl<S: Scalar> TallSvd<S> {
+    /// The numerical rank: the count of `sigma_i` above the threshold (0 if `sigma_1 = 0`). Local, deterministic.
+    pub fn rank(&self, tol: RankTol) -> usize {
+        let Some(&s1) = self.sigma.first() else {
+            return 0;
+        };
+        let n = self.sigma.len() as f64;
+        let thr = match tol {
+            RankTol::Relative(r) => r * s1,
+            RankTol::Absolute(a) => a,
+            RankTol::Roundoff => (self.global_rows as f64).max(n) * UNIT_ROUNDOFF * s1,
+        };
+        if s1 == 0.0 {
+            return 0;
+        }
+        self.sigma.iter().filter(|&&s| s > thr).count()
+    }
+
+    /// The null space `V[:, rank..]` (`n x (n - rank)`), or `None` without `V`.
+    pub fn null_space(&self, tol: RankTol) -> Option<Mat<S>> {
+        let v = self.v.as_ref()?;
+        let n = v.rows();
+        let r = self.rank(tol);
+        let mut out = Mat::zeros(n, n - r);
+        for i in 0..n {
+            for j in r..n {
+                out.as_mut_slice()[i * (n - r) + (j - r)] = v.get(i, j);
+            }
+        }
+        Some(out)
+    }
+}
+
+/// **Collective.** TSQR, then the SVD of `R` on every PE (redundant and bitwise identical, no further
+/// communication); `U = Q U_R` with `svd.compute_u`.
+pub fn tall_svd<S: Scalar, C: Comm + ?Sized>(
+    comm: &mut C,
+    a: DistTallMat<S>,
+    opts: &TallSvdOpts,
+) -> Result<Outcome<TallSvd<S>, TsqrStats>, TsqrError> {
+    let local = opts.validate().map_err(SolverError::InvalidOpts);
+    agree(comm, local, false)?;
+    let global_rows = a.global_rows;
+    let Outcome {
+        result: f,
+        mut stats,
+        ..
+    } = tsqr(comm, a, &opts.tsqr)?;
+    let t0 = Instant::now();
+    let small = svd(f.r.as_ref(), &opts.svd).map_err(dense_err)?;
+    stats.counts.svd_sweeps = small.sweeps as u64;
+    stats.timings.svd = t0.elapsed().as_secs_f64();
+    let t1 = Instant::now();
+    let u = match &small.u {
+        Some(ur) => {
+            let mut out = vec![S::zero(); f.local_rows() * f.n];
+            f.apply_q_raw(ur.as_slice(), f.n, &mut out, opts.tsqr.par);
+            Some(
+                DistTallMat::from_local(global_rows, f.range.clone(), f.n, out)
+                    .map_err(dense_err)?,
+            )
+        }
+        None => None,
+    };
+    stats.timings.form_q = t1.elapsed().as_secs_f64();
+    Ok(Outcome::new(
+        TallSvd {
+            sigma: small.sigma,
+            v: small.v,
+            u,
+            r: opts.keep_r.then(|| f.r.clone()),
+            global_rows,
+        },
+        stats,
+        false,
+    ))
+}

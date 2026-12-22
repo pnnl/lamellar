@@ -29,6 +29,15 @@
 //! - [`sparse`]: CSR matrices, and their distributed form.
 //! - [`error`] ([`SolverError`]) and [`outcome`] ([`Outcome`], [`Start`]): the shared error and return types.
 //!
+//! and dense linear algebra, generic over the [`Scalar`] `f64` / [`c64`]:
+//!
+//! - [`tsqr`]: distributed tall-skinny QR ([`tsqr::tsqr`], [`tsqr::tsqr_inplace`], [`tsqr::tsqr_r`]) and SVD
+//!   ([`tsqr::tall_svd`]) of a matrix distributed by rows, with numerical rank and null space.
+//! - [`dense`]: small row-major matrices ([`dense::Mat`], [`dense::MatRef`]) and local kernels: Householder QR,
+//!   one-sided Jacobi SVD, Hermitian eigenvalues and vectors.
+//! - [`entropy`]: von Neumann entropy, relative entropy (with a defined `+inf`), Bregman divergence, the
+//!   sector-block split, and entanglement spectra.
+//!
 //! # Quick start (serial)
 //!
 //! ```
@@ -149,8 +158,10 @@
 
 pub mod checkpoint;
 pub mod comm;
+pub mod dense;
 #[cfg(feature = "lamellar")]
 pub mod dist;
+pub mod entropy;
 pub mod error;
 mod kernels;
 pub mod krylov;
@@ -159,7 +170,9 @@ pub mod linalg;
 #[cfg(feature = "modp")]
 pub mod modp;
 pub mod outcome;
+pub mod scalar;
 pub mod sparse;
+pub mod tsqr;
 
 /// The complex scalar of the vectors: `num_complex::Complex<f64>` (the same type that faer re-exports as `c64`).
 #[allow(non_camel_case_types)]
@@ -178,6 +191,7 @@ pub use krylov::{KrylovError, KrylovFailure};
 #[cfg(feature = "modp")]
 pub use modp::{ModpError, ModpFailure};
 pub use outcome::{Outcome, Start};
+pub use scalar::Scalar;
 
 #[cfg(feature = "lamellar")]
 pub use lamellar;

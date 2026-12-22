@@ -4,7 +4,8 @@
 //!
 //! ```text
 //! solvers-dist [all | fold | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
-//!               | ckpt DIR full|die:K|resume | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR | modp-kill DIR full|run|resume]
+//!               | ckpt DIR full|die:K|resume | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR | modp-kill DIR full|run|resume
+//!               | s4-oracle ROOT OUT case|even [GROUPS] | s4-bench weak|strong ROWS N r|c REPS]
 //!               -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
@@ -32,6 +33,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod modp_tests;
+mod s4_bench;
+mod s4_io;
+mod s4_oracle;
 
 type R = Result<(), String>;
 
@@ -709,6 +713,8 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
             );
             Ok(())
         }
+        "s4-oracle" => s4_oracle::run(&mut cx.comm, rest),
+        "s4-bench" => s4_bench::run(&mut cx.comm, rest),
         "modp-ckpt" => {
             let r = modp_tests::ckpt(&mut cx.comm, &dir()?)?;
             cx.digest("modp-ckpt-rank", r);
