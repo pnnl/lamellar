@@ -917,6 +917,7 @@ mod oob_tests {
             // blocks of different sizes back to back, as UCC's bootstrap has (8, 2016, 4, then 1 at teardown): the
             // two parities' data areas must not overlap whatever the sizes
             let sizes = [8usize, 300, 1, 64, 300, 2, 300, 4].repeat(5);
+            let sizes = &sizes;
             let per_pe = 2 * 300 * n + ring_flags_bytes(n);
             let bufs: Arc<Vec<Box<[AtomicU8]>>> = Arc::new(
                 (0..n)
