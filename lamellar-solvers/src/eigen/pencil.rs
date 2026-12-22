@@ -745,16 +745,22 @@ impl<S: Scalar> BlockReduction<S> {
             let team = self.team.as_ref().ok_or(SolverError::Unsupported(
                 "BlockReduction: more than one PE needs the operators' team",
             ))?;
-            let rs: Vec<Run> = ghosts
-                .iter()
-                .map(|&(start, len)| Run { start, len })
-                .collect();
+            // a PE with rows of its own fetches its ghosts by the plan (one part); a PE without rows still may need
+            // ghosts, which a stencil plan of its empty block does not fetch: it uses explicit gets
+            let nl = part.len_of(self.me);
+            let rs: Vec<Run> = if nl > 0 {
+                ghosts
+                    .iter()
+                    .map(|&(start, len)| Run { start, len })
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let plan =
                 HaloPlan::build(part, self.me, 0, 0, |_| rs.clone()).map_err(SolverError::from)?;
             let mut halo: Halo<f64> =
                 Halo::new(team, part.clone(), plan, width, HaloOpts::default())
                     .map_err(SolverError::from)?;
-            let nl = part.len_of(self.me);
             let mut x = vec![0.0f64; nl * width];
             for (i, out) in x.chunks_mut(width).enumerate() {
                 enc(i, out);
@@ -768,6 +774,12 @@ impl<S: Scalar> BlockReduction<S> {
                         let gs = v.ghost_slice();
                         let len = out.len().min(gs.len());
                         out[..len].copy_from_slice(&gs[..len]);
+                    } else {
+                        let mut at = 0usize;
+                        for &(start, len) in ghosts {
+                            p.get(start..start + len as u64, &mut out[at..at + len * width])?;
+                            at += len * width;
+                        }
                     }
                     Ok(())
                 })
