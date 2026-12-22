@@ -2948,14 +2948,39 @@ impl UcxAlloc {
 
     /// Wait until this PE's outstanding one-sided operations (puts, gets, atomics) on every worker have completed.  This does
     /// NOT wait for collectives: a UCX worker flush cannot tell puts from gets, so it covers both.
+    ///
+    /// With several workers, all K flushes are issued first and every worker is progressed while any of them is pending
+    /// (review F7). Waiting on the workers one after another left the others unprogressed meanwhile, so peers whose
+    /// AM-emulated operations target those workers (UD between nodes) waited for this PE's turn to reach them.
     pub(crate) fn wait_rma(&self) {
-        self.worker
-            .wait_all()
-            .expect("UcxAlloc::wait_rma failed waiting on UCX requests");
-        for s in self.extra_shards.iter() {
-            s.worker
+        if self.extra_shards.is_empty() {
+            self.worker
                 .wait_all()
                 .expect("UcxAlloc::wait_rma failed waiting on UCX requests");
+            return;
+        }
+        let mut state = AllocFlushState::default();
+        let mut first = true;
+        loop {
+            match self.poll_wait_rma(&mut state) {
+                Poll::Ready(res) => {
+                    res.expect("UcxAlloc::wait_rma failed waiting on UCX requests");
+                    if first {
+                        // Every flush completed inline, which progresses nothing (see `Worker::wait_all`, review F1).
+                        self.progress_all();
+                    }
+                    return;
+                }
+                Poll::Pending => {
+                    // A blocking wait: the fair blocking progress lock on every worker, not only the try-lock passes
+                    // `poll_wait_rma` makes (see `Worker::progress_blocking`).
+                    self.worker.progress_blocking(32);
+                    for s in self.extra_shards.iter() {
+                        s.worker.progress_blocking(32);
+                    }
+                }
+            }
+            first = false;
         }
     }
 
