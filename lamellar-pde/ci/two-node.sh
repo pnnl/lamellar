@@ -59,7 +59,7 @@ grep '^DIGEST' "$WORK/restart-$BE-write.log" >> "$WORK/digests-$BE-np4.txt"
 # synchronization (the counts at 50 and 100 steps are equal), and the case's accuracy checks
 WB="$(dirname "$BIN")/wave_bench"
 if [ -x "$WB" ]; then
-  BIN="$WB" launch "$np" "$PPN" 96 50 > "$WORK/wave-bench-$BE.log" 2>&1
+  BIN="$WB" launch $(( ${NODES:-2} * PPN )) "$PPN" 96 50 > "$WORK/wave-bench-$BE.log" 2>&1
   rc=$?
   grep -E '^(PASS|FAIL) |^BENCH ' "$WORK/wave-bench-$BE.log"
   if [ $rc -ne 0 ] || [ "$(grep -c '^PASS wave_bench' "$WORK/wave-bench-$BE.log")" -ne 2 ]; then echo "FAIL wave_bench rc=$rc"; fail=1; fi
