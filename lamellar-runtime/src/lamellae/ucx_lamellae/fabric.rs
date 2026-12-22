@@ -287,6 +287,33 @@ impl std::fmt::Debug for UcxWorld {
     }
 }
 
+/// UCX-EP2: the `LAMELLAR_UCX_LANES` summary of one remote endpoint of this PE, set at start-up.
+static UCX_LANE_SUMMARY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The text of `ucp_ep_print_info` for `ep`, through an in-memory stream; `None` if the stream cannot be opened.
+fn ep_print_info(ep: &Endpoint) -> Option<String> {
+    let mut buf: *mut libc::c_char = std::ptr::null_mut();
+    let mut len: libc::size_t = 0;
+    // SAFETY: `buf` and `len` outlive the stream, which is closed before they are read.
+    let f = unsafe { libc::open_memstream(&raw mut buf, &raw mut len) };
+    if f.is_null() {
+        return None;
+    }
+    // SAFETY: `ep.handle` is a live endpoint (owned by `ep`); UCX takes the worker lock itself in multi-thread mode.
+    unsafe { lamellar_ucx_sys::ucp_ep_print_info(ep.handle, f.cast()) };
+    // SAFETY: `f` came from `open_memstream` and is closed once; afterwards `buf` holds `len` bytes owned by us.
+    unsafe { libc::fclose(f) };
+    if buf.is_null() {
+        return None;
+    }
+    // SAFETY: after `fclose`, `buf` points to `len` initialised bytes (plus a NUL) that the stream allocated for us.
+    let bytes = unsafe { std::slice::from_raw_parts(buf.cast::<u8>(), len) };
+    let text = String::from_utf8_lossy(bytes).into_owned();
+    // SAFETY: `buf` was allocated by `open_memstream` with `malloc`, is not used after this, and is freed once.
+    unsafe { libc::free(buf.cast()) };
+    Some(text)
+}
+
 /// UCX-EP1: start-up phase times for `LAMELLAR_UCX_STARTUP_TIMING=1`. `mark(phase)` records the time since the previous
 /// mark; `report` gathers every PE's times through PMI and PE 0 prints them (format in `comm::ucx_setup`). When timing is
 /// off, nothing is recorded or exchanged.
@@ -440,6 +467,7 @@ impl UcxWorld {
         clock.mark("ep_create");
         let shard0 = shards.remove(0);
         let endpoints = shard0.endpoints;
+        Self::check_lanes(&my_pmi, &endpoints, clock.on);
         let extra_shards = Arc::new(shards);
 
         let my_pe = my_pmi.rank();
@@ -608,6 +636,48 @@ impl UcxWorld {
             clock.report(&my_pmi, world.extra_shards.len() + 1, warmup);
         }
         world
+    }
+
+    /// UCX-EP2: reads the lanes UCX chose on worker 0 for one peer (on another node when there is one) and keeps the
+    /// summary for error messages (`ucx_lane_summary`). PE 0 warns when RMA or atomics to a peer on another node are
+    /// emulated with active messages, and prints the summary line when `timing` or `LAMELLAR_UCX_INFO` is on. It runs right after the endpoints
+    /// are created: UCX selects an endpoint's lanes in `ucp_ep_create` from the peer's full worker address, and a start-up
+    /// with AM-emulated RMA can hang later (in the UCC bootstrap), so the warning must come first.
+    fn check_lanes(pmi: &Arc<dyn Pmi>, endpoints: &[Arc<Endpoint>], timing: bool) {
+        use crate::lamellae::comm::ucx_setup::{
+            lane_problems, lane_summary_line, lane_warning, parse_ep_lanes,
+        };
+        let my_pe = pmi.rank();
+        let num_pes = endpoints.len();
+        if num_pes < 2 {
+            return;
+        }
+        let local = pmi.ranks_on_node(pmi.node());
+        let others = (1..num_pes).map(|i| (my_pe + i) % num_pes);
+        let (peer, remote) = match others.clone().find(|p| !local.contains(p)) {
+            Some(p) => (p, true),
+            None => (others.clone().next().unwrap_or(0), false),
+        };
+        let Some(text) = ep_print_info(&endpoints[peer]) else {
+            return;
+        };
+        let lanes = parse_ep_lanes(&text);
+        let summary = lane_summary_line(peer, remote, &lanes);
+        let _ = UCX_LANE_SUMMARY.set(summary.clone());
+        if my_pe != 0 {
+            return;
+        }
+        if timing || crate::env_var::env_flag("LAMELLAR_UCX_INFO") {
+            eprintln!("{summary}");
+        }
+        let problems = lane_problems(&lanes);
+        if remote && !problems.is_empty() {
+            let tls = std::env::var("UCX_TLS").ok();
+            eprintln!(
+                "{}",
+                lane_warning(my_pe, peer, num_pes, &problems, &summary, tls.as_deref())
+            );
+        }
     }
 
     // Found this was necessary in the offchance that the first call to a intranode PE

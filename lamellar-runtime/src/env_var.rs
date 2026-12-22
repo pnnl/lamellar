@@ -154,8 +154,12 @@
 //!   other PE on every UCX worker so that UCX wires up each lane before concurrent use. For testing whether the warm-up is still needed;
 //!   must be identical on every PE, default: on
 //! - `LAMELLAR_UCX_STARTUP_TIMING` - (ucx backend, diagnostic) `1`/`on` makes PE 0 print one `LAMELLAR_UCX_STARTUP` line per start-up
-//!   phase to stderr, with this PE's time and the minimum and maximum over all PEs (gathered through PMI once start-up is done). Adds one
-//!   barrier and one PMI exchange to start-up; must be identical on every PE, default: off
+//!   phase to stderr, with this PE's time and the minimum and maximum over all PEs (gathered through PMI once start-up is done), and one
+//!   `LAMELLAR_UCX_LANES` line with the transports UCX chose for one remote PE. Adds one barrier and one PMI exchange to start-up; must be
+//!   identical on every PE, default: off
+//! - `LAMELLAR_UCX_INFO` - (ucx backend) `1`/`on` makes PE 0 print the `LAMELLAR_UCX_LANES` line (the transports UCX chose for RMA,
+//!   atomics and active messages to one PE on another node) at start-up. Whatever its value, PE 0 prints a `[LAMELLAR WARNING]` when
+//!   UCX emulates RMA or atomics to another node with active messages, default: off
 //! - `UCX_MEM_EVENTS` (UCX's own variable) - in a build with UCX and a libfabric-based backend (`libfabric*`, `rofi_c`), UCX
 //!   installs memory hooks while the program loads, whichever backend runs, and they break libfabric's memory-registration
 //!   cache. Starting a libfabric-based backend there fails with an error, before the fabric starts, unless `UCX_MEM_EVENTS=no`
