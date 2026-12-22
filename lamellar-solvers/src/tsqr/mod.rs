@@ -1007,6 +1007,36 @@ pub fn tsqr_inplace<S: Scalar, C: Comm + ?Sized>(
     Ok(Outcome::new(f.r, stats, false))
 }
 
+/// Crate-internal **collective**: [`tsqr_inplace`] without its entry agreement, for a caller that agreed the column
+/// count, the options and the layout once at its own entry (the eigensolvers, which call it every iteration; S1
+/// Q12). A non-finite input shows up as a non-finite `R` (`NonFinite`, on every PE alike: `R` is replicated). The
+/// same bits as `tsqr_inplace`.
+pub(crate) fn tsqr_inplace_agreed<S: Scalar, C: Comm + ?Sized>(
+    comm: &mut C,
+    a: &mut DistTallMat<S>,
+    opts: &TsqrOpts,
+) -> Result<Mat<S>, TsqrError> {
+    let t00 = Instant::now();
+    let chunk = opts.chunk_rows_for(a.cols);
+    let tmp = DistTallMat {
+        global_rows: a.global_rows,
+        cols: a.cols,
+        range: a.range.clone(),
+        data: std::mem::take(&mut a.data),
+    };
+    let out = match factor(comm, tmp, chunk, opts, t00) {
+        Ok(o) => o,
+        Err((e, data)) => {
+            a.data = data;
+            return Err(e);
+        }
+    };
+    let Outcome { result: mut f, .. } = out;
+    let root = std::mem::take(&mut f.x_pe);
+    a.data = q_times_into_storage(&mut f, root, opts.par);
+    Ok(f.r)
+}
+
 /// `Q C` (`local_rows x n`, for an `n x n` matrix `C` given as this PE's root `X_pe C`) written over the
 /// factors' own storage, leaf by leaf: each worker copies its leaf's reflectors into one reused workspace
 /// (`chunk x n`) and overwrites the leaf. Consumes the reflectors; no second `local_rows x n` block.

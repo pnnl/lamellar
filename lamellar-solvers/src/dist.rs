@@ -391,9 +391,24 @@ impl<T: HaloElem> Halo<T> {
         x: &[T],
         f: impl FnOnce(&mut Published<'_, T>) -> R,
     ) -> Result<R, DistError> {
+        let w = self.width;
+        self.with_published_width(x, w, f)
+    }
+
+    /// **Collective** (every PE calls it or none, with the same `w`): [`Halo::with_published`] for rows of `w`
+    /// elements, `1 <= w <= width()`: `x` holds this PE's rows with `w` elements each, and the gets and part views
+    /// inside `f` see rows of `w` elements, so the traffic follows `w` rather than the halo's capacity (a block method
+    /// whose active width shrinks or grows keeps one halo allocated at its largest width). `w == width()` is
+    /// `with_published`. A `w` out of range is `Shape` after both barriers (on this PE).
+    pub fn with_published_width<R>(
+        &mut self,
+        x: &[T],
+        w: usize,
+        f: impl FnOnce(&mut Published<'_, T>) -> R,
+    ) -> Result<R, DistError> {
+        let nl = self.part.len_of(self.me) * w;
+        let ok = x.len() == nl && w >= 1 && w <= self.width;
         let t0 = Instant::now();
-        let nl = self.part.len_of(self.me) * self.width;
-        let ok = x.len() == nl;
         if ok {
             // SAFETY: only this PE writes its local block; every reader of the previous contents finished its gets
             // before it entered the release barrier of the previous publication, and nobody reads the new contents
@@ -401,6 +416,19 @@ impl<T: HaloElem> Halo<T> {
             let loc = unsafe { self.buf.mut_local_data() };
             loc[..nl].copy_from_slice(x);
         }
+        self.publish_and_run(ok, w, x, nl, t0, f)
+    }
+
+    /// The publish barrier, `f` (if `ok`), the release barrier, after this PE's block was written.
+    fn publish_and_run<R>(
+        &mut self,
+        ok: bool,
+        w: usize,
+        x: &[T],
+        nl: usize,
+        t0: Instant,
+        f: impl FnOnce(&mut Published<'_, T>) -> R,
+    ) -> Result<R, DistError> {
         self.team.barrier();
         self.stats.publishes += 1;
         self.stats.t_publish += t0.elapsed().as_secs_f64();
@@ -411,7 +439,8 @@ impl<T: HaloElem> Halo<T> {
                 team: &self.team,
                 part: &self.part,
                 me: self.me,
-                width: self.width,
+                width: w,
+                stride: self.width,
                 cap: self.cap,
                 buf: &self.buf,
                 plan: &self.plan,
@@ -453,6 +482,37 @@ impl<T: HaloElem> Halo<T> {
 }
 
 impl Halo<f64> {
+    /// Crate-internal **collective**: publish columns `c0..c0 + cols` of the row-major `rows x b` block `x` of
+    /// scalars as `cols * S::WORDS` words per row ([`Halo::with_published_width`]), written into the publish array
+    /// straight from `x` (one copy, as `with_published`; no contiguous copy of the columns first). The local rows
+    /// are not available through the [`Published`] view (`local()` is empty): the caller reads them from `x`.
+    /// `Shape` (after both barriers) unless the block and the width fit.
+    pub(crate) fn with_published_scalar_rows<S: crate::scalar::Scalar, R>(
+        &mut self,
+        x: &[S],
+        b: usize,
+        c0: usize,
+        cols: usize,
+        f: impl FnOnce(&mut Published<'_, f64>) -> R,
+    ) -> Result<R, DistError> {
+        let w = cols * S::WORDS;
+        let rows = self.part.len_of(self.me);
+        let nl = rows * w;
+        let ok = x.len() == rows * b && c0 + cols <= b && w >= 1 && w <= self.width;
+        let t0 = Instant::now();
+        if ok {
+            // SAFETY: as in `with_published_width`: this PE writes only its own block, between the release barrier
+            // of the previous publication and the publish barrier below.
+            let loc = unsafe { self.buf.mut_local_data() };
+            for (xr, o) in x.chunks_exact(b.max(1)).zip(loc[..nl].chunks_exact_mut(w)) {
+                for (v, ow) in xr[c0..c0 + cols].iter().zip(o.chunks_exact_mut(S::WORDS)) {
+                    v.to_words(ow);
+                }
+            }
+        }
+        self.publish_and_run(ok, w.max(1), &[], nl, t0, f)
+    }
+
     /// **Collective** (every PE of `team` calls it or none): a halo of complex rows (`T = f64`, `width = 2`).
     pub fn new_c64(
         team: &Arc<LamellarTeam>,
@@ -496,7 +556,10 @@ pub struct Published<'h, T: HaloElem> {
     team: &'h Arc<LamellarTeam>,
     part: &'h Partition,
     me: usize,
+    /// elements per row of this publication
     width: usize,
+    /// elements per row of the array (the halo's width)
+    stride: usize,
     cap: usize,
     buf: &'h UnsafeArray<T>,
     plan: &'h HaloPlan,
@@ -530,7 +593,7 @@ impl<T: HaloElem> Published<'_, T> {
             let mut a = r;
             while a < seg_end {
                 let k = (self.opts.get_piece as u64).min(seg_end - a) as usize;
-                let idx = (p * self.cap + (a - pr.start) as usize) * self.width;
+                let idx = p * self.cap * self.stride + (a - pr.start) as usize * self.width;
                 out.push((idx, k));
                 a += k as u64;
             }
@@ -655,6 +718,11 @@ pub struct PartView<'p, T> {
 }
 
 impl<T: Copy> PartView<'_, T> {
+    /// Crate-internal: the ghost buffer of this part (the runs back to back, `width` elements per row, in run order).
+    pub(crate) fn ghost_slice(&self) -> &[T] {
+        self.ghost
+    }
+
     /// The global rows of this part.
     pub fn rows(&self) -> Range<u64> {
         self.rows.clone()

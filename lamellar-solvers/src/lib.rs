@@ -172,6 +172,7 @@ pub mod comm;
 pub mod dense;
 #[cfg(feature = "lamellar")]
 pub mod dist;
+pub mod eigen;
 pub mod entropy;
 pub mod error;
 mod kernels;

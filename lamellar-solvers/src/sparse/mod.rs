@@ -8,6 +8,9 @@
 
 #[cfg(feature = "lamellar")]
 pub mod dist;
+pub mod op;
+
+pub use op::CsrOperator;
 
 use std::fmt;
 use std::ops::Range;
@@ -90,6 +93,23 @@ macro_rules! sparse_value {
     )*};
 }
 sparse_value!(i8, i16, i32, i64, u32, u64);
+
+/// Floating-point values (the operators of `sparse::op` and the eigensolvers): `+0.0` and `-0.0` are zero; a NaN is
+/// not (it is reported by the finiteness checks instead).
+impl SparseValue for f64 {
+    #[inline]
+    fn is_zero_value(&self) -> bool {
+        *self == 0.0
+    }
+}
+
+/// Complex values: zero when both parts are.
+impl SparseValue for crate::c64 {
+    #[inline]
+    fn is_zero_value(&self) -> bool {
+        self.re == 0.0 && self.im == 0.0
+    }
+}
 
 pub(crate) mod sealed {
     /// Seals [`super::SmallInt`].
