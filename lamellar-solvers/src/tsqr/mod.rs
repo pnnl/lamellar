@@ -42,7 +42,7 @@ mod tree;
 
 use crate::comm::{Comm, CommError, check_agreement};
 use crate::dense::householder::{geqr2, leaf_apply_q, leaf_apply_qh, leaf_r};
-use crate::dense::{DenseError, Mat, MatRef, SvdOpts, UNIT_ROUNDOFF, svd};
+use crate::dense::{DenseError, Mat, MatRef, SvdOpts, svd};
 use crate::error::{SolverError, agree};
 use crate::layout::{DistOperator, agree_entry};
 use crate::outcome::Outcome;
@@ -982,7 +982,8 @@ pub enum RankTol {
     Relative(f64),
     /// `sigma_i > atol`.
     Absolute(f64),
-    /// `sigma_i > max(m, n) u sigma_1` (the LAPACK / `numpy.linalg.matrix_rank` rule).
+    /// `sigma_i > max(m, n) eps sigma_1` with `eps = f64::EPSILON = 2^-52` (machine epsilon, **not** the unit
+    /// roundoff `u = eps / 2`): exactly `numpy.linalg.matrix_rank`'s default threshold.
     Roundoff,
 }
 
@@ -996,7 +997,7 @@ impl<S: Scalar> TallSvd<S> {
         let thr = match tol {
             RankTol::Relative(r) => r * s1,
             RankTol::Absolute(a) => a,
-            RankTol::Roundoff => (self.global_rows as f64).max(n) * UNIT_ROUNDOFF * s1,
+            RankTol::Roundoff => (self.global_rows as f64).max(n) * f64::EPSILON * s1,
         };
         if s1 == 0.0 {
             return 0;

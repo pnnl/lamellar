@@ -217,6 +217,29 @@ fn run_with<S: Scalar>(a: Vec<S>, m: usize, n: usize, off: Vec<usize>, chunk: us
     r0
 }
 
+/// `RankTol::Roundoff` is numpy's `matrix_rank` threshold `max(m, n) eps sigma_1` with `eps = 2^-52`: a 4096 x 4
+/// matrix with one nonzero per column and sigma = [1, 0.25, 1.5 2^-41, 0.5 2^-41] has rank 2 (threshold 2^-40;
+/// with the unit roundoff it would be 2^-41 and the rank 3).
+#[test]
+fn rank_roundoff_matches_numpy() {
+    let (m, n) = (4096usize, 4usize);
+    let sig = [1.0, 0.25, 1.5 * 2f64.powi(-41), 0.5 * 2f64.powi(-41)];
+    let mut a = vec![0.0f64; m * n];
+    for (j, &s) in sig.iter().enumerate() {
+        a[(7 + 100 * j) * n + j] = s;
+    }
+    let a = Arc::new(a);
+    let s = sim(2, move |c| {
+        tall_svd(c, local(&a, n, &even(m, 2), c.rank()), &TallSvdOpts::new())
+            .unwrap()
+            .result
+    });
+    for (x, y) in s[0].sigma.iter().zip(&sig) {
+        assert!((x - y).abs() <= 1e-15 * y, "{x} {y}");
+    }
+    assert_eq!(s[0].rank(RankTol::Roundoff), 2);
+}
+
 #[test]
 fn tsqr_splits_real_and_complex() {
     let (m, n) = (900, 6);
