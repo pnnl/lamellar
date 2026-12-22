@@ -526,6 +526,8 @@ pub(crate) struct Endpoint {
     pub(crate) worker: Arc<Worker>,
     pub(crate) handle: ucp_ep_h,
     epoch: Arc<EpochFlush>,
+    /// Set by [`Endpoint::start_close`] (teardown closes every endpoint at once); `Drop` then has nothing to do.
+    closed: AtomicBool,
 }
 
 unsafe impl Send for Endpoint {}
@@ -576,6 +578,7 @@ impl Endpoint {
             // request_size,
             handle: unsafe { handle.assume_init() },
             epoch: Arc::default(),
+            closed: AtomicBool::new(false),
         });
         Ok(ep)
     }
@@ -1166,9 +1169,46 @@ impl Endpoint {
     }
 }
 
+impl Endpoint {
+    /// Starts closing this endpoint (`ucp_ep_close_nbx`, FLUSH mode as in `Drop`) without waiting for it, and marks it
+    /// closed so that `Drop` does nothing. Returns the close request when the close did not complete inline; the caller
+    /// progresses the worker until it completes and then frees it. An immediate error is returned as `Err`.
+    ///
+    /// Review F8: teardown used to close the K×N endpoints one at a time in `Drop`, each waiting for its own flush.
+    ///
+    /// # Safety
+    /// No operation may be issued on this endpoint afterwards (its UCX handle is being destroyed), and it must be
+    /// called at most once.
+    pub(crate) unsafe fn start_close(&self) -> Result<Option<ucs_status_ptr_t>, Error> {
+        let was_closed = self.closed.swap(true, Ordering::AcqRel);
+        debug_assert!(!was_closed, "Endpoint::start_close called twice");
+        if was_closed {
+            return Ok(None);
+        }
+        // SAFETY: `ucp_request_param_t` is a plain C struct, and all-zero (no optional field set) is its default.
+        let mut param: ucp_request_param_t = unsafe { std::mem::zeroed() };
+        param.memory_type = ucs_memory_type::UCS_MEMORY_TYPE_HOST;
+        // SAFETY: `self.handle` is a live endpoint (not closed before, checked above) and the caller guarantees no
+        // further use; a param with only the memory type set is the default (FLUSH) close, as in `Drop`.
+        let request = unsafe { ucp_ep_close_nbx(self.handle, &raw const param) };
+        if request.is_null() {
+            Ok(None)
+        } else if UCS_PTR_IS_PTR(request) {
+            Ok(Some(request))
+        } else {
+            Error::from_ptr(request).map(|()| None)
+        }
+    }
+}
+
 impl Drop for Endpoint {
     fn drop(&mut self) {
         trace!(target: "drop", "begin drop Endpoint");
+        if *self.closed.get_mut() {
+            // closed at teardown by `start_close`, together with every other endpoint
+            trace!(target: "drop", "end drop Endpoint (already closed)");
+            return;
+        }
         // println!("dropping endpoint");
         debug!("Dropping Endpoint");
         unsafe {

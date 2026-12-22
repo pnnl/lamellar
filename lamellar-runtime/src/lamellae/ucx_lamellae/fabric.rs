@@ -1327,6 +1327,7 @@ impl UcxWorld {
         }
         trace!(target: "drop", "begin drop UcxWorld");
         debug!("dropping ucx world");
+        let t_teardown = std::time::Instant::now();
         self.pmi_barrier();
 
         // xpmem teardown, two phases.  xpmem_remove (the owner's drop) is synchronous in the kernel: it clears the PTEs of
@@ -1367,8 +1368,74 @@ impl UcxWorld {
             self.my_pe,
             endpoint::unmanaged_amo_pending()
         );
+        self.close_endpoints();
+        debug!(
+            target: "drop",
+            "pe {}: ucx final_teardown {:.3} s",
+            self.my_pe,
+            t_teardown.elapsed().as_secs_f64()
+        );
         debug!("dropped ucx world");
         trace!(target: "drop", "end drop UcxWorld");
+    }
+}
+
+impl UcxWorld {
+    /// Closes every endpoint of every shard at once (review F8), after the last barrier of `final_teardown`: all closes
+    /// are issued without waiting, then every worker is progressed until all of them have completed. The closes are
+    /// FLUSH mode, as the one-at-a-time closes in `Endpoint::drop` were; only the serial waits go. A final barrier,
+    /// taken while this PE keeps progressing, keeps any PE from destroying its workers while a peer's close may still
+    /// need them.
+    fn close_endpoints(&self) {
+        let t = std::time::Instant::now();
+        let shards = std::iter::once((&self.worker, &self.endpoints))
+            .chain(self.extra_shards.iter().map(|s| (&s.worker, &s.endpoints)));
+        let mut pending: Vec<(&Arc<Worker>, lamellar_ucx_sys::ucs_status_ptr_t)> = Vec::new();
+        let mut closed = 0usize;
+        for (worker, endpoints) in shards {
+            for ep in endpoints.iter() {
+                // SAFETY: the last PMI barrier of `final_teardown` has passed, every allocation has been cleared, and
+                // nothing issues operations after teardown; each endpoint is closed only here (the Vecs are distinct).
+                match unsafe { ep.start_close() } {
+                    Ok(Some(request)) => pending.push((worker, request)),
+                    Ok(None) => {}
+                    Err(e) => debug!("pe {}: closing an endpoint failed: {:?}", self.my_pe, e),
+                }
+                closed += 1;
+            }
+        }
+        let waited = pending.len();
+        while !pending.is_empty() {
+            self.worker.progress_blocking(32);
+            for s in self.extra_shards.iter() {
+                s.worker.progress_blocking(32);
+            }
+            pending.retain(|&(_, request)| {
+                // SAFETY: `request` is a live close request (a real pointer) not yet freed: it is freed exactly once,
+                // here, when it is no longer in progress, and then dropped from `pending`.
+                let status = unsafe { lamellar_ucx_sys::ucp_request_check_status(request.cast()) };
+                if status == lamellar_ucx_sys::ucs_status_t::UCS_INPROGRESS {
+                    return true;
+                }
+                if status != lamellar_ucx_sys::ucs_status_t::UCS_OK {
+                    debug!(
+                        "pe {}: an endpoint close completed with {:?}",
+                        self.my_pe, status
+                    );
+                }
+                // SAFETY: as above; the request has completed.
+                unsafe { lamellar_ucx_sys::ucp_request_free(request.cast()) };
+                false
+            });
+        }
+        let closes_s = t.elapsed().as_secs_f64();
+        Self::progress_through_barrier(&self.worker, &self.extra_shards, &self.pmi);
+        debug!(
+            target: "drop",
+            "pe {}: closed {closed} endpoints ({waited} not inline) in {closes_s:.3} s, then barrier, {:.3} s in all",
+            self.my_pe,
+            t.elapsed().as_secs_f64()
+        );
     }
 }
 
