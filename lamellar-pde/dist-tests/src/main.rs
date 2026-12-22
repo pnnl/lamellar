@@ -2,7 +2,7 @@
 //! line on PE 0, and `DIGEST` lines (bit-pattern hashes of results) that a driver script compares across backends.
 //!
 //! ```text
-//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | halo-fail | mg | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
+//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | halo-fail | mg | ma | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
 // `ensure!(x <= bound)` negates the comparison on purpose: a NaN must fail the check. The expansion of
@@ -1375,6 +1375,87 @@ fn mg(cx: &mut Ctx) -> R {
     Ok(())
 }
 
+// ------------------------------------------------------------------------------------------------ Monge-Ampère
+
+/// Case 2, distributed, under every decomposition of this PE count (boxes at least 2 wide): the residual and the
+/// Jacobian product of `MongeAmpere9` and `MongeAmpereWide { w: 2 }` at a seeded iterate equal the serial ones
+/// bitwise (pointwise arithmetic after one halo exchange), and the solved cases (9-point `Smooth`, wide `Degenerate`,
+/// n = 31) agree with the serial solves (Newton to 1e-10; the inner solves' reductions differ, and `BlockIlu0` drops
+/// the couplings between PEs, so this is tier 2): to 1e-7 relative for the 9-point case and 1e-6 for the
+/// degenerate one, whose Jacobian is nearly singular where `f = 0`.
+fn ma(cx: &mut Ctx) -> R {
+    use lamellar_pde::cases::monge_ampere::{CaseProblem, Exact, MaScheme, Spec, run};
+    use lamellar_solvers::nonlinear::NonlinearProblem;
+    for (exact, scheme) in [
+        (Exact::Smooth, MaScheme::NinePoint),
+        (Exact::Degenerate, MaScheme::Wide { w: 2 }),
+    ] {
+        let sp = Spec::new(31, exact, scheme);
+        let g = sp.grid().map_err(e2s)?;
+        for dec in decomps(&g, cx.np, 2) {
+            let mut p = CaseProblem::new(&cx.team, &sp, dec.clone()).map_err(e2s)?;
+            let lay = p.layout().clone();
+            let mut v = vec![0.0; lay.local_len()];
+            field::fill_indexed(&lay, &mut v, |k, x| {
+                exact.u(x) + 1e-3 * seed::normal(5, 0, k)
+            })
+            .map_err(e2s)?;
+            let mut f = vec![0.0; v.len()];
+            let Ok(()) = p.residual(&v, &mut f);
+            let Ok(()) = p.linearize(&v);
+            let mut jv = vec![0.0; v.len()];
+            let Ok(()) = p.apply_jacobian(&f, &mut jv);
+            let (rep, u) = run(&mut p, &mut cx.comm, &sp).map_err(e2s)?;
+            let gv = gather_grid(&mut cx.comm, &lay, &v).map_err(e2s)?;
+            let gf = gather_grid(&mut cx.comm, &lay, &f).map_err(e2s)?;
+            let gj = gather_grid(&mut cx.comm, &lay, &jv).map_err(e2s)?;
+            let gu = gather_grid(&mut cx.comm, &lay, &u).map_err(e2s)?;
+            on_root(cx, || {
+                let (Some(v), Some(f), Some(jv), Some(u)) = (&gv, &gf, &gj, &gu) else {
+                    return Err("gather".into());
+                };
+                let mut q = CaseProblem::serial(&sp).map_err(e2s)?;
+                let mut fs = vec![0.0; v.len()];
+                let Ok(()) = q.residual(v, &mut fs);
+                let Ok(()) = q.linearize(v);
+                let mut js = vec![0.0; v.len()];
+                let Ok(()) = q.apply_jacobian(&fs, &mut js);
+                let (_, us) = run(&mut q, &mut SerialComm, &sp).map_err(e2s)?;
+                let d = rel_diff(&mut SerialComm, u, &us).map_err(e2s)?;
+                let (bf, bj) = (digest(f) == digest(&fs), digest(jv) == digest(&js));
+                println!(
+                    "  ma {exact:?} {scheme:?} pes {:?}: residual bitwise {bf}, Jacobian bitwise {bj}, solve vs serial rel diff {d:.3e} {}",
+                    dec.pes,
+                    rep.to_json()
+                );
+                ensure!(bf && bj, "residual or Jacobian differs from serial");
+                // 9-point: tier 2 (1e3 rtol); wide Degenerate: f = 0 on a disc leaves the Jacobian nearly singular
+                // there, so the solution differences are about 1e3 times larger (1.9e-8 to 1.8e-7 observed)
+                let bound = if scheme == MaScheme::NinePoint {
+                    1e-7
+                } else {
+                    1e-6
+                };
+                ensure!(
+                    d <= bound,
+                    "solve: distributed vs serial {d:e} (bound {bound:e})"
+                );
+                Ok(())
+            })?;
+            if let Some(f) = &gf {
+                cx.digest(
+                    &format!(
+                        "ma-31-{exact:?}-residual-{}",
+                        dec.pes.map(|p| p.to_string()).join("x")
+                    ),
+                    digest(f),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------------------------------------ halo failure
 
 /// A neighbour-flag timeout reaches every PE: the last PE starts its first exchange late (1.5 s against a 0.3 s
@@ -1573,6 +1654,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "wave" => wave(cx),
         "halo-fail" => halo_fail(cx),
         "mg" => mg(cx),
+        "ma" => ma(cx),
         "restart" => restart(cx, &dir, rest.get(1).map(String::as_str).unwrap_or("")),
         _ => Err(format!("unknown subcommand {cmd}")),
     }
@@ -1603,6 +1685,7 @@ fn main() {
                 "wave",
                 "halo-fail",
                 "mg",
+                "ma",
             ]
             .map(String::from)
             .to_vec(),
