@@ -34,6 +34,11 @@ serde = { version = "1.0", features = ["derive"] }
 
 # The crates below are published on crates.io, so the build uses those. To build them from this checkout
 # instead (while editing one of them, say), uncomment this section.
+# Uncomment it as a whole: pointing only `lamellar` at the checkout (by a patch or a path dependency above) still takes
+# the sys crates from crates.io, because lamellar-runtime's own [patch.crates-io] applies only inside the runtime's
+# workspace. Such a mixed build links the checkout's runtime against the published lamellar-ucx-sys and
+# lamellar-libfabric-sys/-src (an older vendored libfabric, whose static link then misses -lefa on hosts with the EFA
+# headers: undefined efadv_* symbols).
 # [patch.crates-io]
 
 # lamellar and all of its sub-crates come from this repository (they are siblings of lamellar-benchmarks/).
