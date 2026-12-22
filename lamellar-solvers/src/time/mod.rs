@@ -574,7 +574,7 @@ impl<S: Scalar> Integrator<S> {
         let nl = p.local_len();
         let resumed = start.is_some();
         // the step of every output time
-        let mut out_steps = Vec::with_capacity(times.len());
+        let mut out_steps = Vec::new();
         let local: Result<(), TimeError<P::Error, M::Error>> = (|| {
             opts.validate().map_err(SolverError::InvalidOpts)?;
             for (what, len) in [("u", u.len()), ("integrator length", self.n)] {
@@ -593,30 +593,7 @@ impl<S: Scalar> Integrator<S> {
                     got: m.local_range().start,
                 });
             }
-            for &t in times {
-                let k = (t / dt).round();
-                if !(t.is_finite() && t >= 0.0 && (k * dt - t).abs() <= 1e-9 * t.max(dt)) {
-                    return Err(SolverError::InvalidInput(
-                        "output times must be finite, >= 0 and multiples of dt",
-                    ));
-                }
-                out_steps.push(k as u64);
-            }
-            if out_steps.windows(2).any(|w| w[0] > w[1]) {
-                return Err(SolverError::InvalidInput(
-                    "output times must be non-decreasing",
-                ));
-            }
-            if let Some(s) = &start
-                && (s.cursor.ti > times.len()
-                    || out_steps
-                        .get(s.cursor.ti)
-                        .is_some_and(|&k| k < s.cursor.step))
-            {
-                return Err(SolverError::InvalidInput(
-                    "the start cursor does not fit the output times",
-                ));
-            }
+            out_steps = output_steps(times, dt, start.as_ref().map(|s| &s.cursor))?;
             match opts.scheme {
                 Scheme::Theta { .. } => {
                     if p.implicit(0.0, u).is_none() {
