@@ -1,7 +1,10 @@
 use std::{
     mem::MaybeUninit,
     pin::Pin,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     task::{Context, Poll},
 };
 
@@ -23,12 +26,101 @@ use crate::{
     warnings::RuntimeWarning,
 };
 
+use crate::lamellae::ucx_common::error::Error;
+
 use super::{
     Scheduler,
     fabric::{
         AllocFlushState, GetWait, OneSidedUcxAlloc, StagedGet, UcxAlloc, UcxRequest, UcxStagingWait,
     },
 };
+
+/// UCX-ERR1 (stage 1): a one-sided operation that UCX completed with an error: what it was, the peer and the worker
+/// when known, and where the error surfaced (`request`: the operation's own request; `flush`: a worker or allocation flush
+/// that stands in for a request).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct UcxOpError {
+    op: &'static str,
+    pe: Option<usize>,
+    worker: Option<usize>,
+    path: &'static str,
+    status: Error,
+}
+
+impl UcxOpError {
+    pub(crate) fn request(op: &'static str, pe: Option<usize>, status: Error) -> Self {
+        UcxOpError {
+            op,
+            pe,
+            worker: None,
+            path: "request",
+            status,
+        }
+    }
+    pub(crate) fn flush(op: &'static str, pe: Option<usize>, status: Error) -> Self {
+        UcxOpError {
+            op,
+            pe,
+            worker: None,
+            path: "flush",
+            status,
+        }
+    }
+    /// UCX-ERR1 / review F4: a flush of every endpoint of UCX worker `worker` that completed with an error.
+    pub(crate) fn worker_flush(op: &'static str, worker: usize, status: Error) -> Self {
+        UcxOpError {
+            op,
+            pe: None,
+            worker: Some(worker),
+            path: "flush",
+            status,
+        }
+    }
+}
+
+/// UCX-ERR1 (stage 1): ends the process with one message naming the operation, the peer, the UCX status, the transport
+/// chosen at start-up and the settings that matter (`comm::ucx_setup::rdma_error_message`). The endpoints use UCX's
+/// default error handling, so an endpoint that hit a transport error stays failed and every operation on it fails:
+/// this used to panic on every thread that waited on one (57 and 135 panics in one job). Only the first caller prints
+/// and aborts; another thread that gets here meanwhile waits for the abort. Recovery (UCX's peer error mode and
+/// re-creating the endpoint) is 0.10 work.
+#[cold]
+pub(crate) fn ucx_op_abort(my_pe: usize, e: UcxOpError) -> ! {
+    use crate::lamellae::comm::ucx_setup::{RDMA_ERROR_SETTINGS, rdma_error_message};
+    use std::io::Write;
+    static ABORTING: AtomicBool = AtomicBool::new(false);
+    if ABORTING.swap(true, Ordering::SeqCst) {
+        loop {
+            std::thread::park();
+        }
+    }
+    let settings = RDMA_ERROR_SETTINGS
+        .iter()
+        .map(|k| (*k, std::env::var(k).ok()))
+        .collect::<Vec<_>>();
+    let msg = rdma_error_message(
+        e.op,
+        my_pe,
+        e.pe,
+        e.worker,
+        e.path,
+        &e.status,
+        &format!("{:?}", e.status),
+        super::fabric::ucx_lane_summary(),
+        &settings,
+    );
+    let _ = std::io::stdout().flush();
+    let _ = writeln!(std::io::stderr(), "{msg}");
+    std::process::abort()
+}
+
+/// The peer of a put, when it has exactly one.
+fn put_peer<T: Remote>(op: &AllocOp<T>) -> Option<usize> {
+    match op {
+        AllocOp::Put(pe, _) | AllocOp::PutBuf(pe, _) => Some(*pe),
+        AllocOp::PutAll(..) | AllocOp::PutAllBuf(..) => None,
+    }
+}
 
 /// Drop guard for a future dropped while its operation is in flight (select, timeout, task abort, or a handle that
 /// was polled and then dropped): UCX may still be writing the get's destination (`result`, `dst`, a staging block)
@@ -151,7 +243,12 @@ impl<T: Remote> UcxPutFuture<T> {
         self.exec_op();
         if !self.requests.is_empty() {
             for request in self.requests.drain(..) {
-                request.wait().expect("ucx put failed");
+                if let Err(e) = request.wait() {
+                    ucx_op_abort(
+                        self.alloc.my_pe,
+                        UcxOpError::request("put", put_peer(&self.op), e),
+                    );
+                }
             }
         } else if !self.local_op {
             self.alloc.wait_rma();
@@ -201,7 +298,10 @@ impl<T: Remote> Future for UcxPutFuture<T> {
                         true
                     }
                     Poll::Ready(Ok(())) => false,
-                    Poll::Ready(Err(e)) => panic!("ucx put failed: {:?}", e),
+                    Poll::Ready(Err(e)) => ucx_op_abort(
+                        this.alloc.my_pe,
+                        UcxOpError::request("put", put_peer(this.op), e),
+                    ),
                 });
             if pending {
                 // D5/U3: `poll_wait` already self-rewakes when it couldn't take the progress
@@ -216,7 +316,10 @@ impl<T: Remote> Future for UcxPutFuture<T> {
                     return Poll::Pending;
                 }
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx put failed: {:?}", e),
+                Poll::Ready(Err(e)) => ucx_op_abort(
+                    this.alloc.my_pe,
+                    UcxOpError::flush("put", put_peer(this.op), e),
+                ),
             }
         }
         Poll::Ready(())
@@ -259,13 +362,18 @@ impl<T: Remote> UcxGetFuture<T> {
     pub(crate) fn block(mut self) -> T {
         self.exec_at();
         if let Some(request) = self.request.take() {
-            request.wait().expect("ucx get failed");
+            if let Err(e) = request.wait() {
+                ucx_op_abort(
+                    self.alloc.my_pe,
+                    UcxOpError::request("get", Some(self.pe), e),
+                );
+            }
         } else if !self.local_op {
             self.alloc.wait_rma();
         }
         // SAFETY: the request (or, for a get issued without one, the allocation's RMA flush) has completed
         // successfully, or the get was a local or same-node copy that finished before `inner_get` returned. A request
-        // or flush that completes with an error panics before this point (`expect` / `panic!` on the `Err` arm); so
+        // or flush that completes with an error aborts the process before this point (`ucx_op_abort`); so
         // every byte of `result` was written with the source PE's `T`, a valid `T` by the `get` contract.
         unsafe { self.result.assume_init_read() }
     }
@@ -307,7 +415,10 @@ impl<T: Remote> Future for UcxGetFuture<T> {
                 // lock, and otherwise trusts the ticket's registered waker.
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx get failed: {:?}", e),
+                Poll::Ready(Err(e)) => ucx_op_abort(
+                    this.alloc.my_pe,
+                    UcxOpError::request("get", Some(*this.pe), e),
+                ),
             }
         } else if !*this.local_op {
             match this.alloc.poll_wait_rma(this.flush_state) {
@@ -316,13 +427,16 @@ impl<T: Remote> Future for UcxGetFuture<T> {
                     return Poll::Pending;
                 }
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx get failed: {:?}", e),
+                Poll::Ready(Err(e)) => ucx_op_abort(
+                    this.alloc.my_pe,
+                    UcxOpError::flush("get", Some(*this.pe), e),
+                ),
             }
         }
 
         // SAFETY: the request (or, for a get issued without one, the allocation's RMA flush) has completed
         // successfully, or the get was a local or same-node copy that finished before `inner_get` returned. A request
-        // or flush that completes with an error panics before this point (`expect` / `panic!` on the `Err` arm); so
+        // or flush that completes with an error aborts the process before this point (`ucx_op_abort`); so
         // every byte of `result` was written with the source PE's `T`, a valid `T` by the `get` contract. `T: Copy`, so
         // a later poll may read it again.
         Poll::Ready(unsafe { this.result.assume_init_read() })
@@ -387,7 +501,12 @@ impl<T: Remote> UcxGetBufferFuture<T> {
         self.issue(GetWait::Fallback);
         self.spawned = true;
         if let Some(request) = self.request.take() {
-            request.wait().expect("ucx get buffer failed");
+            if let Err(e) = request.wait() {
+                ucx_op_abort(
+                    self.alloc.my_pe,
+                    UcxOpError::request("get_buffer", Some(self.pe), e),
+                );
+            }
         } else if !self.local_op {
             self.alloc.wait_rma();
         }
@@ -396,7 +515,7 @@ impl<T: Remote> UcxGetBufferFuture<T> {
         }
         // SAFETY: the request (or, for a get issued without one, the allocation's RMA flush) has completed
         // successfully, or the get was a local or same-node copy that finished before `inner_get` returned. A request
-        // or flush that completes with an error panics before this point (`expect` / `panic!` on the `Err` arm), and a
+        // or flush that completes with an error aborts the process before this point (`ucx_op_abort`), and a
         // staged get copies its block out in `finish` only after that check; so the first `len` spare elements of
         // `result` hold the source PE's `T`s, valid by the `get_buffer` contract.
         unsafe { take_filled_vec(&mut self.result, self.len) }
@@ -452,7 +571,10 @@ impl<T: Remote> Future for UcxGetBufferFuture<T> {
                 // lock, and otherwise trusts the ticket's registered waker.
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx get buffer failed: {:?}", e),
+                Poll::Ready(Err(e)) => ucx_op_abort(
+                    this.alloc.my_pe,
+                    UcxOpError::request("get_buffer", Some(*this.pe), e),
+                ),
             }
         } else if !*this.local_op {
             match this.alloc.poll_wait_rma(this.flush_state) {
@@ -461,7 +583,10 @@ impl<T: Remote> Future for UcxGetBufferFuture<T> {
                     return Poll::Pending;
                 }
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx get buffer failed: {:?}", e),
+                Poll::Ready(Err(e)) => ucx_op_abort(
+                    this.alloc.my_pe,
+                    UcxOpError::flush("get_buffer", Some(*this.pe), e),
+                ),
             }
         }
 
@@ -470,7 +595,7 @@ impl<T: Remote> Future for UcxGetBufferFuture<T> {
         }
         // SAFETY: the request (or, for a get issued without one, the allocation's RMA flush) has completed
         // successfully, or the get was a local or same-node copy that finished before `inner_get` returned. A request
-        // or flush that completes with an error panics before this point (`expect` / `panic!` on the `Err` arm), and a
+        // or flush that completes with an error aborts the process before this point (`ucx_op_abort`), and a
         // staged get copies its block out in `finish` only after that check; so the first `len` spare elements of
         // `result` hold the source PE's `T`s, valid by the `get_buffer` contract. A later poll gets an empty Vec.
         Poll::Ready(unsafe { take_filled_vec(this.result, *this.len) })
@@ -529,7 +654,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxGetIntoBufferFuture<T, B> {
     pub(crate) fn block(mut self) {
         self.issue(GetWait::Fallback);
         if let Some(request) = self.request.take() {
-            request.wait().expect("ucx get into buffer failed");
+            if let Err(e) = request.wait() {
+                ucx_op_abort(
+                    self.alloc.my_pe,
+                    UcxOpError::request("get_into_buffer", Some(self.pe), e),
+                );
+            }
         } else if !self.local_op {
             self.alloc.wait_rma();
         }
@@ -572,9 +702,13 @@ impl<T: Remote, B: AsLamellarBuffer<T>> From<UcxGetIntoBufferFuture<T, B>>
     }
 }
 
-impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxGetIntoBufferFuture<T, B> {
-    type Output = ();
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+impl<T: Remote, B: AsLamellarBuffer<T>> UcxGetIntoBufferFuture<T, B> {
+    /// The body of `poll`, with a UCX error returned instead of handled (UCX-ERR1 stage 1: `poll` turns it into one
+    /// abort; stage 2 in 0.10 can hand it to the caller instead).
+    fn poll_complete(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), UcxOpError>> {
         if !self.issued {
             let mut slot = self.staging_wait.take();
             let issued = self.issue(GetWait::Wait(cx, &mut slot));
@@ -591,7 +725,13 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxGetIntoBufferFuture<T, B> 
                 // lock, and otherwise trusts the ticket's registered waker.
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx get into buffer failed: {:?}", e),
+                Poll::Ready(Err(e)) => {
+                    return Poll::Ready(Err(UcxOpError::request(
+                        "get_into_buffer",
+                        Some(*this.pe),
+                        e,
+                    )));
+                }
             }
         } else if !*this.local_op {
             match this.alloc.poll_wait_rma(this.flush_state) {
@@ -600,14 +740,31 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxGetIntoBufferFuture<T, B> 
                     return Poll::Pending;
                 }
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx get into buffer failed: {:?}", e),
+                Poll::Ready(Err(e)) => {
+                    return Poll::Ready(Err(UcxOpError::flush(
+                        "get_into_buffer",
+                        Some(*this.pe),
+                        e,
+                    )));
+                }
             }
         }
 
         if let Some(staged) = this.staged.take() {
             staged.finish();
         }
-        Poll::Ready(())
+        Poll::Ready(Ok(()))
+    }
+}
+
+impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxGetIntoBufferFuture<T, B> {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match self.as_mut().poll_complete(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(())) => Poll::Ready(()),
+            Poll::Ready(Err(e)) => ucx_op_abort(self.alloc.my_pe, e),
+        }
     }
 }
 

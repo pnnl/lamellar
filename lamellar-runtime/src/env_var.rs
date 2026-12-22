@@ -150,6 +150,16 @@
 //!   target PE. For example `bulk:65536`
 //! - `LAMELLAR_UCX_FENCE_PUT_MAX` - (ucx backend) a blocking put of at most this many bytes is preceded by a `ucp_worker_fence`, so UCX does not
 //!   reorder it behind earlier small puts to the same peer, default: 8, 0 turns the fence off
+//! - `LAMELLAR_UCX_WARMUP` - (ucx backend, diagnostic) `0`/`off` skips the start-up warm-up, which sends one put and one atomic to every
+//!   other PE on every UCX worker so that UCX wires up each lane before concurrent use. For testing whether the warm-up is still needed;
+//!   must be identical on every PE, default: on
+//! - `LAMELLAR_UCX_STARTUP_TIMING` - (ucx backend, diagnostic) `1`/`on` makes PE 0 print one `LAMELLAR_UCX_STARTUP` line per start-up
+//!   phase to stderr, with this PE's time and the minimum and maximum over all PEs (gathered through PMI once start-up is done), and one
+//!   `LAMELLAR_UCX_LANES` line with the transports UCX chose for one remote PE. Adds one barrier and one PMI exchange to start-up; must be
+//!   identical on every PE, default: off
+//! - `LAMELLAR_UCX_INFO` - (ucx backend) `1`/`on` makes PE 0 print the `LAMELLAR_UCX_LANES` line (the transports UCX chose for RMA,
+//!   atomics and active messages to one PE on another node) at start-up. Whatever its value, PE 0 prints a `[LAMELLAR WARNING]` when
+//!   UCX emulates RMA or atomics to another node with active messages, default: off
 //! - `UCX_MEM_EVENTS` (UCX's own variable) - in a build with UCX and a libfabric-based backend (`libfabric*`, `rofi_c`), UCX
 //!   installs memory hooks while the program loads, whichever backend runs, and they break libfabric's memory-registration
 //!   cache. Starting a libfabric-based backend there fails with an error, before the fabric starts, unless `UCX_MEM_EVENTS=no`
@@ -464,6 +474,28 @@ pub(crate) fn on_node_shmem_disabled() -> bool {
         std::env::var("LAMELLAR_ON_NODE_SHM_BACKING")
             .is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
     })
+}
+
+/// `LAMELLAR_UCX_WARMUP` (ucx backend, UCX-EP1): whether start-up sends the warm-up put and atomic to every peer on every worker.
+/// Unset is on; a value that is not a boolean panics (see [`parse_flag`]).
+#[cfg(feature = "enable-ucx")]
+pub(crate) fn ucx_warmup_enabled() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("LAMELLAR_UCX_WARMUP") {
+        Ok(value) => parse_flag(&value).unwrap_or_else(|| {
+            panic!(
+                "LAMELLAR_UCX_WARMUP must be one of 1/true/on/yes or 0/false/off/no, got {value:?}"
+            )
+        }),
+        Err(_) => true,
+    })
+}
+
+/// `LAMELLAR_UCX_STARTUP_TIMING` (ucx backend, UCX-EP1): whether PE 0 prints the start-up phase times. Unset is off.
+#[cfg(feature = "enable-ucx")]
+pub(crate) fn ucx_startup_timing() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| env_flag("LAMELLAR_UCX_STARTUP_TIMING"))
 }
 
 /// Parses a size in bytes: a plain number, or a number with a `K`, `M`, `G` or `T` suffix (powers of 1024; an optional trailing

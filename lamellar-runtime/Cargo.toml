@@ -1022,6 +1022,9 @@ path = "examples/stress_tests/onnode_atomic_stress.rs"
 [[example]]
 name = "onnode_suballoc"
 path = "examples/stress_tests/onnode_suballoc.rs"
+[[example]]
+name = "first_touch_stress"
+path = "examples/stress_tests/first_touch_stress.rs"
 
 [[example]]
 name = "put_bw_mt"
