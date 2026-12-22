@@ -238,16 +238,14 @@ pub fn run<C: Comm + ?Sized, const D: usize>(
     crate::grid::field::fill(&lay, &mut u, |x| spec.mode(x))?;
     let mut v = vec![0.0; nl];
     let o = integ
-        .run_second_order(
+        .run_second_order_fresh(
             wave,
             &mut m,
             comm,
             &mut u,
             &mut v,
             &[spec.t_end],
-            None,
             |_, _, _, _, _| Ok(()),
-            |_, _, _| Ok(()),
         )
         .map_err(|e| conv(e, PdeFailure::Time))?;
     let w2 = spec.omega2();

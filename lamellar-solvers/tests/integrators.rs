@@ -7,8 +7,11 @@
 //! - Newmark's energy `(|v|^2 + <u, A u>) / 2` is conserved to the inner tolerance (drift <= 1e-10 E_0 with inner
 //!   solves to 1e-13; the scheme conserves it exactly in exact arithmetic).
 //! - A Newmark resume from every step is bitwise.
+//! - Without a checkpoint callback (`run`, `run_second_order_fresh`) RK4 and leapfrog on an infallible problem do
+//!   no reduction per step: the count of collective calls does not change with the number of steps. With a
+//!   `ckpt` callback each step adds one agreement.
 
-use lamellar_solvers::comm::SerialComm;
+use lamellar_solvers::comm::{Comm, CommError, ReduceOp, SerialComm};
 use lamellar_solvers::krylov::DistOperator;
 use lamellar_solvers::linear::{Identity, Jacobi, LinearOperator, LinearOpts, OpProps, Shifted};
 use lamellar_solvers::scalar::slices_bits_eq;
@@ -260,5 +263,112 @@ fn newmark_resume_is_bitwise() {
             k + 1
         );
         assert!(or.stats.counts.bitwise_eq(&o.stats.counts));
+    }
+}
+
+/// A serial communicator that counts its collective calls.
+#[derive(Default)]
+struct Counting(usize);
+impl Comm for Counting {
+    fn rank(&self) -> usize {
+        0
+    }
+    fn size(&self) -> usize {
+        1
+    }
+    fn allreduce_sum(&mut self, buf: &mut [f64]) -> Result<(), CommError> {
+        self.0 += 1;
+        SerialComm.allreduce_sum(buf)
+    }
+    fn barrier(&mut self) -> Result<(), CommError> {
+        self.0 += 1;
+        Ok(())
+    }
+    fn allreduce_u64(&mut self, buf: &mut [u64], op: ReduceOp) -> Result<(), CommError> {
+        self.0 += 1;
+        SerialComm.allreduce_u64(buf, op)
+    }
+}
+
+/// Collective calls of a leapfrog run to `t_end` (dt = 0.05): `ckpt` selects run_second_order with a trivial
+/// checkpoint callback, otherwise run_second_order_fresh.
+fn leapfrog_collectives(t_end: f64, ckpt: bool) -> (usize, u64) {
+    let mut integ = Integrator::<f64>::new(TimeOpts::new(Scheme::Leapfrog, 0.05), N).unwrap();
+    let mut p = Heat;
+    let mut m = Identity::new(&p);
+    let mut u: Vec<f64> = (0..N).map(|i| mode(8.0, i)).collect();
+    let mut v = vec![0.0; N];
+    let mut c = Counting::default();
+    let o = if ckpt {
+        integ.run_second_order(
+            &mut p,
+            &mut m,
+            &mut c,
+            &mut u,
+            &mut v,
+            &[t_end],
+            None,
+            |_, _, _, _, _| Ok(()),
+            |_, _, _| Ok(()),
+        )
+    } else {
+        integ.run_second_order_fresh(
+            &mut p,
+            &mut m,
+            &mut c,
+            &mut u,
+            &mut v,
+            &[t_end],
+            |_, _, _, _, _| Ok(()),
+        )
+    }
+    .unwrap();
+    (c.0, o.stats.counts.steps)
+}
+
+/// Collective calls of an RK4 run to `t_end` (dt = 0.05) through `run`, and through `run_resumable` with a
+/// trivial checkpoint callback.
+fn rk4_collectives(t_end: f64, ckpt: bool) -> (usize, u64) {
+    let mut p = Prob(Shifted::new(Heat, -1.0, 0.0));
+    let mut integ = Integrator::<f64>::new(TimeOpts::new(Scheme::Rk4, 0.05), N).unwrap();
+    let mut m = Identity::new(&p);
+    let mut u: Vec<f64> = (0..N).map(|i| mode(8.0, i)).collect();
+    let mut c = Counting::default();
+    let o = if ckpt {
+        integ.run_resumable(
+            &mut p,
+            &mut m,
+            &mut c,
+            &mut u,
+            &[t_end],
+            None,
+            |_, _, _, _| Ok(()),
+            |_, _, _| Ok(()),
+        )
+    } else {
+        integ.run(
+            &mut p,
+            &mut m,
+            &mut c,
+            &mut u,
+            &[t_end],
+            |_, _, _, _| Ok(()),
+        )
+    }
+    .unwrap();
+    (c.0, o.stats.counts.steps)
+}
+
+#[test]
+fn no_reduction_per_step_without_a_checkpoint() {
+    for f in [leapfrog_collectives, rk4_collectives] {
+        let (c10, s10) = f(0.5, false);
+        let (c20, s20) = f(1.0, false);
+        assert_eq!((s10, s20), (10, 20));
+        assert_eq!(c10, c20, "collectives grow with the steps: {c10} vs {c20}");
+        let (k10, _) = f(0.5, true);
+        let (k20, _) = f(1.0, true);
+        assert_eq!(k20 - k10, 10, "one agreement per step with a ckpt callback");
+        assert_eq!(k10 - c10, 10);
     }
 }

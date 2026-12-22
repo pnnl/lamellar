@@ -521,6 +521,9 @@ impl<S: Scalar> Integrator<S> {
     /// Integrate `u` (this PE's block at `t = 0`, or at the start cursor) to the output `times`, calling
     /// `out(p, comm, t, u)` at each and `ckpt(p, comm, step)` after every step. **Collective.** See the
     /// [module documentation](self).
+    ///
+    /// Each `ckpt` call is agreed (one all-reduce per step, so that a failure on one PE reaches every PE); each
+    /// `out` call likewise, at the output times only. [`Self::run`] has no `ckpt` and no per-step agreement.
     #[allow(clippy::too_many_arguments)]
     pub fn run_resumable<P, M, C>(
         &mut self,
@@ -530,13 +533,35 @@ impl<S: Scalar> Integrator<S> {
         u: &mut [S],
         times: &[f64],
         start: Option<Start<TimeCursor, TimeCounts>>,
-        mut out: impl FnMut(&mut P, &mut C, f64, &[S]) -> Result<(), CallbackError>,
-        mut ckpt: impl FnMut(&mut P, &mut C, TimeStep<'_, S>) -> Result<(), CallbackError>,
+        out: impl FnMut(&mut P, &mut C, f64, &[S]) -> Result<(), CallbackError>,
+        ckpt: impl FnMut(&mut P, &mut C, TimeStep<'_, S>) -> Result<(), CallbackError>,
     ) -> Result<Outcome<TimeCursor, TimeStats>, TimeError<P::Error, M::Error>>
     where
         P: SemiDiscrete<S>,
         M: Preconditioner<S> + ?Sized,
         C: Comm + ?Sized,
+    {
+        self.run_first(p, m, comm, u, times, start, out, Some(ckpt))
+    }
+
+    /// The first-order loop; `ckpt = None` skips the callback and its per-step agreement.
+    #[allow(clippy::too_many_arguments)]
+    fn run_first<P, M, C, K>(
+        &mut self,
+        p: &mut P,
+        m: &mut M,
+        comm: &mut C,
+        u: &mut [S],
+        times: &[f64],
+        start: Option<Start<TimeCursor, TimeCounts>>,
+        mut out: impl FnMut(&mut P, &mut C, f64, &[S]) -> Result<(), CallbackError>,
+        mut ckpt: Option<K>,
+    ) -> Result<Outcome<TimeCursor, TimeStats>, TimeError<P::Error, M::Error>>
+    where
+        P: SemiDiscrete<S>,
+        M: Preconditioner<S> + ?Sized,
+        C: Comm + ?Sized,
+        K: FnMut(&mut P, &mut C, TimeStep<'_, S>) -> Result<(), CallbackError>,
     {
         let t_start = Instant::now();
         let opts = self.opts.clone();
@@ -820,25 +845,28 @@ impl<S: Scalar> Integrator<S> {
                 agree(comm, callback(r), false)?;
                 ti += 1;
             }
-            let cursor = TimeCursor { step, ti };
-            let r = ckpt(
-                p,
-                comm,
-                TimeStep {
-                    cursor,
-                    t: step as f64 * dt,
-                    u,
-                    stats: &st,
-                },
-            );
-            agree(comm, callback(r), false)?;
+            if let Some(ckpt) = ckpt.as_mut() {
+                let cursor = TimeCursor { step, ti };
+                let r = ckpt(
+                    p,
+                    comm,
+                    TimeStep {
+                        cursor,
+                        t: step as f64 * dt,
+                        u,
+                        stats: &st,
+                    },
+                );
+                agree(comm, callback(r), false)?;
+            }
             st.timings.callbacks += tc.elapsed().as_secs_f64();
         }
         st.timings.total = t_start.elapsed().as_secs_f64();
         Ok(Outcome::new(TimeCursor { step, ti }, st, resumed))
     }
 
-    /// [`Self::run_resumable`] from the start, without checkpoints.
+    /// [`Self::run_resumable`] from the start, without checkpoints: no callback agreement per step (an explicit
+    /// scheme on an [`Infallible`] problem without `monitor_norm` does no reduction per step).
     pub fn run<P, M, C>(
         &mut self,
         p: &mut P,
@@ -853,7 +881,8 @@ impl<S: Scalar> Integrator<S> {
         M: Preconditioner<S> + ?Sized,
         C: Comm + ?Sized,
     {
-        self.run_resumable(p, m, comm, u, times, None, out, |_, _, _| Ok(()))
+        let no_ckpt = None::<fn(&mut P, &mut C, TimeStep<'_, S>) -> Result<(), CallbackError>>;
+        self.run_first(p, m, comm, u, times, None, out, no_ckpt)
     }
 }
 
