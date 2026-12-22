@@ -1361,6 +1361,12 @@ impl UcxWorld {
         // self.remote_keys.lock().unwrap().clear();
         // self.mem_handles.lock().unwrap().clear();
         self.pmi_barrier();
+        debug!(
+            target: "ucx_amo",
+            "pe {}: {} unmanaged atomics were still in flight when their call returned",
+            self.my_pe,
+            endpoint::unmanaged_amo_pending()
+        );
         debug!("dropped ucx world");
         trace!(target: "drop", "end drop UcxWorld");
     }

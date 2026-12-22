@@ -48,11 +48,11 @@ struct Ticket {
     /// live -- i.e. until `completion_cb` fires, whether or not the local `UcxRequest`
     /// was dropped early (see `issue_ticketed`'s doc comment: the leaked `Arc<Ticket>` clone
     /// keeps this alive regardless). Never read back; just needs a stable address.
-    _scratch: Option<Box<[u8; 8]>>,
+    _scratch: Option<Box<[u64; 2]>>,
 }
 
 impl Ticket {
-    fn new(scratch: Option<Box<[u8; 8]>>) -> Arc<Self> {
+    fn new(scratch: Option<Box<[u64; 2]>>) -> Arc<Self> {
         Arc::new(Ticket {
             done: AtomicBool::new(false),
             status: Mutex::new(ucs_status_t::UCS_INPROGRESS),
@@ -146,7 +146,7 @@ enum LocalState {
 /// [`LocalState`], reclaiming the leaked ticket itself whenever `completion_cb` will never be
 /// invoked for this call.
 fn issue_ticketed(
-    scratch: Option<Box<[u8; 8]>>,
+    scratch: Option<Box<[u64; 2]>>,
     issue: impl FnOnce(*mut std::ffi::c_void) -> ucs_status_ptr_t,
 ) -> LocalState {
     let ticket = Ticket::new(scratch);
@@ -167,6 +167,50 @@ fn issue_ticketed(
         unsafe { drop(Arc::from_raw(leaked as *const Ticket)) };
         TRACKED_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
         LocalState::Resolved(Error::from_ptr(request))
+    }
+}
+
+/// Unmanaged atomics whose `ucp_atomic_op_nbx` returned a request still in progress, so UCX had not necessarily read
+/// the operand yet when the call returned (review F3 / UCX-ATOMDROP1). The operand lives in the op's ticket, so this
+/// is safe now; the count shows how often the window is open. Logged at teardown (`debug`, target `ucx_amo`).
+static UNMANAGED_AMO_PENDING: AtomicU64 = AtomicU64::new(0);
+
+/// The number of unmanaged atomics that were still in flight when their issuing call returned (see
+/// [`UNMANAGED_AMO_PENDING`]).
+pub(crate) fn unmanaged_amo_pending() -> u64 {
+    UNMANAGED_AMO_PENDING.load(Ordering::Relaxed)
+}
+
+/// A ticket scratch buffer holding a copy of an atomic's operand in word 0 (word 1 is free for a reply).
+///
+/// Review F3 / UCX-ATOMDROP1: UCX 1.20 does not promise to have read the operand when `ucp_atomic_op_nbx` returns a
+/// request (`rma/amo_send.c`: the value is packed only on the fast path; a request queued as pending, on a lane still
+/// wiring up, out of resources or waiting for a DCI, reads it later). The callers' operand is a box that an unmanaged
+/// op frees on return, so UCX gets this copy instead, which the ticket keeps until the completion callback.
+///
+/// # Safety
+/// `value` must be valid for reads of `size_of::<T>()` bytes, and `size_of::<T>()` must be at most 8.
+unsafe fn operand_scratch<T>(value: *const T) -> Box<[u64; 2]> {
+    let mut scratch: Box<[u64; 2]> = Box::new([0u64; 2]);
+    debug_assert!(std::mem::size_of::<T>() <= 8);
+    // SAFETY: the caller guarantees `value` is readable for `size_of::<T>()` (<= 8) bytes; word 0 of the fresh box is
+    // 8 bytes and does not overlap it. Copied as bytes, so `value` needs no particular alignment.
+    unsafe {
+        std::ptr::copy_nonoverlapping(
+            value.cast::<u8>(),
+            scratch.as_mut_ptr().cast::<u8>(),
+            std::mem::size_of::<T>(),
+        )
+    };
+    scratch
+}
+
+/// Counts an unmanaged atomic whose request was still in flight when the issuing call returned (see
+/// [`UNMANAGED_AMO_PENDING`]).
+#[inline]
+fn note_unmanaged_amo(local: &LocalState, managed: bool) {
+    if !managed && matches!(local, LocalState::Pending(_)) {
+        UNMANAGED_AMO_PENDING.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -904,13 +948,17 @@ impl Endpoint {
         managed: bool,
     ) -> Option<UcxRequest> {
         assert!(std::mem::size_of::<T>() == 8 || std::mem::size_of::<T>() == 4);
-        // println!("Val: {value:?}");
-
-        let local = issue_ticketed(None, |user_data| unsafe {
+        // Review F3: UCX gets a copy of the operand that the ticket owns, not the caller's (freed on return when
+        // unmanaged); see `operand_scratch`.
+        // SAFETY: `value` points to a live `T` for this call (the callers pass a reference into their op), and `T` is
+        // 4 or 8 bytes (asserted above).
+        let scratch = unsafe { operand_scratch(value) };
+        let operand = scratch.as_ptr();
+        let local = issue_ticketed(Some(scratch), |user_data| unsafe {
             ucp_atomic_op_nbx(
                 self.handle,
                 op,
-                value.cast(),
+                operand.cast(),
                 1 as _,
                 remote_addr as _,
                 rkey.handle,
@@ -938,6 +986,7 @@ impl Endpoint {
         } else {
             None
         };
+        note_unmanaged_amo(&local, managed);
         let req = UcxRequest::new_pending_local(local, &self.worker, epoch_wait);
         if managed { Some(req) } else { None }
     }
@@ -997,13 +1046,20 @@ impl Endpoint {
         // same 8 bytes simultaneously. Give each call its own scratch buffer instead, kept
         // alive by the `Ticket` (not the `UcxRequest`, which can be dropped before
         // completion on the unmanaged path) for exactly as long as the op is in flight.
-        let mut scratch: Box<[u8; 8]> = Box::new([0u8; 8]);
-        let reply_buf = scratch.as_mut_ptr().cast::<T>();
+        //
+        // Review F3: the operand is copied into word 0 of the same scratch for the same reason (the caller's operand
+        // is freed on return when unmanaged, and UCX may read it later); the reply goes to word 1.
+        // SAFETY: `value` points to a live `T` for this call, and `T` is 4 or 8 bytes (asserted above).
+        let mut scratch = unsafe { operand_scratch(value) };
+        let words = scratch.as_mut_ptr();
+        let operand = words.cast_const();
+        // SAFETY: word 1 of the two-word scratch (in bounds); u64 alignment suits a 4- or 8-byte `T`.
+        let reply_buf = unsafe { words.add(1) }.cast::<T>();
         let local = issue_ticketed(Some(scratch), |user_data| unsafe {
             ucp_atomic_op_nbx(
                 self.handle,
                 ucp_atomic_op_t::UCP_ATOMIC_OP_SWAP,
-                value.cast(),
+                operand.cast(),
                 1 as _,
                 remote_addr as _,
                 rkey.handle,
@@ -1033,6 +1089,7 @@ impl Endpoint {
         } else {
             None
         };
+        note_unmanaged_amo(&local, managed);
         let req = UcxRequest::new_pending_local(local, &self.worker, epoch_wait);
         if managed { Some(req) } else { None }
     }
