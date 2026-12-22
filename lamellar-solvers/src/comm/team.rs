@@ -566,8 +566,13 @@ impl Comm for TeamComm {
             pes: members.iter().map(|&p| p as usize).collect(),
         };
         let mine = members.binary_search(&(self.me as u32)).is_ok();
+        // Collective over the parent. The runtime returns a team handle on every parent PE, members or not; on a
+        // non-member its `team_pe_id` is an error and the handle is dropped here (every PE drops its handle, so the
+        // team is torn down consistently).
         let sub = LamellarTeam::create_subteam_from_arch(self.team.clone(), arch);
-        match (sub, mine) {
+        let member = sub.as_ref().map(|t| t.team_pe_id().is_ok());
+        match (sub, mine && member == Some(true)) {
+            (Some(_), false) if !mine && member == Some(false) => Ok(None),
             (Some(t), true) => {
                 let opts = CommOpts {
                     tree_max: self.tree.as_ref().map_or(0, |t| t.max),
