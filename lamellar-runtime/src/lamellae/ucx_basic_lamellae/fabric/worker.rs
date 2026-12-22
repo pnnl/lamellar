@@ -89,6 +89,8 @@ impl Worker {
         let params = Self::flush_params();
         let request = unsafe { ucp_worker_flush_nbx(self.handle, &raw const params) };
         if request.is_null() {
+            // F1: an inline flush does not progress the worker; make one pass (see the `ucx` backend's `wait_all`).
+            self.progress();
             Ok(())
         } else if UCS_PTR_IS_PTR(request) {
             loop {

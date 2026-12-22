@@ -20,6 +20,11 @@ pub(crate) trait UccOobAlloc {
     fn flags_len(&self) -> usize;
     /// Only this PE's outstanding one-sided operations (the bootstrap flags are puts), not collectives.
     fn wait_rma(&self);
+    /// One progress pass over every UCX worker of this PE. Every spin-wait on a flag must call it: when UCX emulates
+    /// RMA with active messages (RC above its endpoint cap, leaving only UD between nodes), a peer's get or put to this
+    /// PE completes only inside this PE's `ucp_worker_progress`, and `wait_rma` with nothing outstanding does not
+    /// progress (review F1: the RC+UD start-up hang).
+    fn progress(&self);
     /// Put `src` to `pe` at byte `offset`.
     unsafe fn put_u8(&self, pe: usize, offset: usize, src: &[u8], blocking: bool, managed: bool);
     /// Get from `pe` at byte `offset` into `dst`.
@@ -744,6 +749,7 @@ mod oob_tests {
             self.0.len()
         }
         fn wait_rma(&self) {}
+        fn progress(&self) {}
         unsafe fn put_u8(&self, _: usize, _: usize, _: &[u8], _: bool, _: bool) {}
         unsafe fn get_u8(&self, _: usize, _: usize, _: bool, _: &mut [u8]) {}
     }
@@ -1099,8 +1105,10 @@ unsafe extern "C" fn oob_collective(
         let alloc = params.ucx_alloc.as_ref().unwrap();
         for i in 1..params.pes.len() {
             // println!("PE[{}]: Waiting for PE: {}", params.my_pe, i);
+            // F1: progress, not just flush, while waiting: with AM-emulated RMA the peers' flag puts to this PE (and
+            // the earlier steps of their own bootstrap) complete only inside this PE's progress.
             while oob_load(alloc.as_ref(), i) == u8::MAX {
-                alloc.wait_rma();
+                alloc.progress();
                 std::thread::yield_now();
             }
             // println!("PE[{}]: Done Waiting for PE: {}", params.my_pe, i);
@@ -1167,10 +1175,14 @@ unsafe extern "C" fn oob_collective(
         }
         // println!("PE[{}]: Done Putting data to Root", params.my_pe);
         // println!("PE[{}]: Waiting data from root", params.my_pe);
+        // F1: progress while waiting. The root's gets of this PE's data and its puts into this PE are served by this
+        // PE's progress when UCX emulates RMA with active messages; a flush with nothing outstanding does not progress.
         while oob_load(alloc.as_ref(), 0) == u8::MAX {
-            alloc.wait_rma();
+            alloc.progress();
             std::thread::yield_now();
         }
+        // The flag put of `one` above must be complete before `one` goes out of scope (the loop no longer flushes).
+        alloc.wait_rma();
         // println!("PE[{}]: Done waiting data from root", params.my_pe);
         oob_store(alloc.as_ref(), 0, u8::MAX);
         // SAFETY: root's data puts to bytes 1.. completed (it flushed them) before its flag put that ended the wait

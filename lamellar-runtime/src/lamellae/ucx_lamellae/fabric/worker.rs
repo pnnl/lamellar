@@ -137,6 +137,10 @@ impl Worker {
         let params = Self::flush_params();
         let request = unsafe { ucp_worker_flush_nbx(self.handle, &raw const params) };
         if request.is_null() {
+            // F1: the flush completes inline when this PE has nothing outstanding, and UCX then does not progress the
+            // worker at all. A caller that waits in a loop on something a peer does (a flag) would starve the peer's
+            // AM-emulated operations on this worker, so make one progress pass here.
+            self.progress();
             Ok(())
         } else if UCS_PTR_IS_PTR(request) {
             loop {
