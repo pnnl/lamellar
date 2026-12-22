@@ -39,6 +39,12 @@
 //! - [`time`]: fixed-step integrators (the θ-method, Crank-Nicolson, RK4; leapfrog and Newmark for `u'' = -K u + f`), and
 //!   [`time::compare`] (Crank-Nicolson against the Lanczos propagator on one operator).
 //! - [`seed`]: a counter-based generator (SplitMix64 of `(seed, stream, index)`).
+//! - [`tsqr`]: distributed tall-skinny QR ([`tsqr::tsqr`], [`tsqr::tsqr_inplace`], [`tsqr::tsqr_r`]) and SVD
+//!   ([`tsqr::tall_svd`]) of a matrix distributed by rows, with numerical rank and null space.
+//! - [`dense`]: small row-major matrices ([`dense::Mat`], [`dense::MatRef`], [`dense::MatMut`]) and local kernels:
+//!   Householder QR, one-sided Jacobi SVD, Hermitian eigenvalues and vectors.
+//! - [`entropy`]: von Neumann entropy, relative entropy (with a defined `+inf`), Bregman divergence, the
+//!   sector-block split, and entanglement spectra.
 //!
 //! # Quick start (serial)
 //!
@@ -162,8 +168,10 @@
 
 pub mod checkpoint;
 pub mod comm;
+pub mod dense;
 #[cfg(feature = "lamellar")]
 pub mod dist;
+pub mod entropy;
 pub mod error;
 mod kernels;
 pub mod krylov;
@@ -178,6 +186,7 @@ pub mod scalar;
 pub mod seed;
 pub mod sparse;
 pub mod time;
+pub mod tsqr;
 
 /// The complex scalar of the vectors: `num_complex::Complex<f64>` (the same type that faer re-exports as `c64`).
 #[allow(non_camel_case_types)]
