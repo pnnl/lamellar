@@ -7,6 +7,7 @@ here is shipped.
 |---|---|---|
 | `darc-model/` | [Stateright](https://crates.io/crates/stateright) 0.31.0: an explicit-state model of the cross-PE Darc protocols | phase 1 (sections 1-6) |
 | `darc-spin/` | [SPIN](https://spinroot.com) 6.5.2 / Promela: the same model, for liveness under fairness, plus a lock-only model | phase 2 (section 7) |
+| `ucx-progress-model/` | Stateright 0.31.0: the UCX lamellae's start-up/teardown progress protocol (UCX-OOB1/F1, UCX-TEARDOWN2) | section 9 |
 | `darc-loom/` | [loom](https://crates.io/crates/loom) 0.7.3: the per-PE atomics and locking (reference counts, DARC-UPG2 guard, C1, the FIFO DistRwLock, the GRWD-T1 `block_on` loop), extracted from the runtime at `77320f1e` | phase 3 (section 8) |
 
 `darc-model` is a standalone crate with its own `Cargo.lock` and an empty `[workspace]` table, so it is not a member
@@ -1117,3 +1118,219 @@ The H-1 generation handshake with a conversion running (the generation is read b
 mode-word puts arriving late (C4), the requesting PE's side of the lock AMs, and async_task itself (the `block_on`
 check uses a re-implementation of its documented state machine). More than one PE with real threads would exceed
 loom's limit of 5 threads per model.
+
+## 9. UCX start-up/teardown progress (UCX-OOB1/F1, UCX-TEARDOWN2), 22 Dec 2026
+
+`ucx-progress-model/` is a Stateright model, built the same way as `darc-model/`, with the same toolchain, Stateright
+version, `run.sh` and output format. It asks one question: with AM-emulated RMA (UD lanes, which UCX uses when RC
+drops out above its endpoint cap), can the PEs get stuck waiting for each other's UCX progress between
+`UcxWorld::new` and the end of `UcxWorld::final_teardown`? It follows three versions of
+the runtime on `runtime/ucx-hard-0.9`: before F1 (`ff92137c^`), with F1 (`f2107df0`), and with the UCX-TEARDOWN2 fix
+on top. The fix makes `UcxWorld::barrier`/`pmi_barrier` progress (`progress_through_barrier`), and its follow-up
+makes `drop_barrier`'s spin progress. The hangs it models were seen at 512 PEs (32 nodes) with RC + UD lanes.
+
+### 9.1 What is modelled
+
+N PEs (2-4 checked; 5 attempted, out of memory). Each PE runs a fixed program. Every step carries the name of the code it stands for,
+and the traces print that name:
+
+- **World build** (`fabric.rs` `UcxWorld::new` ~292-500, `comm.rs` `UcxComm::new`). The warm-up puts to every peer
+  and `warmup_flush_all`. The progressing barrier after the warm-up (~408). The bare PMI barrier after the initial
+  allocations (~461). The `world.barrier()` calls at ~475/~479/~482. Two UCC OOB allgathers, one in `UccContext::new`
+  and one in `UccTeam::new`. The `UcxComm::new` barrier. Then the worker threads start.
+- **UCC OOB allgather** (`ucc.rs` `oob_collective` ~1086-1197), root-serial. Root: spin on every PE's flag, a
+  blocking get of each PE's data, data puts plus `wait_rma`, flag puts plus `wait_rma`. Others: a flag put to root,
+  a spin on root's flag, then (F1 only) `wait_rma`.
+- **User program**: one Lamellar world barrier. `barrier.rs` `barrier_internal` puts its flags, calls `wait_rma`, and
+  spins with `flush_all`. The model collapses the dissemination rounds into one all-to-all round.
+- **`LamellarWorld::drop`** (`lamellar_world.rs` ~649-698): team barrier, `wait_all`, team barrier, then
+  `LamellarTeamRT::destroy` (`lamellar_team.rs` ~1220-1262), which does:
+  - `wait_all`, `quiesce` (a flush) and `lamellae.comm().barrier()`;
+  - `put_dropped`: a flag put to every PE, itself included, then `wait_all`;
+  - `drop_barrier`: a spin until every PE's flag is in;
+  - `lamellae.shutdown()` and `scheduler.shutdown()`.
+
+  After `destroy`: the lamellae barrier (`lamellar_world.rs` ~690), the `UcxComm::drop` barrier, `final_teardown`'s
+  two `pmi_barrier`s (~1338, ~1371), and `close_endpoints` (start every close, progress until all are done, then
+  `progress_through_barrier`).
+
+Operations:
+
+- **AM-emulated** (`emulated = true`). A progress step of the target delivers a put: its AM handler runs and the flag
+  lands. The put is complete, as far as the initiator's flush can see, either in that same progress call (`inline`)
+  or only in a later progress call of the target (deferred). Both choices are explored. Deferral stands for the
+  completion the initiator's flush waits for: the UCP software-RMA reply, or the answer to the ack request that UD's
+  flush sends when the last ack is missing (`uct/ib/ud/base/ud_ep.c` `uct_ud_ep_flush_nolock` ~1191-1198, vendored
+  UCX 1.20.0). A get is served in one target progress step.
+- **Hardware RMA** (`emulated = false`, RC/DC). The network completes an operation without progress on either side.
+
+Who progresses:
+
+- **Main-thread waits.** There are three wait kinds:
+  - progressing: F1's OOB spin loops, the Lamellar barrier spin, `progress_through_barrier`, and a flush while it has
+    its own operations outstanding;
+  - flush-spin: the OOB loops before F1, which call `wait_rma`. They progress only while this PE has operations of
+    its own outstanding, because a flush with nothing outstanding returns without progress;
+  - none: `drop_barrier`'s atomic loads, a bare PMI barrier, and a PE that has exited.
+- **PMI barrier.** A PE leaves a barrier instance once every PE has entered it.
+- **Background progress (`bg_progress`).** From the start of the worker threads until `destroy` shuts down the
+  lamellae and the scheduler, a PE progresses whatever its main thread does. Two things provide it in the code: the
+  command queue's receive task calls `background_flush` while the lamellae is active (`command_queues.rs` ~992-1033),
+  and idle workers call the progress hook (`scheduler/work_stealing.rs` ~240-256). Nothing provides it during the
+  world build, because the scheduler starts after the fabric. The UCX async thread is not an actor. The stacks show it
+  only in `epoll_wait`, and changing the UD timer tick did not change the hang, so it delivers nothing in the model.
+
+Configurations (`configs` in `src/lib.rs`):
+
+| Config | Code | F1 OOB progress | World/PMI barriers progress | RMA |
+|---|---|---|---|---|
+| `base-f1` | before `ff92137c` | no (flush-spin) | no | emulated |
+| `base-teardown2` | `f2107df0` | yes | no (bare `pmi.barrier`) | emulated |
+| `fixed` | TEARDOWN2 fix | yes | yes (`progress_through_barrier`) | emulated |
+| `*-rc` | the same three | | | hardware |
+| `fixed-nobg` | TEARDOWN2 fix, but no background progress | yes | yes | emulated |
+| `fixed2` | TEARDOWN2 fix plus follow-up: `flush_all()` in `drop_barrier`'s spin | yes | yes | emulated |
+| `fixed2-nobg` | fix plus follow-up, worker threads stop progressing at `scheduler.begin_shutdown()` | yes | yes | emulated |
+
+Properties:
+
+- **`always` "no deadlock"**: a state without successors is one where every PE has exited. Two variants split it by
+  phase, "in the world build" and "after the world build". The split is there because a start-up deadlock is shorter
+  and would otherwise hide the teardown one in the BFS.
+- **`always` progress rule**: no PE is stuck in a wait that makes no progress, or has exited, while an emulated
+  operation targeting it is unacknowledged. This is the general rule that F1 and TEARDOWN2 enforce. It implies "no
+  deadlock" here, and it is stronger: it also flags a non-progressing wait that happens to be released later.
+- **`eventually` "every PE exits"**: bounded, as in the Darc model. The model has no cycles, so every maximal path
+  ends.
+- **`sometimes` reachability checks**: world built; every PE exits; a put delivered but not acknowledged; a PE past
+  `drop_barrier` while a peer is still in `put_dropped`'s flush. The last one is the TEARDOWN2 race window, which the
+  fixed code still reaches but survives.
+
+### 9.2 What is not modelled
+
+- UCX internals: lanes, the UD window and retransmit timing, the UD async timer, UCP requests, the CMPL protocol
+  details, endpoint wire-up. "Inline or deferred completion" is the whole abstraction of them. Message loss and
+  timeouts are not modelled, so the model has no timing either: a deferred completion waits for the target's next
+  progress, however long that takes.
+- Data, addresses and UCC itself. Only the flag words and the program order matter.
+- The real barrier algorithm: the Lamellar barrier is one all-to-all round instead of dissemination rounds. Active
+  messages, team counters in `wait_all`, sub-teams, the xpmem barrier (~1360), and the single extra progress pass
+  that F1 added to an inline `Worker::wait_all`. Leaving that pass out is conservative: it may serve nothing.
+- `base-f1` keeps the `f2107df0` teardown (F7 `wait_rma`, F8 `close_endpoints`). Its start-up deadlock comes first in
+  any case.
+- Threads within a PE, other than the background-progress switch. Panics and `LAMELLAR_PANIC_ABORT`.
+
+### 9.3 Results
+
+One node (AMD EPYC 7502, 16 checker threads), rustc 1.100.0, stateright
+0.31.0, release build, BFS. "Unique" counts distinct states and "Depth" is the longest path. The BFS stops
+once every property has a discovery, so a must-fail configuration's count can be below a full exploration.
+
+| Config | N | States | Unique | Depth | s | RSS MB | Verdict |
+|---|---|---|---|---|---|---|---|
+| fixed | 2 | 821 | 466 | 131 | 0.00 | 2 | pass |
+| fixed | 3 | 88,413 | 18,746 | 222 | 0.05 | 7 | pass |
+| fixed | 4 | 103,360,401 | 9,929,498 | 323 | 22.4 | 2,179 | pass |
+| fixed-rc | 2 / 3 / 4 | 577 / 11,188 / 741,907 | 354 / 3,920 / 143,682 | 131 / 218 / 317 | 0.26 (N=4) | 32 | pass |
+| base-teardown2-rc | 2 / 3 / 4 | as fixed-rc | as fixed-rc | | 0.28 (N=4) | 32 | pass |
+| base-f1-rc | 2 / 3 / 4 | 567 / 11,080 / 741,087 | 348 / 3,874 / 143,412 | 129 / 214 / 311 | 0.28 (N=4) | 35 | pass |
+| base-f1 | 2 | 66 | 45 | 20 | 0.00 | 2 | **deadlock in the world build** (19 steps) |
+| base-f1 | 3 | 6,280 | 1,423 | 33 | 0.00 | 2 | same (32 steps) |
+| base-f1 | 4 | 7,573,328 | 710,453 | 48 | 2.3 | 135 | same (47 steps) |
+| base-teardown2 | 2 | 813 | 466 | 131 | 0.00 | 2 | **deadlock after the build** (102 steps) and **in the build** (54) |
+| base-teardown2 | 3 | 88,147 | 18,746 | 220 | 0.05 | 8 | same (172 / 89 steps) |
+| base-teardown2 | 4 | 100,947,703 | 9,792,747 | 323 | 21.7 | 2,136 | same (262 / 127 steps) |
+| fixed-nobg | 2 / 3 / 4 | 617 / 69,633 / 92,999,057 | 415 / 17,674 / 9,648,277 | 132 / 224 / 320 | 19.7 (N=4) | 2,080 | **deadlock after the build** (98 / 174 / 245 steps) |
+| fixed2 | 2 | 821 | 466 | 131 | 0.00 | 2 | pass |
+| fixed2 | 3 | 88,413 | 18,746 | 221 | 0.06 | 7 | pass |
+| fixed2 | 4 | 103,360,401 | 9,929,498 | 321 | 22.7 | 2,027 | pass |
+| fixed2-nobg | 2 | 829 | 478 | 133 | 0.00 | 2 | pass |
+| fixed2-nobg | 3 | 88,656 | 19,214 | 225 | 0.06 | 7 | pass |
+| fixed2-nobg | 4 | 103,678,617 | 10,043,018 | 333 | 22.7 | 2,578 | pass |
+
+The `fixed2` rows are from a later run on the same node type with 16 threads, after the follow-up was added.
+
+N=5 (32 threads, 200 GB) did not finish. It was still on its first configuration (`fixed`) at 207 GB
+resident after 15 min, and it was cancelled (unique states grew about 530x from N=3 to N=4). Symmetry reduction
+over the non-root PEs (Stateright supports it) would be the way to reach N=5. The bugs need only N=2.
+
+Every `pass` configuration reaches "every PE exits" and its reachability checks, and every `always` and `eventually`
+property holds in it. Each must-fail configuration also violates the progress rule and "every PE exits". With
+hardware RMA, all three code versions pass. Emulation is what makes the barrier kind matter, as in the observed hangs.
+`cargo test --release` runs 13 tests (N=2 and N=3, pass and must-fail, including the shape of each counterexample's
+final state) in 3 s on a login node.
+
+### 9.4 Counterexamples (N=2 unless stated; full traces in `traces/`, written by `run.sh`)
+
+**base-f1, the start-up deadlock (UCX-OOB1).** All PEs pass the warm-up and the start-up barriers. Then PE 1 puts its
+flag to root and spins on root's flag. Root spins on PE 1's flag with nothing of its own outstanding, so its
+`wait_rma` returns without progress, and PE 1's flag is never delivered. PE 1's flush progresses, but it waits for
+root. Final state at N=4, matching the stacks of the start-up hang (every PE in `oob_collective`, in `wait_rma` → `Worker::wait_all`):
+
+```
+PE0: UccContext::new OOB allgather  Wait{FlushSpin}  out=0 in=3  WAIT(no progress)
+PE1..3: UccContext::new OOB allgather  Wait{FlushSpin} on root's flag  out=1  WAIT(progressing)
+in flight: PE1/2/3 -> PE0 flag puts, not delivered
+```
+
+**base-teardown2, the teardown deadlock (UCX-TEARDOWN2).** It is steps 93-102 of 102, after a clean build and a clean
+`destroy` barrier:
+
+```
+ 93. PE0 put_dropped puts (to PE0 itself: lands; to PE1: in flight)
+ 94. PE0 put_dropped wait_all                      WAIT(progressing), bg=on
+ 95. PE1 put_dropped puts
+ 96. PE1 put_dropped wait_all                      WAIT(progressing), bg=on
+ 97. PE1 progresses: PE0's flag lands, completion deferred
+ 98. PE0 progresses: PE1's flag lands, completed inline
+ 99. PE1 has every flag: leaves drop_barrier
+100. PE1 lamellae.shutdown + scheduler.shutdown    bg=off
+101-102. PE1 enters the lamellae barrier (lamellar_world.rs ~690), a bare PMI fence: WAIT(no progress)
+final: PE0 in put_dropped's wait_all (out=1), waiting for the completion that only PE1's progress can send;
+       PE1 in the PMI fence, waiting for PE0.
+```
+
+At N=4 it is the same, with one PE in `put_dropped`'s flush (its puts to two PEs delivered, not completed, worker
+threads still on) and three PEs in the lamellae PMI barrier. That matches the stacks of the teardown hang: 48-59 PEs had a worker
+thread in `put_dropped` → `Worker::wait_all`, spinning in `ucp_worker_progress`, and the rest were in
+`Pmi2::barrier`. The model also settles which barrier those PEs were in. It must be the
+lamellae barrier at `lamellar_world.rs` ~690. The `destroy` barrier (~1248) comes before `put_dropped`, so every PE
+has passed it before any flag is put.
+
+### 9.5 Findings
+
+- **The fix holds at N = 2, 3, 4**, with emulated and hardware RMA, under every ordering of delivery and inline or
+  deferred completion: no deadlock, every PE exits, and the progress rule holds.
+- **`f2107df0` also has a start-up instance of TEARDOWN2, not seen in the runs.** A non-root PE sees root's OOB flag,
+  finishes its own `wait_rma`, and enters the bare `world.barrier()` after the OOB allgather (here after `UccTeam::new`,
+  into `UcxComm::new`'s barrier; after `UccContext::new` it is ~479). Meanwhile root's final `wait_rma` waits for that
+  PE to complete root's flag put. It needs the completion to be deferred. At start-up, with one flag per peer, that
+  is evidently rare: start-up passed 8/8 at 512 PEs and in every run with RC capped. These barriers are `UcxWorld::barrier`,
+  so the TEARDOWN2 fix already covers them.
+- **The fix relies on background progress during `drop_barrier`** (`fixed-nobg`). `drop_barrier`'s spin calls no
+  progress. A PE that finishes its own `put_dropped` flush before a peer's flag reaches it is served only by its worker
+  threads: the command queue's `background_flush` and the progress hook, which run until `lamellae.shutdown()`.
+  Without them the fixed code deadlocks there. Final state at N=4: two PEs in `drop_barrier`, two in `put_dropped`'s
+  flush, puts to the waiting PEs undelivered. This is not a bug in the runtime as configured, where the workers run
+  until after `drop_barrier`. But it is a dependency that nothing states. **Closed by the follow-up**:
+  `drop_barrier`'s spin calls `lamellae.comm().flush_all()`, as the Lamellar barrier's spin does.
+  `fixed2` passes at N = 2, 3, 4. So does `fixed2-nobg`, where the worker threads stop progressing at
+  `scheduler.begin_shutdown()`, before `put_dropped`. The teardown no longer relies on background progress at all:
+  from `begin_shutdown` on, every main-thread wait progresses by itself.
+- **The rule, as checked:** no PE may block without progressing, or exit, while an operation targeting it can still
+  need its progress. Every deadlock found violates it. With hardware RMA it is vacuous, and every version passes.
+
+### 9.6 Running it
+
+```sh
+cd verification/ucx-progress-model
+cargo test --release                                       # 13 small checks, seconds
+cargo run --release -- list
+cargo run --release -- base-teardown2 2 4 traces           # one check: config, PEs, threads, trace directory
+./run.sh                                                    # every configuration at N = 2, 3, 4 (~2 min, 16 threads)
+sbatch -A <account> modelcheck.sbatch                       # the same as a one-node Slurm job
+NS=5 sbatch -A <account> --mem=200G --cpus-per-task=32 modelcheck.sbatch
+```
+
+`modelcheck.sbatch` uses whatever `cargo` is on `PATH` (or `$CARGO_HOME/bin`); build once beforehand
+(`cargo build --release`) if the compute nodes have no network.

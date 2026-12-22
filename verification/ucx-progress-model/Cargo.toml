@@ -1,0 +1,21 @@
+[package]
+name = "ucx-progress-model"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+description = "Stateright model of the UCX lamellae's start-up/teardown progress protocol (internal verification tooling, not shipped)"
+license-file = "../../LICENSE"
+
+# Standalone crate: not a member of the lamellar-runtime workspace, with its own Cargo.lock, so the runtime's
+# dependency tree and lock file are untouched.
+[workspace]
+
+[dependencies]
+stateright = "=0.31.0"
+
+[profile.release]
+debug = 1
+
+[profile.test]
+opt-level = 3
