@@ -137,7 +137,9 @@ impl HaloPlan {
     /// Local (not collective). The plan of PE `me` of `part`. `runs_of(rows)` is the operator's geometry: the global
     /// indices that rows `rows` read, as runs, in any order. The plan clips them to the global range, removes the
     /// local block, sorts them and merges runs separated by at most `gap` rows (the gap is fetched too). `part_rows`
-    /// rows per part; 0 for one part.
+    /// rows per part; 0 for one part. On an empty local block `runs_of` is called once with the empty range: no
+    /// runs gives a plan with no parts, runs give one part with no rows that fetches them (a caller with a fixed
+    /// list of rows to fetch gets them on every PE).
     pub fn build(
         part: &Partition,
         me: usize,
@@ -173,6 +175,25 @@ impl HaloPlan {
             });
             rlo = rhi;
         }
+        // An empty local block reads no rows of its own, but a caller whose runs do not depend on the rows (a
+        // fixed list of global rows to fetch) still needs them: `runs_of` is asked once for the empty range, and
+        // a non-empty answer is one part with no rows. A row geometry answers nothing, so its plan stays empty.
+        if lo == hi {
+            let runs = normalize(runs_of(lo..lo), n, lo, hi, gap)?;
+            if !runs.is_empty() {
+                let mut off = Vec::with_capacity(runs.len());
+                let mut tot = 0usize;
+                for r in &runs {
+                    off.push(tot);
+                    tot = tot.checked_add(r.len).ok_or(DistError::OutOfRange)?;
+                }
+                parts.push(Part {
+                    rows: lo..lo,
+                    runs,
+                    off,
+                });
+            }
+        }
         let ghost_len = parts
             .iter()
             .map(|p| p.runs.iter().map(|r| r.len).sum::<usize>())
@@ -181,7 +202,7 @@ impl HaloPlan {
         Ok(Self { parts, ghost_len })
     }
 
-    /// Number of parts (0 for an empty block).
+    /// Number of parts (0 for an empty block that fetches nothing).
     pub fn parts(&self) -> usize {
         self.parts.len()
     }
@@ -799,10 +820,21 @@ mod tests {
         })
         .unwrap();
         assert_eq!(p.parts(), 3);
-        // empty block: no parts
+        // empty block, row geometry (no runs for no rows): no parts
         let e = Partition::equal(2, 4).unwrap();
-        let p = HaloPlan::build(&e, 3, 0, 0, |_| vec![Run { start: 0, len: 1 }]).unwrap();
+        let p = HaloPlan::build(&e, 3, 0, 0, |r| {
+            if r.is_empty() {
+                Vec::new()
+            } else {
+                vec![Run { start: 0, len: 1 }]
+            }
+        })
+        .unwrap();
         assert_eq!((p.parts(), p.ghost_len()), (0, 0));
+        // empty block, a fixed list of rows: one part with no rows that fetches them
+        let p = HaloPlan::build(&e, 3, 0, 0, |_| vec![Run { start: 0, len: 1 }]).unwrap();
+        assert_eq!((p.parts(), p.ghost_len()), (1, 1));
+        assert!(p.part(0).unwrap().0.is_empty());
     }
 
     #[test]
