@@ -265,6 +265,27 @@ pub(crate) fn agree<T, E, K, C: Comm + ?Sized>(
     }
 }
 
+/// **Collective** (every PE calls it with its own local result): agree on a PE-local result before a collective
+/// call, so that no PE goes on into a collective operation while another returns. One all-reduce of an error flag;
+/// the PE that failed gets its error back, every other PE [`SolverError::Remote`]. Use it on local constructors and
+/// checks (for example [`Jacobi::new`](crate::linear::Jacobi::new), or an application's own input checks) whose
+/// outcome can differ between PEs:
+///
+/// ```
+/// use lamellar_solvers::comm::SerialComm;
+/// use lamellar_solvers::error::{SolverError, agree_result};
+/// use lamellar_solvers::linear::LinearFailure;
+/// let local: Result<u32, SolverError<std::convert::Infallible, LinearFailure>> =
+///     Err(SolverError::InvalidInput("bad"));
+/// assert!(matches!(agree_result(&mut SerialComm, local), Err(SolverError::InvalidInput(_))));
+/// ```
+pub fn agree_result<T, E, K, C: Comm + ?Sized>(
+    comm: &mut C,
+    res: Result<T, SolverError<E, K>>,
+) -> Result<T, SolverError<E, K>> {
+    agree(comm, res, false)
+}
+
 /// Whether `E` can fail (`Infallible` cannot): the per-product agreement is skipped otherwise.
 pub(crate) fn fallible<E: 'static>() -> bool {
     std::any::TypeId::of::<E>() != std::any::TypeId::of::<Infallible>()

@@ -100,7 +100,8 @@ pub struct Jacobi<S> {
 impl<S: Scalar> Jacobi<S> {
     /// From `op.diagonal()`, with `omega = 1`. Local (no communication). `Unsupported` if the operator does not
     /// provide its diagonal; `InvalidInput` for a zero or non-finite diagonal entry on this PE (the solvers agree
-    /// on it at their entry; called alone, the caller agrees).
+    /// on it at their entry; called alone, the caller agrees: [`Self::new_agreed`], or
+    /// [`agree_result`](crate::error::agree_result) on a result built otherwise).
     pub fn new<Op: LinearOperator<S> + ?Sized>(
         op: &Op,
     ) -> Result<Self, SolverError<Infallible, LinearFailure>> {
@@ -138,6 +139,16 @@ impl<S: Scalar> Jacobi<S> {
             hpd,
             par: true,
         })
+    }
+
+    /// **Collective**: [`Self::new`] agreed over `comm` (one all-reduce): every PE gets `Ok`, or the PE whose
+    /// diagonal failed its error and every other PE [`SolverError::Remote`]. Use it before a collective solve, where
+    /// a PE that returned early from the local [`Self::new`] would leave the others waiting.
+    pub fn new_agreed<Op: LinearOperator<S> + ?Sized, C: crate::comm::Comm + ?Sized>(
+        comm: &mut C,
+        op: &Op,
+    ) -> Result<Self, SolverError<Infallible, LinearFailure>> {
+        crate::error::agree_result(comm, Self::new(op))
     }
 
     /// Use the rayon pool for `apply_inv` (default `true`; it never changes results).

@@ -2,7 +2,7 @@
 //! line on PE 0, and `DIGEST` lines (bit-pattern hashes of results) that a driver script compares across backends.
 //!
 //! ```text
-//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR] -- <launcher options, e.g. --pes 4 --lamellae shmem>
+//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree] -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
 // `ensure!(x <= bound)` negates the comparison on purpose: a NaN must fail the check. The expansion of
@@ -829,6 +829,110 @@ fn ckpt(cx: &mut Ctx, dir: &Path) -> R {
     Ok(())
 }
 
+// ------------------------------------------------------------------------------------------------ agreement
+
+/// Local failures on one PE only reach every PE: `Schrodinger::new` with a non-finite potential value owned by the
+/// last PE, and `Jacobi::new_agreed` on an operator whose diagonal is zero on the last PE only. Every PE returns an
+/// error (the failing PE its own, the others `Remote`) and the harness goes on (no PE is left in a collective).
+fn agree(cx: &mut Ctx) -> R {
+    let sp = tdse_spec();
+    let g = sp.grid().map_err(e2s)?;
+    let dec = BoxDecomp::balanced(&g, cx.np, 1).map_err(e2s)?;
+    let last = cx.np - 1;
+    // a point owned by the last PE: the high corner of the grid
+    let lay = GridLayout::new(&g, &dec, last).map_err(e2s)?;
+    let b = lay.local_box();
+    // within half a spacing of the last PE's high corner point: that point only
+    let corner: [f64; 3] = std::array::from_fn(|d| g.coord(d, b.hi[d] as i64 - 1) - 0.5 * g.h(d));
+    let pot = sp.potential();
+    let bad = move |x: [f64; 3]| {
+        if (0..3).all(|d| x[d] > corner[d]) {
+            f64::NAN
+        } else {
+            pot(x)
+        }
+    };
+    let r = Schrodinger::new(
+        &cx.team,
+        g.clone(),
+        dec.clone(),
+        sp.order,
+        bad,
+        GridHaloOpts::default(),
+    );
+    let want =
+        |me: usize, e: &SolverError<std::convert::Infallible, lamellar_pde::error::PdeFailure>| {
+            if me == last {
+                matches!(e, SolverError::InvalidInput(_))
+            } else {
+                matches!(e, SolverError::Remote)
+            }
+        };
+    let local = match &r {
+        Ok(_) => Err("Schrodinger::new accepted a non-finite potential".to_string()),
+        Err(e) if want(cx.me, e) || (cx.np == 1 && matches!(e, SolverError::InvalidInput(_))) => {
+            Ok(())
+        }
+        Err(e) => Err(format!("Schrodinger::new: unexpected {e:?}")),
+    };
+    drop(r);
+    cx.agree(local)?;
+    // Jacobi on a diagonal that is zero at one point of the last PE only
+    struct ZeroDiag<'a> {
+        h: &'a Schrodinger<3>,
+        zero: bool,
+    }
+    impl DistOperator for ZeroDiag<'_> {
+        fn global_len(&self) -> u64 {
+            self.h.global_len()
+        }
+        fn local_range(&self) -> std::ops::Range<u64> {
+            self.h.local_range()
+        }
+    }
+    impl LinearOperator<c64> for ZeroDiag<'_> {
+        type Error = std::convert::Infallible;
+        fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
+            y.copy_from_slice(x);
+            Ok(())
+        }
+        fn diagonal(&self, d: &mut [c64]) -> Option<()> {
+            d.iter_mut().for_each(|v| *v = c64::new(1.0, 0.0));
+            if self.zero && !d.is_empty() {
+                d[0] = c64::new(0.0, 0.0);
+            }
+            Some(())
+        }
+    }
+    let h = Schrodinger::new(
+        &cx.team,
+        g,
+        dec,
+        sp.order,
+        sp.potential(),
+        GridHaloOpts::default(),
+    )
+    .map_err(e2s)?;
+    let op = ZeroDiag {
+        h: &h,
+        zero: cx.me == last,
+    };
+    let r = Jacobi::new_agreed(&mut cx.comm, &op);
+    let local = match &r {
+        Ok(_) => Err("Jacobi::new_agreed accepted a zero diagonal".to_string()),
+        Err(SolverError::InvalidInput(_)) if cx.me == last => Ok(()),
+        Err(SolverError::Remote) if cx.me != last => Ok(()),
+        Err(e) => Err(format!("Jacobi::new_agreed: unexpected {e:?}")),
+    };
+    cx.agree(local)?;
+    if cx.me == 0 {
+        println!(
+            "  agree: a bad potential / diagonal on PE {last} only: every PE got an error (PE {last} its own, the others Remote)"
+        );
+    }
+    Ok(())
+}
+
 fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
     let dir = rest
         .first()
@@ -839,6 +943,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "solvers" => solvers(cx),
         "tdse" => tdse(cx),
         "ckpt" => ckpt(cx, &dir),
+        "agree" => agree(cx),
         _ => Err(format!("unknown subcommand {cmd}")),
     }
 }
@@ -859,7 +964,7 @@ fn main() {
     let mut cx = Ctx { team, comm, me, np };
     let (cmds, rest): (Vec<String>, Vec<String>) = match args.first().map(String::as_str) {
         None | Some("all") => (
-            ["stencil", "solvers", "tdse", "ckpt"]
+            ["stencil", "solvers", "tdse", "ckpt", "agree"]
                 .map(String::from)
                 .to_vec(),
             args.get(1).cloned().into_iter().collect(),

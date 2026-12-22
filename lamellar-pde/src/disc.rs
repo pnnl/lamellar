@@ -33,6 +33,11 @@ impl<const D: usize> Schrodinger<D> {
     ) -> Result<Self, PdeLocalError> {
         let mut pot = vec![0.0f64; lap.layout().local_len()];
         fill(lap.layout(), &mut pot, v)?;
+        if !pot.iter().all(|x| x.is_finite()) {
+            return Err(PdeLocalError::Invalid(
+                "Schrodinger: a non-finite potential value",
+            ));
+        }
         Ok(Self {
             lap,
             v: pot,
@@ -40,7 +45,7 @@ impl<const D: usize> Schrodinger<D> {
         })
     }
 
-    /// The serial operator.
+    /// The serial operator (`InvalidInput`-like [`PdeLocalError::Invalid`] for a non-finite potential value).
     pub fn serial(
         grid: Grid<D>,
         order: FdOrder,
@@ -50,7 +55,9 @@ impl<const D: usize> Schrodinger<D> {
         Self::from_parts(lap, v)
     }
 
-    /// **Collective**: the distributed operator on `decomp` (one box per PE of `team`).
+    /// **Collective**: the distributed operator on `decomp` (one box per PE of `team`). The potential must be
+    /// finite at every point; the check is agreed over the team (one all-reduce), so every PE gets the same
+    /// outcome: `InvalidInput` on a PE with a non-finite value, `Remote` on the others.
     #[cfg(feature = "lamellar")]
     pub fn new(
         team: &std::sync::Arc<lamellar::LamellarTeam>,
@@ -68,7 +75,10 @@ impl<const D: usize> Schrodinger<D> {
             Homogeneous,
             opts,
         )?;
-        Ok(Self::from_parts(lap, v)?)
+        let local = Self::from_parts(lap, v).map_err(crate::error::PdeError::<Infallible>::from);
+        let mut comm = lamellar_solvers::comm::TeamComm::new(team)
+            .map_err(lamellar_solvers::SolverError::from)?;
+        lamellar_solvers::error::agree_result(&mut comm, local)
     }
 
     /// Use the rayon pool for the stencil interior (never changes results).
