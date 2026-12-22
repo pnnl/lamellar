@@ -1,0 +1,176 @@
+//! Discretizations built on [`StencilOperator`]: [`Schrodinger`], `H = -1/2 Δ_h + V`.
+
+#![forbid(unsafe_code)]
+
+use crate::bc::Homogeneous;
+use crate::error::PdeLocalError;
+use crate::grid::field::fill;
+use crate::grid::{Grid, GridLayout};
+use crate::stencil::{FdOrder, Laplacian, StencilOperator};
+use lamellar_solvers::krylov::HermitianOperator;
+use lamellar_solvers::layout::DistOperator;
+use lamellar_solvers::linear::{LinearOperator, OpProps};
+use lamellar_solvers::{VCHUNK, c64};
+use std::convert::Infallible;
+use std::ops::Range;
+
+/// `H = -1/2 Δ_h + V(x)` on a periodic or homogeneous-Dirichlet grid: real symmetric. Implements both
+/// [`HermitianOperator`] (the Lanczos propagator, with a row-wise `local_energy` that reuses one scratch vector)
+/// and [`LinearOperator<c64>`] (the Crank-Nicolson systems); both `apply`s are the same code, so they give the same
+/// bits.
+///
+/// At each point: `y = (Δ_h x).mul_real(-1/2) + x.mul_real(V)`, in that order.
+pub struct Schrodinger<const D: usize> {
+    lap: StencilOperator<c64, Laplacian<D>, Homogeneous, D>,
+    v: Vec<f64>,
+    scratch: Vec<c64>,
+}
+
+impl<const D: usize> Schrodinger<D> {
+    fn from_parts(
+        lap: StencilOperator<c64, Laplacian<D>, Homogeneous, D>,
+        v: impl Fn([f64; D]) -> f64,
+    ) -> Result<Self, PdeLocalError> {
+        let mut pot = vec![0.0f64; lap.layout().local_len()];
+        fill(lap.layout(), &mut pot, v)?;
+        Ok(Self {
+            lap,
+            v: pot,
+            scratch: Vec::new(),
+        })
+    }
+
+    /// The serial operator.
+    pub fn serial(
+        grid: Grid<D>,
+        order: FdOrder,
+        v: impl Fn([f64; D]) -> f64,
+    ) -> Result<Self, PdeLocalError> {
+        let lap = StencilOperator::serial(grid.clone(), Laplacian::new(&grid, order), Homogeneous)?;
+        Self::from_parts(lap, v)
+    }
+
+    /// **Collective**: the distributed operator on `decomp` (one box per PE of `team`).
+    #[cfg(feature = "lamellar")]
+    pub fn new(
+        team: &std::sync::Arc<lamellar::LamellarTeam>,
+        grid: Grid<D>,
+        decomp: crate::grid::BoxDecomp<D>,
+        order: FdOrder,
+        v: impl Fn([f64; D]) -> f64,
+        opts: crate::halo::GridHaloOpts,
+    ) -> Result<Self, crate::error::PdeError<Infallible>> {
+        let lap = StencilOperator::new(
+            team,
+            grid.clone(),
+            decomp,
+            Laplacian::new(&grid, order),
+            Homogeneous,
+            opts,
+        )?;
+        Ok(Self::from_parts(lap, v)?)
+    }
+
+    /// Use the rayon pool for the stencil interior (never changes results).
+    #[must_use]
+    pub fn with_par(mut self, par: bool) -> Self {
+        self.lap = self.lap.with_par(par);
+        self
+    }
+
+    /// The layout.
+    pub fn layout(&self) -> &GridLayout<D> {
+        self.lap.layout()
+    }
+
+    /// This PE's potential values.
+    pub fn potential(&self) -> &[f64] {
+        &self.v
+    }
+
+    /// The Laplacian operator.
+    pub fn laplacian(&self) -> &StencilOperator<c64, Laplacian<D>, Homogeneous, D> {
+        &self.lap
+    }
+
+    /// The halo counters of the one-column halo (distributed operators).
+    #[cfg(feature = "lamellar")]
+    pub fn halo_stats(&self) -> Option<&crate::halo::HaloStats> {
+        self.lap.halo_stats(1)
+    }
+
+    fn h(&mut self, b: usize, x: &[c64], y: &mut [c64]) {
+        let _ = self.lap.apply_block(b, x, y);
+        for (i, vi) in self.v.iter().enumerate() {
+            for c in 0..b {
+                let k = i * b + c;
+                if let (Some(yk), Some(xk)) = (y.get_mut(k), x.get(k)) {
+                    *yk = c64::new(yk.re * -0.5, yk.im * -0.5) + c64::new(xk.re * vi, xk.im * vi);
+                }
+            }
+        }
+    }
+}
+
+impl<const D: usize> DistOperator for Schrodinger<D> {
+    fn global_len(&self) -> u64 {
+        self.lap.global_len()
+    }
+    fn local_range(&self) -> Range<u64> {
+        self.lap.local_range()
+    }
+}
+
+impl<const D: usize> HermitianOperator for Schrodinger<D> {
+    type Error = Infallible;
+    fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Infallible> {
+        self.h(1, x, y);
+        Ok(())
+    }
+    fn apply_block(&mut self, b: usize, x: &[c64], y: &mut [c64]) -> Result<(), Infallible> {
+        if b > 0 {
+            self.h(b, x, y);
+        }
+        Ok(())
+    }
+    /// `Re <x, H x>` on this PE, summed in `VCHUNK` chunks (the default's order), with one reused scratch vector.
+    fn local_energy(&mut self, x: &[c64]) -> Result<f64, Infallible> {
+        let mut y = std::mem::take(&mut self.scratch);
+        y.resize(x.len(), c64::new(0.0, 0.0));
+        self.h(1, x, &mut y);
+        let parts: Vec<f64> = x
+            .chunks(VCHUNK)
+            .zip(y.chunks(VCHUNK))
+            .map(|(a, b)| a.iter().zip(b).map(|(p, q)| (p.conj() * q).re).sum::<f64>())
+            .collect();
+        self.scratch = y;
+        Ok(parts.iter().sum())
+    }
+}
+
+impl<const D: usize> LinearOperator<c64> for Schrodinger<D> {
+    type Error = Infallible;
+    fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Infallible> {
+        self.h(1, x, y);
+        Ok(())
+    }
+    fn apply_block(&mut self, b: usize, x: &[c64], y: &mut [c64]) -> Result<(), Infallible> {
+        if b > 0 {
+            self.h(b, x, y);
+        }
+        Ok(())
+    }
+    fn properties(&self) -> OpProps {
+        OpProps::GENERAL
+            .with_hermitian(true)
+            .with_real(true)
+            .with_complex_symmetric(true)
+    }
+    fn diagonal(&self, d: &mut [c64]) -> Option<()> {
+        self.lap.diagonal(d)?;
+        for (di, vi) in d.iter_mut().zip(&self.v) {
+            *di = c64::new(di.re * -0.5, di.im * -0.5) + c64::new(*vi, 0.0);
+        }
+        Some(())
+    }
+}

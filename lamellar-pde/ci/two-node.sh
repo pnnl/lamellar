@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+# Two-node checks of lamellar-pde on one network backend. Run inside a 2-node allocation, from a pde-dist binary of
+# the dist-tests package built with that backend's feature (e.g. --features ucx), at the same path on both nodes:
+#
+#   ci/two-node.sh <pde-dist binary> <backend: ucx | libfabric | rofi_c> <shared work directory> [threads per PE] [PEs per node]
+#
+# Runs every subcommand at 2 PEs (1 per node) and at 2 x <PEs per node> PEs (default 16), then the Lanczos case at the
+# large PE count under RAYON_NUM_THREADS = 1, 2 and 4: the digests must be equal (tier 1, bitwise at fixed P). Writes
+# digests-<backend>-np*.txt in the work directory (visible from both nodes); compare them across backends with
+# `diff`. Exit status 0 = all pass.
+set -u
+BIN=$1 BE=$2 WORK=$3 TPP=${4:-4} PPN=${5:-16}
+mkdir -p "$WORK"
+fail=0
+launch() { # pes pes-per-node args...
+  local pes=$1 ppn=$2; shift 2
+  LAMELLAR_DEADLOCK_WARNING_TIMEOUT=120 timeout -k 15 1500 "$BIN" "$@" -- --nodes 2 --pes "$pes" --pes-per-node "$ppn" \
+    --threads-per-pe "$TPP" --lamellae "$BE"
+}
+for np in 2 $((2 * PPN)); do
+  log="$WORK/all-$BE-np$np.log"
+  rm -rf "$WORK/ck-$BE-$np"
+  launch "$np" $((np / 2)) all "$WORK/ck-$BE-$np" > "$log" 2>&1
+  rc=$?
+  grep -E '^(PASS|FAIL) ' "$log"
+  grep '^DIGEST' "$log" | sort > "$WORK/digests-$BE-np$np.txt"
+  passes=$(grep -c '^PASS ' "$log")
+  if [ $rc -ne 0 ] || [ "$passes" -ne 4 ]; then echo "FAIL all np=$np rc=$rc passes=$passes"; fail=1; fi
+  rm -rf "$WORK/ck-$BE-$np"
+done
+np=$((2 * PPN))
+for t in 1 2 4; do
+  RAYON_NUM_THREADS=$t launch "$np" "$PPN" tdse > "$WORK/tdse-$BE-np$np-rayon$t.log" 2>&1 || { echo "FAIL tdse rayon=$t"; fail=1; }
+  grep '^DIGEST' "$WORK/tdse-$BE-np$np-rayon$t.log" > "$WORK/digest-tdse-$BE-rayon$t.txt"
+done
+if [ -s "$WORK/digest-tdse-$BE-rayon1.txt" ] && cmp -s "$WORK/digest-tdse-$BE-rayon1.txt" "$WORK/digest-tdse-$BE-rayon2.txt" \
+  && cmp -s "$WORK/digest-tdse-$BE-rayon1.txt" "$WORK/digest-tdse-$BE-rayon4.txt"; then
+  echo "PASS tdse np=$np: Lanczos digest equal for RAYON_NUM_THREADS = 1, 2, 4 ($(awk '{print $NF}' "$WORK/digest-tdse-$BE-rayon1.txt"))"
+else
+  echo "FAIL tdse np=$np: digests differ across RAYON_NUM_THREADS"; fail=1
+fi
+exit $fail
