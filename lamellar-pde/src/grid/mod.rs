@@ -249,6 +249,16 @@ impl<const D: usize> BoxDecomp<D> {
             .ok_or(PdeLocalError::Invalid("no pencil decomposition"))
     }
 
+    /// [`Self::balanced`] with the width of `stencil` (so the width cannot disagree with the operator's: an FD4
+    /// Laplacian needs boxes 2 points wide, an FD2 one 1).
+    pub fn balanced_for<St: crate::stencil::StencilWidth + ?Sized>(
+        grid: &Grid<D>,
+        np: usize,
+        stencil: &St,
+    ) -> Result<Self, PdeLocalError> {
+        Self::balanced(grid, np, stencil.stencil_width())
+    }
+
     /// The decomposition of `np` PEs that minimizes the largest box surface, with every box at least `width`
     /// points wide in every dimension that is split or periodic (the halo of a width-`w` stencil). Ties: the first
     /// in the enumeration (more PEs in earlier dimensions).

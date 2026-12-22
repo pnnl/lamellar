@@ -62,6 +62,33 @@ pub trait Stencil<S: Scalar, const D: usize>: Sync {
     }
 }
 
+/// The halo width of a stencil, independent of the scalar type, for
+/// [`BoxDecomp::balanced_for`](crate::grid::BoxDecomp::balanced_for) ([`Laplacian`] is a stencil for every scalar,
+/// so [`Stencil::width`] alone would need the scalar named). Implemented for the crate's stencils; a stencil of an
+/// application implements it with its [`Stencil::width`].
+pub trait StencilWidth {
+    /// The largest `|offset_d|` (as [`Stencil::width`]).
+    fn stencil_width(&self) -> usize;
+}
+
+impl<const D: usize> StencilWidth for Laplacian<D> {
+    fn stencil_width(&self) -> usize {
+        <Self as Stencil<f64, D>>::width(self)
+    }
+}
+
+impl<S: Scalar, const D: usize> StencilWidth for Taps<S, D> {
+    fn stencil_width(&self) -> usize {
+        self.width()
+    }
+}
+
+impl<S: Scalar, const D: usize> StencilWidth for Variable<S, D> {
+    fn stencil_width(&self) -> usize {
+        self.width
+    }
+}
+
 /// A constant-coefficient stencil: `sum_k w_k at(offset_k)`, in the given order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Taps<S, const D: usize> {

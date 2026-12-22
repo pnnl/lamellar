@@ -157,3 +157,26 @@ fn apply_block_is_the_column_loop() {
     assert!(check_apply_block(&mut op, &mut SerialComm, b, &x).unwrap());
     let _ = c64::zero();
 }
+
+/// `BoxDecomp::balanced_for` takes the width from the stencil (through the prelude): FD4 refuses a decomposition
+/// whose boxes are narrower than 2 points where FD2 accepts it, and otherwise equals `balanced` with the width.
+#[test]
+fn balanced_for_takes_the_stencil_width() {
+    use lamellar_pde::prelude::*;
+    let g = Grid::<1>::cube(12, 0.0, 1.0, Boundary::Periodic).unwrap();
+    let (fd2, fd4) = (Laplacian::fd2(&g), Laplacian::fd4(&g));
+    // 12 points over 7 PEs: boxes of 1 or 2 points
+    assert!(BoxDecomp::balanced_for(&g, 7, &fd2).is_ok());
+    assert!(BoxDecomp::balanced_for(&g, 7, &fd4).is_err());
+    let g3 = Grid::<3>::cube(16, 0.0, 1.0, Boundary::Periodic).unwrap();
+    let l4 = Laplacian::fd4(&g3);
+    for np in [1, 2, 6, 8, 12] {
+        assert_eq!(
+            BoxDecomp::balanced_for(&g3, np, &l4).unwrap(),
+            BoxDecomp::balanced(&g3, np, 2).unwrap()
+        );
+    }
+    let taps = Taps::<f64, 1>::new(vec![([-3], 1.0), ([0], -2.0), ([3], 1.0)]);
+    assert!(BoxDecomp::balanced_for(&g, 4, &taps).is_ok());
+    assert!(BoxDecomp::balanced_for(&g, 5, &taps).is_err());
+}
