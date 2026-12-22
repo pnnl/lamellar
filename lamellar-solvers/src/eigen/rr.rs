@@ -29,10 +29,11 @@ pub(crate) fn eigh_rep<S: Scalar, E>(
     let m = MatRef::from_slice(d, d, h).map_err(|e| SolverError::Method(EigenFailure::Dense(e)))?;
     let (v, z) = match eigh(m) {
         Ok(r) => r,
-        // The implicit QL of `dense::eigh` tests deflation relative to the neighbouring diagonal entries only, so a
-        // large cluster of near-zero Ritz values (a kernel) can exhaust its iterations. Retry once on `H + sigma I`
-        // with `sigma` the max absolute row sum, which makes the test norm-wise; the values move by O(u sigma), the
-        // accuracy `eigh` gives anyway. Deterministic: every PE has the same `H`, so every PE takes this path.
+        // Last-resort guard. A large cluster of near-zero Ritz values (a kernel) can still exhaust the implicit QL's
+        // iterations in `dense::eigh`, even with its norm-wise deflation floor (seen on syn_degkernel_r16k at P = 4).
+        // Retry once on `H + sigma I` with `sigma` the max absolute row sum, which moves the cluster away from zero;
+        // the values move by O(u sigma), the accuracy `eigh` gives anyway. Deterministic: every PE has the same `H`,
+        // so every PE takes this path. A second failure is returned.
         Err(DenseError::Tridiag(_)) => {
             let sigma = (0..d)
                 .map(|r| h[r * d..(r + 1) * d].iter().map(|x| x.abs()).sum::<f64>())
