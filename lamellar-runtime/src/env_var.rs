@@ -160,11 +160,12 @@
 //! - `LAMELLAR_UCC_OOB` - (ucx backends) how UCC's out-of-band bootstrap allgather (run a few times while the world starts) moves its
 //!   data; must be identical on every PE. The `tracing` target `ucc_oob` (debug level) logs every allgather (`UCC_OOB` lines: block
 //!   size, bytes, seconds) and a per-PE total (`UCC_OOB_SUM`) once the world team exists. Values:
-//!     - `root` (default) -- every PE sends its block to PE 0 over the bootstrap buffer, and PE 0 sends the gathered buffer back to
-//!       each PE in turn (serial at PE 0)
+//!     - `ring` (default) -- a ring allgather over the bootstrap buffer (N-1 steps between neighbours); the buffer is twice as large
+//!       as for `root`. The fastest mode measured (0.015-0.06 s of OOB time at 4-32 nodes x 16 PEs)
+//!     - `root` -- every PE sends its block to PE 0 over the bootstrap buffer, and PE 0 sends the gathered buffer back to each PE in
+//!       turn (serial at PE 0); the earlier default
 //!     - `pmi` -- through the process manager's key-value store (PMIx or PMI-2) and its fence (on PMI-2 every value put is also a
-//!       fence); no RDMA during the bootstrap
-//!     - `ring` -- a ring allgather over the bootstrap buffer (N-1 steps between neighbours); the buffer is twice as large
+//!       fence); no RDMA during the bootstrap. World-sized teams only: other teams fall back to `root`
 //! - `LAMELLAR_CMD_BUF` - the batched command queue's buffers, `<len>[:<cnt>]`: commands per buffer and buffers per PE, default: `50000:2`
 //!   (only used with `LAMELLAR_CMD_QUEUE=batched`)
 //! - `LAMELLAR_CMD_QUEUE` - selects the command queue protocol variant

@@ -82,13 +82,13 @@ unsafe fn oob_read<A: UccOobAlloc + ?Sized>(alloc: &A, offset: usize, dst: &mut 
 }
 
 /// How the UCC out-of-band (bootstrap) allgather runs, from `LAMELLAR_UCC_OOB` (the same on every PE):
-/// - `root` (default): every PE flags the team's first PE, which gets all blocks one by one and puts the gathered buffer
-///   back to each PE, over the OOB allocation (serial at the root: O(N^2) bytes through one PE);
+/// - `root`: every PE flags the team's first PE, which gets all blocks one by one and puts the gathered buffer back to
+///   each PE, over the OOB allocation (serial at the root: O(N^2) bytes through one PE);
 /// - `pmi`: every PE puts its block into the process manager's key-value store and gets every other PE's block after
 ///   one fence. No RDMA and no UCX progress involved. World-sized teams only (a PMI fence is job-wide); other teams use
 ///   `root`;
-/// - `ring`: a ring allgather over the OOB allocation (N-1 steps, one block per step to the right neighbour), with
-///   epoch-valued per-step flags (no flag reset between allgathers).
+/// - `ring` (default): a ring allgather over the OOB allocation (N-1 steps, one block per step to the right neighbour),
+///   with epoch-valued per-step flags (no flag reset between allgathers). The fastest of the three at 4-32 nodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum OobMode {
     Root,
@@ -115,14 +115,21 @@ impl OobMode {
     }
 }
 
-/// The OOB allgather mode of this process (`LAMELLAR_UCC_OOB`, read once). An unknown value warns and uses `root`.
+/// The OOB allgather mode used when `LAMELLAR_UCC_OOB` is unset or not one of the modes.
+pub(crate) const DEFAULT_OOB_MODE: OobMode = OobMode::Ring;
+
+/// The OOB allgather mode of this process (`LAMELLAR_UCC_OOB`, read once). An unknown value warns and uses the default
+/// ([`DEFAULT_OOB_MODE`], `ring`).
 pub(crate) fn oob_mode() -> OobMode {
     static MODE: std::sync::OnceLock<OobMode> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| match std::env::var("LAMELLAR_UCC_OOB") {
-        Err(_) => OobMode::Root,
+        Err(_) => DEFAULT_OOB_MODE,
         Ok(v) => OobMode::parse(&v).unwrap_or_else(|| {
-            eprintln!("lamellar: LAMELLAR_UCC_OOB={v:?} is not one of root, pmi, ring; using root");
-            OobMode::Root
+            eprintln!(
+                "lamellar: LAMELLAR_UCC_OOB={v:?} is not one of root, pmi, ring; using {}",
+                DEFAULT_OOB_MODE.name()
+            );
+            DEFAULT_OOB_MODE
         }),
     })
 }
