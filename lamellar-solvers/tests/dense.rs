@@ -341,6 +341,15 @@ fn block_split_and_spectra() {
     let empty: Mat<c64> = Mat::zeros(2, 2);
     let r = block_split(&[b0.as_ref(), tiny.as_ref(), empty.as_ref()], &[2, 3, 1]).unwrap();
     assert_eq!(r.s_blocks[2], 0.0);
+    // a NaN on a block diagonal (or anywhere in a block) is NonFinite, not p_a = NaN with Ok
+    for (i, j) in [(1usize, 1usize), (0, 2)] {
+        let mut bad = b0.clone();
+        bad.as_mut_slice()[i * 3 + j] = c64::new(f64::NAN, 0.0);
+        assert!(matches!(
+            block_split(&[bad.as_ref(), empty.as_ref()], &[2, 1]),
+            Err(DenseError::NonFinite { .. })
+        ));
+    }
     assert!(
         (r.s_blocks[1] - r.s_blocks[0]).abs() < 1e-13,
         "scaled block has the same entropy"

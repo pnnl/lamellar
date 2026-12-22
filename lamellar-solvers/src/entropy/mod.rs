@@ -216,6 +216,12 @@ pub fn block_split<S: Scalar>(
                 got: b.cols() as u64,
             });
         }
+        // before the trace: a NaN on the diagonal would otherwise give p_a = NaN (the `pa < 0` test is false)
+        if !b.is_finite() {
+            return Err(DenseError::NonFinite {
+                what: "block_split block",
+            });
+        }
         let mut pa = 0.0f64;
         for i in 0..b.rows() {
             pa += b.get(i, i).re();
