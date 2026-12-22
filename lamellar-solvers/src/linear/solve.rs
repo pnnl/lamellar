@@ -668,14 +668,15 @@ where
         if !pq.is_finite() || !rho.is_finite() {
             return Err(nonfinite(iter));
         }
-        if !sym && pq.re().partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-            return Err(SolverError::Method(LinearFailure::Indefinite { iter }));
-        }
+        // an exact zero is a breakdown (a null direction), reported as such before the sign test
         if pq.abs2() == 0.0 {
             return Err(SolverError::Method(LinearFailure::Breakdown {
                 what: "p^T A p = 0",
                 iter,
             }));
+        }
+        if !sym && pq.re().partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return Err(SolverError::Method(LinearFailure::Indefinite { iter }));
         }
         // CG: rho and <p, A p> are real for Hermitian positive definite A and M; use their real parts
         let alpha = if sym {
@@ -1224,6 +1225,25 @@ mod tests {
                 &LinearOpts::new(1e-10, 100)
             ),
             Err(SolverError::Method(LinearFailure::Indefinite { .. }))
+        ));
+        // p^T A p = 0 exactly (the zero matrix) is a breakdown, not an indefinite matrix
+        let mut zero = spd(10);
+        zero.a.iter_mut().for_each(|v| *v = 0.0);
+        let mut x = vec![0.0; 10];
+        let mut m = Identity::new(&zero);
+        assert!(matches!(
+            cg(
+                &mut zero,
+                &mut m,
+                &mut SerialComm,
+                &b,
+                &mut x,
+                &LinearOpts::new(1e-10, 100)
+            ),
+            Err(SolverError::Method(LinearFailure::Breakdown {
+                what: "p^T A p = 0",
+                ..
+            }))
         ));
     }
 

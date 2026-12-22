@@ -82,11 +82,11 @@ where
     if !(gamma.is_finite() && delta.is_finite()) {
         return Err(nonfinite(0));
     }
-    if !sym && delta.re().partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-        return Err(SolverError::Method(LinearFailure::Indefinite { iter: 1 }));
-    }
     if delta.abs2() == 0.0 {
         return Err(breakdown("u^T A u = 0", 1));
+    }
+    if !sym && delta.re().partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return Err(SolverError::Method(LinearFailure::Indefinite { iter: 1 }));
     }
     let mut alpha = gamma / delta;
     k.copy(p, u, par);
@@ -125,11 +125,11 @@ where
         let beta = gn / gamma;
         // <p, A p> of the new direction, by the recurrence
         let den = delta - beta * gn / alpha;
-        if !sym && den.re().partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
-            return Err(SolverError::Method(LinearFailure::Indefinite { iter }));
-        }
         if den.abs2() == 0.0 {
             return Err(breakdown("p^T A p = 0", iter));
+        }
+        if !sym && den.re().partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+            return Err(SolverError::Method(LinearFailure::Indefinite { iter }));
         }
         alpha = fix(gn / den);
         gamma = gn;
