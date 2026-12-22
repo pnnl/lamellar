@@ -18,8 +18,10 @@
 //! Hermitian inputs are read from the **lower triangle** and the real part of the diagonal (LAPACK `uplo = 'L'`,
 //! numpy's default); the strict upper triangle is not read.
 
-#![forbid(unsafe_code)]
+// `deny`, not `forbid`: the GEMM wrapper (`gemm`) is the one module allowed `unsafe`.
+#![deny(unsafe_code)]
 
+pub(crate) mod gemm;
 pub(crate) mod heev;
 pub(crate) mod householder;
 pub(crate) mod svd;
