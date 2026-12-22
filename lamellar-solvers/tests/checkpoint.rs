@@ -609,3 +609,48 @@ fn for_region_map_folds_the_region_gathers() {
 fn bits_f64(x: &[f64]) -> Vec<u64> {
     x.iter().map(|v| v.to_bits()).collect()
 }
+
+/// Array elements: `[f64; 1]` is the same format as `f64` (a block written as `f64` loads as `[f64; 1]`, as a
+/// manifest from before arrays would), `[f64; 2]` round-trips exactly, and a block of another width is refused.
+#[test]
+fn array_block_elements() {
+    let d = tmpdir("arr");
+    let cfgd = || cfg(&d, Slots::One);
+    let n = 6usize;
+    let open =
+        || Checkpointer::with_identity(&mut SerialComm, cfgd(), 0, n, n as u64, vec![]).unwrap();
+    let x: Vec<f64> = (0..n).map(|i| i as f64 * 0.25 - 1.0).collect();
+    open().write_blocks(&mut SerialComm, &x, &[], None).unwrap();
+    let mut one = vec![[0.0f64; 1]; n];
+    assert!(matches!(
+        open().load_blocks(&mut SerialComm, &mut one).unwrap(),
+        BlockResume::Resumed { .. }
+    ));
+    assert!(
+        one.iter()
+            .zip(&x)
+            .all(|(a, b)| a[0].to_bits() == b.to_bits())
+    );
+    let mut two = vec![[0.0f64; 2]; n];
+    let got = open().load_blocks(&mut SerialComm, &mut two);
+    assert!(matches!(got, Err(CkptError::Format(_))), "{got:?}");
+    let pairs: Vec<[f64; 2]> = x.iter().map(|&v| [v, -2.0 * v]).collect();
+    open()
+        .write_blocks(&mut SerialComm, &pairs, &[], None)
+        .unwrap();
+    assert!(matches!(
+        open().load_blocks(&mut SerialComm, &mut two).unwrap(),
+        BlockResume::Resumed { .. }
+    ));
+    assert!(
+        two.iter()
+            .zip(&pairs)
+            .all(|(a, b)| a[0].to_bits() == b[0].to_bits() && a[1].to_bits() == b[1].to_bits())
+    );
+    let mut scalar = vec![0.0f64; n];
+    assert!(matches!(
+        open().load_blocks(&mut SerialComm, &mut scalar),
+        Err(CkptError::Format(_))
+    ));
+    let _ = std::fs::remove_dir_all(&d);
+}

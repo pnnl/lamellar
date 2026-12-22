@@ -11,7 +11,8 @@
 //!   no reduction per step: the count of collective calls does not change with the number of steps. With a
 //!   `ckpt` callback each step adds one agreement.
 //! - `Checkpointer::for_time` / `write_time` / `load_time`: CN and RK4 runs killed after a step resume bitwise; other
-//!   options or times are refused, `par` is not part of the identity.
+//!   options or times are refused, `par` is not part of the identity; Newmark resumes bitwise from the `[f64; 2]` block
+//!   of `write_time2`.
 
 use lamellar_solvers::comm::{Comm, CommError, ReduceOp, SerialComm};
 use lamellar_solvers::krylov::DistOperator;
@@ -525,5 +526,71 @@ fn time_checkpoints_resume_bitwise() {
             }
             let _ = std::fs::remove_dir_all(&dir);
         }
+    }
+}
+
+/// `write_time2` / `load_time2`: a Newmark run killed after steps 1, 4 and 9 resumes bitwise from the `[f64; 2]`
+/// block (state, velocity and counters, energy monitor on).
+#[test]
+fn second_order_time_checkpoints_resume_bitwise() {
+    use lamellar_solvers::checkpoint::{CheckpointConfig, Checkpointer, TimeResume};
+    let opts = TimeOpts::new(
+        Scheme::Newmark {
+            beta: 0.25,
+            gamma: 0.5,
+        },
+        0.1,
+    )
+    .with_inner(LinearOpts::new(1e-10, 200))
+    .with_monitor_norm(true);
+    let times = [0.5, 1.0];
+    for kill in [1u64, 4, 9] {
+        let dir = ckdir(&format!("nm-{kill}"));
+        let cfg = || CheckpointConfig::new(&dir, 8).with_sync(false);
+        let run = |u: &mut Vec<f64>, v: &mut Vec<f64>, start, kill: Option<u64>| {
+            let mut integ = Integrator::<f64>::new(opts.clone(), N).unwrap();
+            let mut p = Heat;
+            let mut m = Jacobi::new(&integ.newmark_system(StiffnessOperator(&mut p))).unwrap();
+            let mut ck =
+                Checkpointer::for_time(&mut SerialComm, cfg(), &Heat, &opts, &times).unwrap();
+            integ.run_second_order(
+                &mut p,
+                &mut m,
+                &mut SerialComm,
+                u,
+                v,
+                &times,
+                start,
+                |_, _, _, _, _| Ok(()),
+                |_, c, s| {
+                    ck.write_time2(c, &s, None)?;
+                    if Some(s.cursor.step) == kill {
+                        return Err("killed".into());
+                    }
+                    Ok(())
+                },
+            )
+        };
+        let u0: Vec<f64> = (0..N).map(|i| mode(8.0, i) + mode(16.0, i)).collect();
+        let (mut uf, mut vf) = (u0.clone(), vec![0.0; N]);
+        let of = run(&mut uf, &mut vf, None, None).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let (mut uk, mut vk) = (u0.clone(), vec![0.0; N]);
+        assert!(run(&mut uk, &mut vk, None, Some(kill)).is_err());
+        let (mut ur, mut vr) = (vec![0.0; N], vec![0.0; N]);
+        let mut ck = Checkpointer::for_time(&mut SerialComm, cfg(), &Heat, &opts, &times).unwrap();
+        let start = match ck.load_time2(&mut SerialComm, &mut ur, &mut vr).unwrap() {
+            TimeResume::Resumed { start, .. } => start,
+            r => panic!("not resumed: {r:?}"),
+        };
+        let or = run(&mut ur, &mut vr, Some(start), None).unwrap();
+        assert!(or.resumed);
+        assert!(
+            slices_bits_eq(&ur, &uf) && slices_bits_eq(&vr, &vf),
+            "killed after step {kill}"
+        );
+        assert!(or.stats.counts.bitwise_eq(&of.stats.counts));
+        assert_eq!(or.stats.counts.monitor, Some(Monitor::Energy));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

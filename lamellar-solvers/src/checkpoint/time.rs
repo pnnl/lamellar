@@ -4,7 +4,10 @@
 //! The state entries are [`TimeCounts::to_state`]'s (`tcur_*`, `tcnt_*`); the identity holds the options that change
 //! the results (scheme, step, inner solver, monitor; not `par`) and the output times, plus the operator's identity
 //! entries; the regions are the operator's ([`RegionMap`]), so a grid run resumes on another PE count or
-//! decomposition through [`Checkpointer::load_time_remap`].
+//! decomposition through [`Checkpointer::load_time_remap`]. A second-order run
+//! ([`Integrator::run_second_order`](crate::time::Integrator::run_second_order)) stores `(u, v)` as one block of
+//! `[S; 2]` elements ([`Checkpointer::write_time2`], [`Checkpointer::load_time2`]; the tag encoding is
+//! [`BlockElem`]'s).
 
 use super::{
     BlockElem, BlockResume, CheckpointConfig, Checkpointer, CkptError, RegionMap, hex, times_hash,
@@ -13,7 +16,9 @@ use crate::comm::Comm;
 use crate::layout::DistOperator;
 use crate::linear::{CgVariant, LinearOpts, Method, Orth};
 use crate::outcome::Start;
-use crate::time::{InnerTol, Scheme, TimeCounts, TimeCursor, TimeOpts, TimeStep, parse_state};
+use crate::time::{
+    InnerTol, Scheme, TimeCounts, TimeCursor, TimeOpts, TimeStep, TimeStep2, parse_state,
+};
 
 /// The result of [`Checkpointer::load_time`] and [`Checkpointer::load_time_remap`] (as [`super::Resume`] for the
 /// Krylov runs).
@@ -146,7 +151,8 @@ impl Checkpointer {
     /// ([`Integrator::run_resumable`](crate::time::Integrator::run_resumable)) of `op`: the identity is `opts`
     /// (scheme, `dt`, the inner solver and its tolerances, the monitor; not `par`), `times`, and `op`'s
     /// [`identity_entries`](DistOperator::identity_entries); the regions are `op`'s, as with
-    /// [`Self::for_region_map`]. A grid passes its layout. Second-order runs are not covered yet.
+    /// [`Self::for_region_map`]. A grid passes its layout. The same checkpointer serves a second-order run
+    /// ([`Self::write_time2`]).
     pub fn for_time<C, O>(
         comm: &mut C,
         cfg: CheckpointConfig,
@@ -198,5 +204,86 @@ impl Checkpointer {
         u: &mut [S],
     ) -> Result<TimeResume, CkptError> {
         TimeResume::from_blocks(self.load_blocks_remap(comm, map, u)?)
+    }
+
+    /// **Collective** (every PE calls it or none): write the state after a step of a second-order run (the
+    /// `ckpt` callback's [`TimeStep2`]): `(u_i, v_i)` as one block of `[S; 2]`, the cursor and the counters.
+    pub fn write_time2<S, C>(
+        &mut self,
+        comm: &mut C,
+        at: &TimeStep2<'_, S>,
+        app_state: Option<&[u8]>,
+    ) -> Result<(), CkptError>
+    where
+        S: Copy,
+        [S; 2]: BlockElem,
+        C: Comm + ?Sized,
+    {
+        // a length mismatch of u and v shows as a block length error in write_blocks (agreed)
+        let uv = Self::pairs(at.u, at.v);
+        let state = at.stats.counts.to_state(&at.cursor);
+        self.write_blocks(comm, &uv, &state, app_state)
+    }
+
+    /// **Collective** (every PE calls it or none): [`Self::load_time`] for a second-order run: `u` and `v` (this
+    /// PE's blocks) from the `[S; 2]` block of [`Self::write_time2`].
+    pub fn load_time2<S, C>(
+        &mut self,
+        comm: &mut C,
+        u: &mut [S],
+        v: &mut [S],
+    ) -> Result<TimeResume, CkptError>
+    where
+        S: Copy,
+        [S; 2]: BlockElem,
+        C: Comm + ?Sized,
+    {
+        let mut uv = Self::pairs(u, v);
+        let r = match self.load_blocks(comm, &mut uv)? {
+            BlockResume::Remapped { .. } => {
+                return Err(CkptError::Format("unexpected remapped load"));
+            }
+            r => TimeResume::from_blocks(r)?,
+        };
+        Self::unpair(&uv, u, v, &r);
+        Ok(r)
+    }
+
+    /// **Collective** (every PE calls it or none): [`Self::load_time2`] that also resumes a checkpoint of another PE
+    /// count or decomposition, redistributed by `map`.
+    pub fn load_time2_remap<S, C>(
+        &mut self,
+        comm: &mut C,
+        map: &dyn RegionMap,
+        u: &mut [S],
+        v: &mut [S],
+    ) -> Result<TimeResume, CkptError>
+    where
+        S: Copy,
+        [S; 2]: BlockElem,
+        C: Comm + ?Sized,
+    {
+        let mut uv = Self::pairs(u, v);
+        let r = TimeResume::from_blocks(self.load_blocks_remap(comm, map, &mut uv)?)?;
+        Self::unpair(&uv, u, v, &r);
+        Ok(r)
+    }
+
+    /// The `(u, v)` buffer (empty on a length mismatch, which the load refuses collectively).
+    fn pairs<S: Copy>(u: &[S], v: &[S]) -> Vec<[S; 2]> {
+        if u.len() == v.len() {
+            u.iter().zip(v).map(|(&a, &b)| [a, b]).collect()
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn unpair<S: Copy>(uv: &[[S; 2]], u: &mut [S], v: &mut [S], r: &TimeResume) {
+        if matches!(r, TimeResume::Resumed { .. } | TimeResume::Remapped { .. }) {
+            for ((p, a), b) in uv.iter().zip(u.iter_mut()).zip(v.iter_mut()) {
+                *a = p[0];
+                *b = p[1];
+            }
+        }
     }
 }

@@ -433,12 +433,20 @@ pub fn times_hash(times: &[f64]) -> u64 {
 
 mod sealed {
     pub trait Sealed {}
+    /// The scalar element types (the components of an array element).
+    pub trait Base {}
 }
 
-/// An element type of a checkpointed block ([`Checkpointer::write_blocks`]): stored little-endian, with a scalar tag
-/// in the per-PE header so that a block of another type is refused. Sealed: implemented for `c64`, `f64`, `u32`,
-/// `u64`, `i32` and `i64`.
-pub trait BlockElem: Copy + Default + sealed::Sealed {
+/// An element type of a checkpointed block ([`Checkpointer::write_blocks`]): stored little-endian, with a tag in
+/// the manifest (`block_tag`) and the per-PE header so that a block of another type is refused. Sealed: implemented
+/// for the scalars `c64`, `f64`, `u32`, `u64`, `i32` and `i64`, and for arrays `[T; K]` of them (`1 <= K < 2^16`,
+/// one grid point carrying `K` fields, e.g. `(u, v)` of a second-order run).
+///
+/// **Tag encoding** (a format constant): the low 32 bits are the scalar's tag (`c64` 1, `f64` 2, `u64` 3, `i64` 4,
+/// `u32` 5, `i32` 6); the high 32 bits are `K - 1`. A scalar is `K = 1`, so a manifest written before arrays existed
+/// reads as `K = 1`, and `[T; 1]` is the same format as `T`. An array element is its `K` components in order, each
+/// little-endian; the regions count points (elements), so an array block redistributes like a scalar one.
+pub trait BlockElem: Copy + sealed::Sealed {
     /// the scalar tag of the per-PE header
     const TAG: u64;
     /// bytes per element
@@ -478,6 +486,32 @@ macro_rules! block_elem {
 }
 
 block_elem!(f64, 2, 8, le8);
+impl sealed::Base for f64 {}
+impl sealed::Base for u64 {}
+impl sealed::Base for i64 {}
+impl sealed::Base for u32 {}
+impl sealed::Base for i32 {}
+impl sealed::Base for c64 {}
+
+impl<T: BlockElem + sealed::Base, const K: usize> sealed::Sealed for [T; K] {}
+impl<T: BlockElem + sealed::Base, const K: usize> BlockElem for [T; K] {
+    const TAG: u64 = {
+        assert!(
+            K >= 1 && K < (1 << 16),
+            "an array element has 1 to 65535 components"
+        );
+        T::TAG | (((K - 1) as u64) << 32)
+    };
+    const SIZE: usize = K * T::SIZE;
+    fn put(&self, out: &mut Vec<u8>) {
+        for x in self {
+            x.put(out);
+        }
+    }
+    fn get(b: &[u8]) -> Self {
+        std::array::from_fn(|k| T::get(&b[k * T::SIZE..(k + 1) * T::SIZE]))
+    }
+}
 block_elem!(u64, 3, 8, le8);
 block_elem!(i64, 4, 8, le8);
 block_elem!(u32, 5, 4, le4);

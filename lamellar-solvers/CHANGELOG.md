@@ -24,7 +24,10 @@ First release.
   collective refusal; `write_blocks` / `load_blocks` for other element types.
   `for_region_map` (an operator that is its own `RegionMap`, such as a grid layout: its identity and regions in one
   construction). Time runs: `for_time` / `write_time` / `load_time` / `load_time_remap` with `TimeResume`
-  (first-order schemes; the identity is the options without `par`, and the times).
+  (the identity is the options without `par`, and the times); second-order runs through `write_time2` /
+  `load_time2` / `load_time2_remap`, `(u, v)` as one block of `[S; 2]`. `BlockElem` for arrays `[T; K]` of the
+  scalar element types (tag: the scalar's in the low 32 bits, `K - 1` in the high 32; a scalar is `K = 1`, so older
+  checkpoints read unchanged). `BlockElem` no longer requires `Default`.
 - `modp` (feature `modp`): block Wiedemann with `BmMethod::Iterative` and `BmMethod::DivideAndConquer` (PM-basis with
   schoolbook, Karatsuba and three-prime NTT polynomial-matrix products; bitwise equal to the iterative generator),
   `MatrixGenerator::popov` (column Popov form), `matrix_id_dist` (the distributed `MatrixId`, equal to `matrix_id`
