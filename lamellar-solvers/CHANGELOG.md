@@ -10,6 +10,9 @@ First release.
   into deterministic counters and timings, collective error agreement.
 - `linalg::tridiag`: `ImplicitQl` (implicit QL with Wilkinson shifts, power-of-two prescaling, stable ordering) behind
   `SymTridiagEigen`.
+- `linear::mg`: the V-cycle driver: `Level` (object-safe: apply, smooth with the pre/post flag, restrict,
+  prolong_add, coarse_len), `Hierarchy`, `Multigrid` (a fixed `Preconditioner`; `MgOpts` pre/post/coarse sweeps and
+  an HPD declaration checked against the levels), `MgCounts`.
 - `comm`: `Comm`, `SerialComm`, `TeamComm` (feature `lamellar`): the crate's own fixed-order all-reduce by gets, a left
   fold in PE order, with all-gather up to 4096 words and reduce-scatter plus all-gather above; `f64` sum and `u64`
   sum / max / or on the same path; `check_agreement`, `broadcast_u64`, `any_failed`, `any_of`.

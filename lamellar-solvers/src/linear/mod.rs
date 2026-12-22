@@ -43,6 +43,7 @@
 #![forbid(unsafe_code)]
 
 mod methods;
+pub mod mg;
 mod precond;
 mod solve;
 
