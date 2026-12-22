@@ -371,7 +371,7 @@ where
 }
 
 /// Right-preconditioned flexible GMRES(m) (Saad 1993): the preconditioner may change between iterations (an inner
-/// iteration, a nonlinear smoother); it keeps `M^{-1} v_j` for every basis vector (`2 m + 2` vectors).
+/// iteration, a nonlinear smoother); it keeps `M^{-1} v_j` for every basis vector (`2 m + 1` vectors).
 /// **Collective.**
 pub fn fgmres<S, A, M, C>(
     a: &mut A,
@@ -758,12 +758,12 @@ where
     entry(cx, a, m, b, x, opts, Method::Gmres)?;
     let (n, par, mm) = (a.local_len(), cx.par, opts.restart);
     let k = Host;
-    // V_0 .. V_m, w, z
-    ensure_ws(ws, mm + 3, n);
+    // V_0 .. V_m, z: the new direction is built and orthogonalized in V_{j+1} itself, and the correction V y is
+    // summed in the first unused basis vector
+    ensure_ws(ws, mm + 2, n);
     let (v, rest) = ws.split_at_mut(mm + 1);
-    let (w, z) = match rest {
-        [w, z, ..] => (w, z),
-        _ => return Err(SolverError::InvalidInput("workspace")),
+    let Some(z) = rest.first_mut() else {
+        return Err(SolverError::InvalidInput("workspace"));
     };
     // column-major (m + 1) x m Hessenberg matrix
     let mut h = vec![S::zero(); (mm + 1) * mm];
@@ -835,12 +835,16 @@ where
             iters += 1;
             cx.st.counts.iters = iters;
             cx.precond(m, &v[j], z)?;
+            let (vb, vn) = v.split_at_mut(j + 1);
+            let Some(w) = vn.first_mut() else {
+                return Err(SolverError::InvalidInput("workspace"));
+            };
             cx.apply(a, z, w)?;
-            // orthogonalize w against V_0 .. V_j
+            // orthogonalize w = V_{j+1} against V_0 .. V_j
             let mut hc = vec![S::zero(); j + 1];
             match opts.orth {
                 Orth::Cgs2 => {
-                    let basis: Vec<&[S]> = v[..=j].iter().map(|x| x.as_slice()).collect();
+                    let basis: Vec<&[S]> = vb.iter().map(|x| x.as_slice()).collect();
                     k.local_dots(&basis, w, par, &mut hc);
                     cx.reduce(&mut hc, &mut [])?;
                     k.sub_comb(&basis, &hc, w, par);
@@ -851,7 +855,7 @@ where
                     hc.iter_mut().zip(&h2).for_each(|(a, b)| *a += *b);
                 }
                 Orth::Mgs => {
-                    for (i, vi) in v[..=j].iter().enumerate() {
+                    for (i, vi) in vb.iter().enumerate() {
                         let mut d = [k.local_dot(vi, w, par)];
                         cx.reduce(&mut d, &mut [])?;
                         hc[i] = d[0];
@@ -888,8 +892,7 @@ where
             if hn == 0.0 || est <= target {
                 break;
             }
-            k.copy(&mut v[j + 1], w, par);
-            k.scale_real(1.0 / hn, &mut v[j + 1], par);
+            k.scale_real(1.0 / hn, w, par);
         }
         // y = H^{-1} g (upper triangular kk x kk), x += M^{-1} V y
         for i in (0..kk).rev() {
@@ -906,8 +909,12 @@ where
             }
             y[i] = s / d;
         }
+        let (vb, vn) = v.split_at_mut(kk);
+        let Some(w) = vn.first_mut() else {
+            return Err(SolverError::InvalidInput("workspace"));
+        };
         k.fill(w, S::zero(), par);
-        let basis: Vec<&[S]> = v[..kk].iter().map(|x| x.as_slice()).collect();
+        let basis: Vec<&[S]> = vb.iter().map(|x| x.as_slice()).collect();
         k.add_comb(&basis, &y[..kk], w, par);
         cx.precond(m, w, z)?;
         k.axpy(S::one(), z, x, par);

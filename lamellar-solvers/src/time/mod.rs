@@ -56,8 +56,11 @@
 //!
 //! # Memory
 //!
-//! The integrator holds 3 vectors of the local length (`rhs`, a scratch and `g`) plus the inner solver's (CG /
-//! COCG: 4, GMRES(m): `m + 3`).
+//! The θ-method holds `rhs`, plus a scratch only when the explicit part is nonzero (with a zero explicit part `L u`
+//! is formed in `rhs`) and the affine vector `g` only for a problem with affine data, plus the inner solver's (CG /
+//! COCG: 4, GMRES(m): `m + 2`). Crank-Nicolson on a linear problem: `u`, `rhs` and the inner solver's 4 (CG/COCG) =
+//! 6 local-length vectors. RK4: 6 (above); Newmark: the state `(u, v)`, two accelerations, a scratch, and for
+//! `β > 0` `rhs` (and `g` with forcing) plus the inner solver's.
 
 #![forbid(unsafe_code)]
 
@@ -608,8 +611,15 @@ impl<S: Scalar> Integrator<S> {
         })();
         let _ = agree_entry(comm, local, p)?;
         let k = Host;
-        for v in [&mut self.rhs, &mut self.tmp, &mut self.g] {
-            if v.len() != nl {
+        // workspace: rhs always; tmp only for an explicit part or RK4 (with a zero explicit part the θ-method forms
+        // L u in rhs); g only with affine data
+        let need_tmp = theta.is_none() || !p.explicit_is_zero();
+        for (v, need) in [
+            (&mut self.rhs, true),
+            (&mut self.tmp, need_tmp),
+            (&mut self.g, p.has_implicit_affine()),
+        ] {
+            if need && v.len() != nl {
                 *v = k.alloc(nl);
             }
         }
@@ -655,20 +665,28 @@ impl<S: Scalar> Integrator<S> {
                 let (t0, t1) = (step as f64 * dt, (step + 1) as f64 * dt);
                 let tr = Instant::now();
                 // rhs = u_n + (1 - θ) dt L_n u_n + dt F_E + dt ((1 - θ) g_n + θ g_{n+1})
-                k.copy(&mut self.rhs, u, par);
                 if theta < 1.0 {
+                    // L u into rhs (zero explicit part) or tmp; then u + c L u, the same expression either way
+                    let lu = if need_tmp {
+                        &mut self.tmp
+                    } else {
+                        &mut self.rhs
+                    };
                     let r = match p.implicit(t0, u) {
-                        Some(l) => l.apply(u, &mut self.tmp).map_err(op_err),
+                        Some(l) => l.apply(u, lu).map_err(op_err),
                         None => Err(SolverError::InvalidInput("implicit operator vanished")),
                     };
                     agree(comm, r, skip_p)?;
                     st.counts.applies += 1;
-                    k.axpy(
-                        S::from_real((1.0 - theta) * dt),
-                        &self.tmp,
-                        &mut self.rhs,
-                        par,
-                    );
+                    let c = S::from_real((1.0 - theta) * dt);
+                    if need_tmp {
+                        k.copy(&mut self.rhs, u, par);
+                        k.axpy(c, &self.tmp, &mut self.rhs, par);
+                    } else {
+                        k.xpay(u, c, &mut self.rhs, par);
+                    }
+                } else {
+                    k.copy(&mut self.rhs, u, par);
                 }
                 if !p.explicit_is_zero() {
                     let r = p.rhs_explicit(t0, u, &mut self.tmp).map_err(op_err);

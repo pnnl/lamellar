@@ -23,8 +23,8 @@
 //! | [`cg`] (PCG classic) | `A` Hermitian positive definite, `M` HPD | 4 (`r, p, q, z`) | 2 |
 //! | [`cocg`] | `A` complex symmetric (`A^T = A`), `M` complex symmetric | 4 | 2 |
 //! | [`cg`] / [`cocg`] with [`CgVariant::SingleReduction`] | as above | 5 (`r, u, w, p, s`) | 1 |
-//! | [`gmres`] (right-preconditioned, restarted) | any nonsingular `A`, fixed `M` | `m + 3` | 3 (CGS2) or `j + 2` (MGS) |
-//! | [`fgmres`] (flexible) | any nonsingular `A`, any `M` (may vary) | `2 m + 2` | as GMRES |
+//! | [`gmres`] (right-preconditioned, restarted) | any nonsingular `A`, fixed `M` | `m + 2` | 3 (CGS2) or `j + 2` (MGS) |
+//! | [`fgmres`] (flexible) | any nonsingular `A`, any `M` (may vary) | `2 m + 1` | as GMRES |
 //! | [`bicgstab`] (right-preconditioned) | any nonsingular `A`, fixed `M` | 7 | 3 |
 //!
 //! # Determinism

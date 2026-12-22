@@ -161,13 +161,9 @@ where
     entry(cx, a, m, b, x, opts, Method::Fgmres)?;
     let (n, par, mm) = (a.local_len(), cx.par, opts.restart);
     let k = Host;
-    // V_0 .. V_m, Z_0 .. Z_{m-1}, w
-    ensure_ws(ws, 2 * mm + 2, n);
-    let (v, rest) = ws.split_at_mut(mm + 1);
-    let (zs, rest) = rest.split_at_mut(mm);
-    let Some(w) = rest.first_mut() else {
-        return Err(SolverError::InvalidInput("workspace"));
-    };
+    // V_0 .. V_m, Z_0 .. Z_{m-1}; the new direction is built and orthogonalized in V_{j+1} itself
+    ensure_ws(ws, 2 * mm + 1, n);
+    let (v, zs) = ws.split_at_mut(mm + 1);
     let mut h = vec![S::zero(); (mm + 1) * mm];
     let hix = |i: usize, j: usize| i + j * (mm + 1);
     let mut cs = vec![0.0f64; mm];
@@ -236,11 +232,15 @@ where
             iters += 1;
             cx.st.counts.iters = iters;
             cx.precond(m, &v[j], &mut zs[j])?;
+            let (vb, vn) = v.split_at_mut(j + 1);
+            let Some(w) = vn.first_mut() else {
+                return Err(SolverError::InvalidInput("workspace"));
+            };
             cx.apply(a, &zs[j], w)?;
             let mut hc = vec![S::zero(); j + 1];
             match opts.orth {
                 Orth::Cgs2 => {
-                    let basis: Vec<&[S]> = v[..=j].iter().map(|x| x.as_slice()).collect();
+                    let basis: Vec<&[S]> = vb.iter().map(|x| x.as_slice()).collect();
                     k.local_dots(&basis, w, par, &mut hc);
                     cx.reduce(&mut hc, &mut [])?;
                     k.sub_comb(&basis, &hc, w, par);
@@ -251,7 +251,7 @@ where
                     hc.iter_mut().zip(&h2).for_each(|(a, b)| *a += *b);
                 }
                 Orth::Mgs => {
-                    for (i, vi) in v[..=j].iter().enumerate() {
+                    for (i, vi) in vb.iter().enumerate() {
                         let mut d = [k.local_dot(vi, w, par)];
                         cx.reduce(&mut d, &mut [])?;
                         hc[i] = d[0];
@@ -286,8 +286,7 @@ where
             if hn == 0.0 || g[j + 1].abs() <= target {
                 break;
             }
-            k.copy(&mut v[j + 1], w, par);
-            k.scale_real(1.0 / hn, &mut v[j + 1], par);
+            k.scale_real(1.0 / hn, w, par);
         }
         for i in (0..kk).rev() {
             let mut s = g[i];

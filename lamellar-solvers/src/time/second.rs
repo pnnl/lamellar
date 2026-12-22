@@ -187,11 +187,17 @@ impl<S: Scalar> Integrator<S> {
         let _ = agree_entry(comm, local, p)?;
         let k = Host;
         self.stages.resize_with(2, Vec::new);
-        for w in [&mut self.rhs, &mut self.tmp, &mut self.g]
-            .into_iter()
-            .chain(self.stages.iter_mut())
+        // rhs only for an implicit step, g only with forcing as well
+        let (need_rhs, need_g) = (beta > 0.0, beta > 0.0 && p.has_forcing());
+        for (w, need) in [
+            (&mut self.rhs, need_rhs),
+            (&mut self.tmp, true),
+            (&mut self.g, need_g),
+        ]
+        .into_iter()
+        .chain(self.stages.iter_mut().map(|w| (w, true)))
         {
-            if w.len() != nl {
+            if need && w.len() != nl {
                 *w = k.alloc(nl);
             }
         }
