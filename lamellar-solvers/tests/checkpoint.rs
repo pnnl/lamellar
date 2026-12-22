@@ -493,3 +493,119 @@ fn due_policy() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A block of a globally numbered vector that is its own region map (the role a grid layout plays).
+struct Mapped {
+    lo: u64,
+    len: u64,
+    n: u64,
+}
+
+impl lamellar_solvers::layout::DistOperator for Mapped {
+    fn global_len(&self) -> u64 {
+        self.n
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        self.lo..self.lo + self.len
+    }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        vec![("map_n".into(), self.n.to_string())]
+    }
+}
+
+impl RegionMap for Mapped {
+    fn kind(&self) -> String {
+        "mapped".into()
+    }
+    fn region(&self) -> Vec<u64> {
+        vec![self.lo, self.len]
+    }
+    fn plan(&self, old: &[&[u64]]) -> Result<Vec<Piece>, &'static str> {
+        Contiguous {
+            lo: self.lo,
+            len: self.len,
+        }
+        .plan(old)
+    }
+}
+
+/// A serial communicator that counts its collective calls.
+#[derive(Default)]
+struct Counting(usize);
+
+impl lamellar_solvers::comm::Comm for Counting {
+    fn rank(&self) -> usize {
+        0
+    }
+    fn size(&self) -> usize {
+        1
+    }
+    fn allreduce_sum(&mut self, buf: &mut [f64]) -> Result<(), lamellar_solvers::comm::CommError> {
+        self.0 += 1;
+        SerialComm.allreduce_sum(buf)
+    }
+    fn barrier(&mut self) -> Result<(), lamellar_solvers::comm::CommError> {
+        self.0 += 1;
+        Ok(())
+    }
+    fn allreduce_u64(
+        &mut self,
+        buf: &mut [u64],
+        op: lamellar_solvers::comm::ReduceOp,
+    ) -> Result<(), lamellar_solvers::comm::CommError> {
+        self.0 += 1;
+        SerialComm.allreduce_u64(buf, op)
+    }
+}
+
+/// `for_region_map` records the map's regions in one construction: fewer collectives than `for_operator` followed by
+/// `with_regions` (exactly the default regions' gather fewer), the same manifest, and a redistributing load of it.
+#[test]
+fn for_region_map_folds_the_region_gathers() {
+    let op = Mapped {
+        lo: 0,
+        len: 12,
+        n: 12,
+    };
+    let block: Vec<f64> = (0..12).map(|i| f64::from(i) * 0.5).collect();
+    let (d1, d2) = (tmpdir("frm-two"), tmpdir("frm-one"));
+    let mut c = Counting::default();
+    let mut two =
+        Checkpointer::for_operator(&mut c, cfg(&d1, Slots::One), &op, &opts(), &TIMES).unwrap();
+    let n_for_operator = c.0;
+    two = two.with_regions(&mut c, &op).unwrap();
+    let n_two = c.0;
+    let mut c = Counting::default();
+    let mut one =
+        Checkpointer::for_region_map(&mut c, cfg(&d2, Slots::One), &op, &opts(), &TIMES).unwrap();
+    let n_one = c.0;
+    assert_eq!(n_one, n_for_operator, "for_region_map gathers once");
+    assert!(n_one < n_two, "{n_one} collectives, {n_two} before");
+    two.write_blocks(&mut SerialComm, &block, &[], None)
+        .unwrap();
+    one.write_blocks(&mut SerialComm, &block, &[], None)
+        .unwrap();
+    let manifest = |d: &PathBuf| {
+        let step = std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.join("manifest").is_file())
+            .unwrap();
+        std::fs::read_to_string(step.join("manifest")).unwrap()
+    };
+    assert_eq!(manifest(&d1), manifest(&d2));
+    let mut back = vec![0.0f64; 12];
+    let got =
+        Checkpointer::for_region_map(&mut SerialComm, cfg(&d2, Slots::One), &op, &opts(), &TIMES)
+            .unwrap()
+            .load_blocks_remap(&mut SerialComm, &op, &mut back)
+            .unwrap();
+    assert!(matches!(got, BlockResume::Resumed { .. }), "{got:?}");
+    assert_eq!(bits_f64(&back), bits_f64(&block));
+    let _ = std::fs::remove_dir_all(&d1);
+    let _ = std::fs::remove_dir_all(&d2);
+}
+
+fn bits_f64(x: &[f64]) -> Vec<u64> {
+    x.iter().map(|v| v.to_bits()).collect()
+}

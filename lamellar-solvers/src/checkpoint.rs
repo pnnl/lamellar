@@ -966,7 +966,10 @@ struct Regions {
 
 impl Regions {
     /// **Collective**: gather `map`'s regions (the word count is agreed first).
-    fn gather<C: Comm + ?Sized>(comm: &mut C, map: &dyn RegionMap) -> Result<Self, CkptError> {
+    fn gather<C: Comm + ?Sized, M: RegionMap + ?Sized>(
+        comm: &mut C,
+        map: &M,
+    ) -> Result<Self, CkptError> {
         let mine = map.region();
         let kind = map.kind();
         let bad = kind.is_empty()
@@ -1161,6 +1164,46 @@ impl Checkpointer {
         n_global: u64,
         identity: Vec<(String, String)>,
     ) -> Result<Self, CkptError> {
+        let map = Contiguous {
+            lo,
+            len: len as u64,
+        };
+        Self::open(comm, cfg, lo, len, n_global, identity, &map)
+    }
+
+    /// **Collective** (every PE calls it or none). [`Self::for_operator`] with `op`'s own regions recorded
+    /// (as [`Self::with_regions`] would), in one construction: a grid layout's checkpoints then load on another PE
+    /// count or decomposition ([`Self::load_remap`], [`Self::load_blocks_remap`]). The default for grid operators
+    /// (pass the operator's layout). The regions are gathered once instead of the default [`Contiguous`] blocks'
+    /// gather followed by `with_regions`'.
+    pub fn for_region_map<C, O>(
+        comm: &mut C,
+        cfg: CheckpointConfig,
+        op: &O,
+        opts: &KrylovOpts,
+        times: &[f64],
+    ) -> Result<Self, CkptError>
+    where
+        C: Comm + ?Sized,
+        O: crate::layout::DistOperator + RegionMap + ?Sized,
+    {
+        let mut entries = opts_lines(opts, times);
+        entries.extend(op.identity_entries());
+        let lo = op.local_range().start;
+        Self::open(comm, cfg, lo, op.local_len(), op.global_len(), entries, op)
+    }
+
+    /// The constructors' common part: the identity checks, the directory, and `map`'s regions.
+    #[allow(clippy::too_many_arguments)]
+    fn open<C: Comm + ?Sized, M: RegionMap + ?Sized>(
+        comm: &mut C,
+        cfg: CheckpointConfig,
+        lo: u64,
+        len: usize,
+        n_global: u64,
+        identity: Vec<(String, String)>,
+        map: &M,
+    ) -> Result<Self, CkptError> {
         let (me, np) = (comm.rank(), comm.size());
         let id = Identity {
             ident: cfg.ident,
@@ -1229,14 +1272,8 @@ impl Checkpointer {
             let _ = fs::remove_file(&probe);
         }
         r?;
-        // the default regions: contiguous blocks (one all-reduce; replaced by `with_regions`)
-        let regions = Regions::gather(
-            comm,
-            &Contiguous {
-                lo,
-                len: len as u64,
-            },
-        )?;
+        // the regions: contiguous blocks by default (replaced by `with_regions`), or the caller's map
+        let regions = Regions::gather(comm, map)?;
         Ok(Self {
             cfg,
             id,

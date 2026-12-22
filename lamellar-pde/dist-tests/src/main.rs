@@ -869,9 +869,8 @@ fn rs_run(
     .map_err(e2s)?;
     let lay = h.layout().clone();
     let cfg = CheckpointConfig::new(dir, 0x1c).with_sync(false);
-    let mut ck = Checkpointer::for_operator(&mut cx.comm, cfg, &h, &kopts, &times)
-        .and_then(|c| c.with_regions(&mut cx.comm, &lay))
-        .map_err(e2s)?;
+    let mut ck =
+        Checkpointer::for_region_map(&mut cx.comm, cfg, &lay, &kopts, &times).map_err(e2s)?;
     let mut psi = vec![c64::new(0.0, 0.0); lay.local_len()];
     let (start, how, from) = match ck.load_remap(&mut cx.comm, &lay, &mut psi).map_err(e2s)? {
         Resume::Resumed { start, .. } => (Some(start), "resumed", cx.np),
