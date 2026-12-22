@@ -7,7 +7,7 @@
 //! eigenvalues and the identity), and the eigenvalues are scaled back.
 
 use super::{DenseError, Mat, MatRef, householder::larfg, mul_pow2, pow2_exp, scal_pow2};
-use crate::linalg::tridiag::{ImplicitQl, SymTridiagEigen, TridiagError};
+use crate::linalg::tridiag::{ImplicitQl, SymTridiagEigen, TridiagError, negligible};
 use crate::scalar::Scalar;
 
 /// The reduction: the scaled full Hermitian copy reduced in place, the tridiagonal and the reflectors.
@@ -214,15 +214,15 @@ fn ql_values(diag: &[f64], off: &[f64], max_iter: u32) -> Result<Vec<f64>, Tridi
     let mut d: Vec<f64> = diag.iter().map(|x| x * sc).collect();
     let mut e: Vec<f64> = off.iter().map(|x| x * sc).collect();
     e.push(0.0);
-    let eps = f64::EPSILON;
-    let tiny = f64::MIN_POSITIVE;
+    // the same deflation test and running norm floor as ImplicitQl (EISPACK tql2's tst1)
+    let mut tst1 = 0.0f64;
     for l in 0..n {
+        tst1 = tst1.max(d[l].abs() + e[l].abs());
         let mut iter = 0u32;
         loop {
             let mut m = l;
             while m + 1 < n {
-                let dd = d[m].abs() + d[m + 1].abs();
-                if e[m].abs() <= eps * dd || e[m].abs() <= tiny {
+                if negligible(e[m], d[m], d[m + 1], tst1) {
                     break;
                 }
                 m += 1;
