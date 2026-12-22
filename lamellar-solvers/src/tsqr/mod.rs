@@ -1101,8 +1101,10 @@ pub(crate) fn tsqr_inplace_agreed<S: Scalar, C: Comm + ?Sized>(
     };
     let Outcome { result: mut f, .. } = out;
     let root = std::mem::take(&mut f.x_pe);
-    a.data = q_times_into_storage(&mut f, root, opts.par);
-    Ok(f.r)
+    // wide input trims to p columns as in `tsqr_inplace` (the eigensolvers never pass one: block <= global rows)
+    a.data = keep_cols(q_times_into_storage(&mut f, root, opts.par), f.n, f.p);
+    a.cols = f.p;
+    Ok(keep_rows(f.r, f.p))
 }
 
 /// `Q C` (`local_rows x n`, for an `n x n` matrix `C` given as this PE's root `X_pe C`) written over the
