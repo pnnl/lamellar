@@ -1386,12 +1386,31 @@ enum AllocTable {
     ), //the usize is the offset of the rt_alloc so that we can free it properly if a sub_alloc is the last reference
 }
 
-#[derive(Debug, Clone, Default)]
+/// The worker flushes of one [`UcxAlloc::poll_wait_rma`] wait. Owns the flush requests it holds: a future dropped while
+/// a flush is pending releases it here (review F9). Not `Clone`: a copy of a pending request would be freed twice.
+#[derive(Debug, Default)]
 pub(crate) struct AllocFlushState {
     worker: FlushState,
     /// Flush state for shards 1..K. Starts empty (no allocation) and is sized on first use, so a
     /// single-worker run pays nothing per future for the sharding support.
     extra: Vec<FlushState>,
+}
+
+impl Drop for AllocFlushState {
+    fn drop(&mut self) {
+        // `Worker::poll_wait_all` frees a request when it sees it complete and moves the state on to `Done`, so only a
+        // flush still pending here (the waiting future was dropped) is left to release. `ucp_request_free` on a request
+        // that is still in progress is allowed in UCX 1.20: the flush keeps running inside UCX and its request is
+        // returned to the worker's pool when it completes; no callback was set for it. (`ucp_request_cancel` applies to
+        // tag and stream receives only.)
+        for state in std::iter::once(&mut self.worker).chain(self.extra.iter_mut()) {
+            if let FlushState::Pending(request) = std::mem::take(state) {
+                // SAFETY: `request` is a live UCX flush request (a real pointer, `UCS_PTR_IS_PTR`) that nothing else
+                // frees: `poll_wait_all` replaces `Pending` once it has freed it, and `take` above leaves `NotIssued`.
+                unsafe { lamellar_ucx_sys::ucp_request_free(request.cast()) };
+            }
+        }
+    }
 }
 
 pub(crate) struct UcxAlloc {
