@@ -125,3 +125,34 @@ fn edge_amplitude_and_potential_checks() {
     let bad = |x: [f64; 3]| if x[0] > 5.0 { f64::NAN } else { 0.0 };
     assert!(Schrodinger::serial(g, FdOrder::Fd2, bad).is_err());
 }
+
+/// The free reference functions: `gaussian_state` with zero momentum is `coherent_state` at `t = 0` (to rounding),
+/// and both are normalized: on 1D `[-10, 10)` with h = 0.05 the rectangle rule is spectrally accurate for these
+/// Gaussians (the tails beyond the box are below 1e-21), so `sum |u|^2 h = 1` to 1e-12.
+#[test]
+fn free_coherent_and_gaussian_states() {
+    use lamellar_pde::cases::tdse_harmonic::{coherent_state, gaussian_state};
+    let (w, a) = (1.3, [1.5]);
+    let h = 0.05;
+    let xs: Vec<f64> = (0..400).map(|i| -10.0 + i as f64 * h).collect();
+    for &x in &xs {
+        let c = coherent_state(w, a, [x], 0.0);
+        let g = gaussian_state(w, a, [0.0], [x]);
+        assert!(
+            (c - g).norm() <= 1e-15 * c.norm().max(1e-300),
+            "{x}: {c} vs {g}"
+        );
+    }
+    for t in [0.0, 0.4, 2.0] {
+        let m: f64 = xs
+            .iter()
+            .map(|&x| coherent_state(w, a, [x], t).norm_sqr() * h)
+            .sum();
+        assert!((m - 1.0).abs() <= 1e-12, "t {t}: mass {m}");
+    }
+    let m: f64 = xs
+        .iter()
+        .map(|&x| gaussian_state(w, [0.5], [2.0], [x]).norm_sqr() * h)
+        .sum();
+    assert!((m - 1.0).abs() <= 1e-12, "moving packet: mass {m}");
+}

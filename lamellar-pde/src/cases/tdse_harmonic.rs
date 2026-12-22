@@ -203,23 +203,45 @@ impl<const D: usize> Spec<D> {
     }
 }
 
-/// The coherent state `u(x, t)`.
+/// The coherent state `u(x, t)` of the case ([`coherent_state`] with the spec's `ω` and displacement).
 pub fn exact<const D: usize>(spec: &Spec<D>, x: [f64; D], t: f64) -> c64 {
-    let w = spec.omega;
+    coherent_state(spec.omega, spec.a, x, t)
+}
+
+/// The coherent state of the harmonic trap `V = ω^2 |x|^2 / 2` displaced by `a` at `t = 0` (from rest), at `(x, t)`:
+/// the formula of the module documentation (normalized on the whole space). A reference for any domain large
+/// enough that the state is negligible at its edge ([`edge_amplitude`]).
+pub fn coherent_state<const D: usize>(omega: f64, a: [f64; D], x: [f64; D], t: f64) -> c64 {
+    let w = omega;
     let (c, s) = ((w * t).cos(), (w * t).sin());
     let norm = (w / std::f64::consts::PI).powf(0.25);
     let mut re_exp = 0.0;
     let mut ph = 0.0;
     let mut a2 = 0.0;
     for d in 0..D {
-        let sd = x[d] - spec.a[d] * c;
-        let p = -spec.a[d] * w * s;
+        let sd = x[d] - a[d] * c;
+        let p = -a[d] * w * s;
         re_exp += -w * sd * sd / 2.0;
         ph += p * sd;
-        a2 += spec.a[d] * spec.a[d];
+        a2 += a[d] * a[d];
     }
     let theta = -(D as f64) * w * t / 2.0 - a2 * w * (2.0 * w * t).sin() / 4.0;
     c64::from_polar(norm.powi(D as i32) * re_exp.exp(), ph + theta)
+}
+
+/// A normalized Gaussian wave packet `prod_d (ω/π)^{1/4} exp(-ω (x_d - x0_d)^2 / 2 + i p0_d (x_d - x0_d))` (width
+/// `1 / sqrt(ω)`, centre `x0`, momentum `p0`): an initial state; with `p0 = 0` it is [`coherent_state`] at `t = 0`
+/// for `a = x0`.
+pub fn gaussian_state<const D: usize>(omega: f64, x0: [f64; D], p0: [f64; D], x: [f64; D]) -> c64 {
+    let norm = (omega / std::f64::consts::PI).powf(0.25);
+    let mut re_exp = 0.0;
+    let mut ph = 0.0;
+    for d in 0..D {
+        let sd = x[d] - x0[d];
+        re_exp += -omega * sd * sd / 2.0;
+        ph += p0[d] * sd;
+    }
+    c64::from_polar(norm.powi(D as i32) * re_exp.exp(), ph)
 }
 
 /// `(H u)(x, t)` of the coherent state, analytically: `u · sum_d (i ω p_d s_d + ω^2 s_d x_{c,d} + p_d^2 / 2 + ω / 2
