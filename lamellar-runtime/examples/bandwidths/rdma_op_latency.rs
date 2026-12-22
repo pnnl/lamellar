@@ -35,36 +35,47 @@ fn main() {
         .nth(1)
         .and_then(|a| a.parse().ok())
         .unwrap_or(20000);
+    // A/B harness knob: RDMA_OP_DST=last targets the last PE (on another node when PEs are placed in blocks per node),
+    // a number targets that PE; the default stays PE 1
+    let dst: usize = match std::env::var("RDMA_OP_DST").as_deref() {
+        Ok("last") => num_pes - 1,
+        Ok(v) => v
+            .parse()
+            .ok()
+            .filter(|&d| d > 0 && d < num_pes)
+            .unwrap_or(1),
+        Err(_) => 1,
+    };
     let region = world.alloc_shared_mem_region::<u64>(LEN).block();
     world.barrier();
     if my_pe == 0 {
         // SAFETY (all ops below): PE 1's copy is only written by PE 0, and nothing reads it but these gets and atomics,
         // which tolerate any value; every index is inside the region.
         for i in 0..WARMUP {
-            unsafe { region.put(1, i % LEN, i as u64) }.block();
-            let _ = unsafe { region.get(1, i % LEN) }.block();
-            let _ = unsafe { region.atomic_fetch_add(1, i % LEN, 1) }.block();
-            unsafe { region.put_blocking(1, i % LEN, i as u64) };
+            unsafe { region.put(dst, i % LEN, i as u64) }.block();
+            let _ = unsafe { region.get(dst, i % LEN) }.block();
+            let _ = unsafe { region.atomic_fetch_add(dst, i % LEN, 1) }.block();
+            unsafe { region.put_blocking(dst, i % LEN, i as u64) };
         }
         let t = Instant::now();
         for i in 0..iters {
-            unsafe { region.put(1, i % LEN, i as u64) }.block();
+            unsafe { region.put(dst, i % LEN, i as u64) }.block();
         }
         report("put", iters, t);
         let t = Instant::now();
         let mut sum = 0u64;
         for i in 0..iters {
-            sum = sum.wrapping_add(unsafe { region.get(1, i % LEN) }.block());
+            sum = sum.wrapping_add(unsafe { region.get(dst, i % LEN) }.block());
         }
         report("get", iters, t);
         let t = Instant::now();
         for i in 0..iters {
-            sum = sum.wrapping_add(unsafe { region.atomic_fetch_add(1, i % LEN, 1) }.block());
+            sum = sum.wrapping_add(unsafe { region.atomic_fetch_add(dst, i % LEN, 1) }.block());
         }
         report("fetch_add", iters, t);
         let t = Instant::now();
         for i in 0..iters {
-            unsafe { region.put_blocking(1, i % LEN, i as u64) };
+            unsafe { region.put_blocking(dst, i % LEN, i as u64) };
         }
         report("put_blocking", iters, t);
         std::hint::black_box(sum);

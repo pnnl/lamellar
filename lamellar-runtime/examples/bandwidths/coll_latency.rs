@@ -13,7 +13,12 @@ fn main() {
     let world = lamellar::LamellarWorldBuilder::new().build();
     let my_pe = world.my_pe();
     let num_pes = world.num_pes();
-    let max_elems = 1 << 17; // 1 MiB of u64
+    // A/B harness knob: COLL_MAX_BYTES caps the largest sum_all/gather_all size (default 1 MiB of u64, as before)
+    let max_elems = std::env::var("COLL_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|b| (b / 8).clamp(1, 1 << 17))
+        .unwrap_or(1 << 17);
     let mr: SharedMemoryRegion<u64> = world.alloc_shared_mem_region(max_elems * num_pes).block();
 
     let report = |name: &str, bytes: usize, t: &mut Vec<f64>| {
@@ -38,7 +43,13 @@ fn main() {
     let mut elems = 1;
     while elems <= max_elems {
         let bytes = elems * 8;
-        let iters = iters_for(bytes);
+        // A/B harness knob: COLL_ITERS_MAX caps the iterations per size (default: no cap, as before)
+        let iters = iters_for(bytes).min(
+            std::env::var("COLL_ITERS_MAX")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(usize::MAX),
+        );
         let mut t = Vec::with_capacity(iters);
         for it in 0..iters {
             unsafe {

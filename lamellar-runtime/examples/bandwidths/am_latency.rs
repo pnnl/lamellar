@@ -53,9 +53,28 @@ fn main() {
         // 16_777_216,
         // 33_554_432,
     ];
+    // A/B harness knob: AM_LAT_MAX_BYTES drops the larger sizes (all-to-neighbour sends to every PE, so the large sizes
+    // dominate the run time at many PEs); default: every size, as before
+    let max_bytes: usize = std::env::var("AM_LAT_MAX_BYTES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(usize::MAX);
+    let sizes: Vec<usize> = sizes.iter().copied().filter(|&s| s <= max_bytes).collect();
+    let sizes: &[usize] = &sizes;
 
     const WARMUP: usize = 200;
     const ITERS: usize = 1000;
+    // A/B harness knob: AM_LAT_ALL_ITERS sets the timed iterations of the all-to-neighbour sections (every PE sends to
+    // every PE, so they dominate at many PEs); warm-up is a fifth of it. Default: ITERS and WARMUP, as before
+    let all_iters: usize = std::env::var("AM_LAT_ALL_ITERS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(ITERS);
+    let all_warmup: usize = if all_iters == ITERS {
+        WARMUP
+    } else {
+        (all_iters / 5).max(1)
+    };
 
     world.barrier();
 
@@ -187,16 +206,16 @@ fn main() {
 
     let _neighbor = (my_pe + 1) % num_pes;
 
-    for &size in &sizes[..8] {
+    for &size in &sizes[..sizes.len().min(8)] {
         let data = vec![42u8; size];
 
-        for _ in 0..WARMUP {
+        for _ in 0..all_warmup {
             world.exec_am_all(LatencyAM { data: data.clone() }).block();
         }
         world.barrier();
 
-        let mut latencies: Vec<u64> = Vec::with_capacity(ITERS);
-        for _ in 0..ITERS {
+        let mut latencies: Vec<u64> = Vec::with_capacity(all_iters);
+        for _ in 0..all_iters {
             let t = Instant::now();
             world.exec_am_all(LatencyAM { data: data.clone() }).block();
             latencies.push(t.elapsed().as_nanos() as u64);
@@ -230,16 +249,16 @@ fn main() {
     }
     world.barrier();
 
-    for &size in &sizes[..8] {
+    for &size in &sizes[..sizes.len().min(8)] {
         let data = vec![42u8; size];
 
-        for _ in 0..WARMUP {
+        for _ in 0..all_warmup {
             world.spawn_am_all(LatencyAM { data: data.clone() }).block();
         }
         world.barrier();
 
-        let mut latencies: Vec<u64> = Vec::with_capacity(ITERS);
-        for _ in 0..ITERS {
+        let mut latencies: Vec<u64> = Vec::with_capacity(all_iters);
+        for _ in 0..all_iters {
             let t = Instant::now();
             world.spawn_am_all(LatencyAM { data: data.clone() }).block();
             latencies.push(t.elapsed().as_nanos() as u64);
@@ -374,14 +393,14 @@ fn main() {
 
     let _neighbor = (my_pe + 1) % num_pes;
 
-    for &size in &sizes[..8] {
+    for &size in &sizes[..sizes.len().min(8)] {
         let data = vec![42u8; size];
 
         world.barrier();
 
-        let mut latencies: Vec<u64> = Vec::with_capacity(ITERS);
+        let mut latencies: Vec<u64> = Vec::with_capacity(all_iters);
         let timer = Instant::now();
-        for _ in 0..ITERS {
+        for _ in 0..all_iters {
             let t = Instant::now();
             let _ = world.exec_am_all(LatencyAM { data: data.clone() }).spawn();
             latencies.push(t.elapsed().as_nanos() as u64);
@@ -418,14 +437,14 @@ fn main() {
     }
     world.barrier();
 
-    for &size in &sizes[..8] {
+    for &size in &sizes[..sizes.len().min(8)] {
         let data = vec![42u8; size];
 
         world.barrier();
 
-        let mut latencies: Vec<u64> = Vec::with_capacity(ITERS);
+        let mut latencies: Vec<u64> = Vec::with_capacity(all_iters);
         let timer = Instant::now();
-        for _ in 0..ITERS {
+        for _ in 0..all_iters {
             let t = Instant::now();
             let _ = world.spawn_am_all(LatencyAM { data: data.clone() });
             latencies.push(t.elapsed().as_nanos() as u64);
