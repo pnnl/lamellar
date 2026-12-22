@@ -1020,6 +1020,12 @@ path = "examples/bandwidths/exchange_bench.rs"
 name = "onnode_atomic_stress"
 path = "examples/stress_tests/onnode_atomic_stress.rs"
 [[example]]
+name = "unmanaged_atomic_drop_stress"
+path = "examples/stress_tests/unmanaged_atomic_drop_stress.rs"
+[[example]]
+name = "startup_teardown_probe"
+path = "examples/misc/startup_teardown_probe.rs"
+[[example]]
 name = "onnode_suballoc"
 path = "examples/stress_tests/onnode_suballoc.rs"
 [[example]]

@@ -867,7 +867,7 @@ impl CommAllocRdma for UcxAlloc {
         // completed on the remote side. Registered sources of at least UNMANAGED_NOWAIT_MIN_BYTES are not
         // even waited on: they must stay valid until the next `wait_all`, which drains the put.
         let _ = unsafe {
-            UcxAlloc::put_inner_unmanaged(&self, pe, offset, src.as_slice(), src.is_registered())
+            UcxAlloc::put_inner_unmanaged(self, pe, offset, src.as_slice(), src.is_registered())
         };
     }
     unsafe fn put_all<T: Remote>(
@@ -897,7 +897,7 @@ impl CommAllocRdma for UcxAlloc {
             // for ucx put operation waiting on the request simply ensures the input buffer is free to reuse
             // not that the operation has completed on the remote side
             let _ = unsafe {
-                UcxAlloc::put_inner(&self, pe, offset, std::slice::from_ref(&src), false, false)
+                UcxAlloc::put_inner(self, pe, offset, std::slice::from_ref(&src), false, false)
             };
         }
     }
@@ -941,13 +941,7 @@ impl CommAllocRdma for UcxAlloc {
             // completed on the remote side. Registered sources of at least UNMANAGED_NOWAIT_MIN_BYTES are not
             // even waited on: they must stay valid until the next `wait_all`, which drains the put.
             let _ = unsafe {
-                UcxAlloc::put_inner_unmanaged(
-                    &self,
-                    pe,
-                    offset,
-                    src.as_slice(),
-                    src.is_registered(),
-                )
+                UcxAlloc::put_inner_unmanaged(self, pe, offset, src.as_slice(), src.is_registered())
             };
         }
     }
@@ -1102,7 +1096,7 @@ impl CommAllocRdma for UcxAlloc {
         offset: usize,
         mut dst: LamellarBuffer<T, B>,
     ) {
-        unsafe { UcxAlloc::inner_get_unmanaged(&self, pe, offset, dst.as_mut_slice()) };
+        unsafe { UcxAlloc::inner_get_unmanaged(self, pe, offset, dst.as_mut_slice()) };
     }
 }
 

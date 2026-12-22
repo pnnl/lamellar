@@ -1,0 +1,23 @@
+{
+ "clippy::cast_possible_truncation|src/lamellae/comm": 1,
+ "clippy::cast_possible_truncation|src/lamellae/libfabric_lamellae": 6,
+ "clippy::cast_possible_wrap|src/lamellae/libfabric_lamellae": 16,
+ "clippy::cast_ptr_alignment|src/lamellae/libfabric_lamellae": 3,
+ "clippy::cast_sign_loss|src/lamellae/comm": 1,
+ "clippy::cast_sign_loss|src/lamellae/libfabric_lamellae": 24,
+ "clippy::cast_sign_loss|src/launch_env": 1,
+ "clippy::large_enum_variant|src/array/operations": 3,
+ "clippy::large_enum_variant|src/array/rdma": 3,
+ "clippy::large_enum_variant|src/lamellae/comm": 7,
+ "clippy::large_enum_variant|src/lamellae/libfabric_lamellae": 1,
+ "clippy::mem_forget|src/lamellae/libfabric_lamellae": 4,
+ "clippy::multiple_unsafe_ops_per_block|src/lamellae/libfabric_lamellae": 40,
+ "clippy::multiple_unsafe_ops_per_block|src/launch_env": 1,
+ "clippy::needless_borrow|src/lamellae/libfabric_lamellae": 7,
+ "clippy::redundant_field_names|src/lamellae/libfabric_lamellae": 2,
+ "clippy::too_many_arguments|src/lamellae/libfabric_lamellae": 1,
+ "clippy::type_complexity|src/lamellae/libfabric_lamellae": 2,
+ "clippy::undocumented_unsafe_blocks|src/lamellae/libfabric_lamellae": 177,
+ "clippy::unwrap_used|src/lamellae/libfabric_lamellae": 6,
+ "clippy::wrong_self_convention|src/lamellae/libfabric_lamellae": 1
+}

@@ -2498,6 +2498,11 @@ impl UcxBasicAlloc {
             .expect("UcxBasicAlloc::wait_rma failed waiting on UCX requests");
     }
 
+    /// One progress pass over this PE's worker, for spin-waits that peers' AM-emulated RMA depends on (review F1).
+    pub(crate) fn progress_rma(&self) {
+        self.worker.progress();
+    }
+
     /// Wait until every UCC collective request issued so far has completed.  Note that this includes a collective the caller
     /// may itself be waiting in, so it must not be called from a task that runs inside a collective wait.
     pub(crate) fn wait_collectives(&self) {

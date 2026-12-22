@@ -68,7 +68,7 @@ impl<T: Remote> UcxCollectiveAllReduceFuture<T> {
         let req = self
             .alloc
             .allreduce_inner(&self.op, src, &mut self.result, false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -76,8 +76,12 @@ impl<T: Remote> UcxCollectiveAllReduceFuture<T> {
     pub(crate) fn block(mut self) -> Vec<T> {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
         let mut res = Vec::new();
         std::mem::swap(&mut self.result, &mut res);
         res
@@ -106,7 +110,11 @@ impl<T: Remote> Future for UcxCollectiveAllReduceFuture<T> {
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -143,7 +151,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllReduceIntoBufferFuture<T
         let req = self
             .alloc
             .allreduce_inner(&self.op, src, self.result.as_mut_slice(), false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -151,8 +159,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllReduceIntoBufferFuture<T
     pub(crate) fn block(mut self) {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -180,7 +192,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxCollectiveAllReduceIntoBuf
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -212,7 +228,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllReduceInPlaceFuture<T, B
         let req = self
             .alloc
             .allreduce_inplace_inner(&self.op, self.result.as_mut_slice(), false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -220,8 +236,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllReduceInPlaceFuture<T, B
     pub(crate) fn block(mut self) {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -247,7 +267,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxCollectiveAllReduceInPlace
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -282,7 +306,7 @@ impl<T: Remote> UcxCollectiveReduceFuture<T> {
         let req = self
             .alloc
             .reduce_inner(&self.op, src, self.target.as_mut_slice(), false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -290,8 +314,12 @@ impl<T: Remote> UcxCollectiveReduceFuture<T> {
     pub(crate) fn block(mut self) -> Option<Vec<T>> {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
         match &mut self.target {
             RootOrBuffer::Root(res) => {
                 let mut out = Vec::new();
@@ -325,7 +353,11 @@ impl<T: Remote> Future for UcxCollectiveReduceFuture<T> {
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -367,7 +399,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveReduceIntoBufferFuture<T, B
         let req = self
             .alloc
             .reduce_inner(&self.op, src, self.target.as_mut_slice(), false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -375,8 +407,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveReduceIntoBufferFuture<T, B
     pub(crate) fn block(mut self) {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -402,7 +438,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxCollectiveReduceIntoBuffer
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -477,7 +517,7 @@ impl<T: Remote> UcxCollectiveAllGatherFuture<T> {
         let req = self
             .alloc
             .allgather_inner(src, &mut self.result, false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -485,8 +525,12 @@ impl<T: Remote> UcxCollectiveAllGatherFuture<T> {
     pub(crate) fn block(mut self) -> Vec<T> {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
         let mut out = Vec::new();
         std::mem::swap(&mut out, &mut self.result);
         out
@@ -515,7 +559,11 @@ impl<T: Remote> Future for UcxCollectiveAllGatherFuture<T> {
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -551,7 +599,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllGatherIntoBufferFuture<T
         let req = self
             .alloc
             .allgather_inner(src, self.result.as_mut_slice(), false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -559,8 +607,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllGatherIntoBufferFuture<T
     pub(crate) fn block(mut self) {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -588,7 +640,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxCollectiveAllGatherIntoBuf
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -622,7 +678,7 @@ impl<T: Remote> UcxCollectiveGatherFuture<T> {
         let req = self
             .alloc
             .gather_inner(src, self.target.as_mut_slice(), false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -630,8 +686,12 @@ impl<T: Remote> UcxCollectiveGatherFuture<T> {
     pub(crate) fn block(mut self) -> Option<Vec<T>> {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
         match &mut self.target {
             RootOrBuffer::Root(res) => {
                 let mut out = Vec::new();
@@ -665,7 +725,11 @@ impl<T: Remote> Future for UcxCollectiveGatherFuture<T> {
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -706,7 +770,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveGatherIntoBufferFuture<T, B
         let req = self
             .alloc
             .gather_inner(src, self.target.as_mut_slice(), false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -714,8 +778,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveGatherIntoBufferFuture<T, B
     pub(crate) fn block(mut self) {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -741,7 +809,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxCollectiveGatherIntoBuffer
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -775,7 +847,7 @@ impl<T: Remote> UcxCollectiveAllToAllFuture<T> {
         let req = self
             .alloc
             .alltoall_inner(src, &mut self.result, false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -783,8 +855,12 @@ impl<T: Remote> UcxCollectiveAllToAllFuture<T> {
     pub(crate) fn block(mut self) -> Vec<T> {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
         let mut out = Vec::new();
         std::mem::swap(&mut out, &mut self.result);
         out
@@ -813,7 +889,11 @@ impl<T: Remote> Future for UcxCollectiveAllToAllFuture<T> {
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -849,7 +929,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllToAllIntoBufferFuture<T,
         let req = self
             .alloc
             .alltoall_inner(src, self.result.as_mut_slice(), false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -857,8 +937,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveAllToAllIntoBufferFuture<T,
     pub(crate) fn block(mut self) {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -884,7 +968,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxCollectiveAllToAllIntoBuff
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -922,7 +1010,10 @@ impl<T: Remote> UcxCollectiveBroadcastFuture<T> {
         // SAFETY: `alloc_elems` is this PE's live allocation; the root's window is this broadcast's source, which
         // nothing else references or writes while it runs.
         let target = unsafe { self.target.as_mut_slice(alloc_elems, self.len) };
-        let req = self.alloc.broadcast_inner(target, false).unwrap();
+        let req = self
+            .alloc
+            .broadcast_inner(target, false)
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -930,8 +1021,12 @@ impl<T: Remote> UcxCollectiveBroadcastFuture<T> {
     pub(crate) fn block(mut self) -> Option<Vec<T>> {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
         match &mut self.target {
             RootSrcOrBuffer::Root(_) => None,
             RootSrcOrBuffer::NotRoot(items, _) => {
@@ -965,7 +1060,11 @@ impl<T: Remote> Future for UcxCollectiveBroadcastFuture<T> {
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -1010,7 +1109,10 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveBroadcastIntoBufferFuture<T
         // SAFETY: `alloc_elems` is this PE's live allocation; the root's window is this broadcast's source, which
         // nothing else references or writes while it runs.
         let target = unsafe { self.target.as_mut_slice(alloc_elems, self.len) };
-        let req = self.alloc.broadcast_inner(target, false).unwrap();
+        let req = self
+            .alloc
+            .broadcast_inner(target, false)
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -1018,8 +1120,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveBroadcastIntoBufferFuture<T
     pub(crate) fn block(mut self) {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -1047,7 +1153,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxCollectiveBroadcastIntoBuf
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -1085,7 +1195,7 @@ impl<T: Remote> UcxCollectiveScatterFuture<T> {
                 self.src_or_root_pe.as_slice(alloc_slice, self.len),
                 false,
             )
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -1093,8 +1203,12 @@ impl<T: Remote> UcxCollectiveScatterFuture<T> {
     pub(crate) fn block(mut self) -> Vec<T> {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
         let mut out = Vec::new();
         std::mem::swap(&mut out, &mut self.result);
         out
@@ -1123,7 +1237,11 @@ impl<T: Remote> Future for UcxCollectiveScatterFuture<T> {
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -1163,7 +1281,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveScatterIntoBufferFuture<T, 
                 self.src_or_root_pe.as_slice(alloc_slice, self.len),
                 false,
             )
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -1171,8 +1289,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveScatterIntoBufferFuture<T, 
     pub(crate) fn block(mut self) {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -1198,7 +1320,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for UcxCollectiveScatterIntoBuffe
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -1234,7 +1360,7 @@ impl<T: Remote> UcxCollectiveReduceScatterFuture<T> {
         let req = self
             .alloc
             .reduce_scatter_inner(&self.op, src, &mut self.result, false)
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -1242,8 +1368,12 @@ impl<T: Remote> UcxCollectiveReduceScatterFuture<T> {
     pub(crate) fn block(mut self) -> Vec<T> {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
         let mut out = Vec::new();
         std::mem::swap(&mut out, &mut self.result);
         out
@@ -1272,7 +1402,11 @@ impl<T: Remote> Future for UcxCollectiveReduceScatterFuture<T> {
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;
@@ -1319,7 +1453,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveReduceScatterIntoBufferFutu
                 ),
                 false,
             )
-            .unwrap();
+            .expect("ucx collective could not be posted");
         self.req = req;
         self.spawned = true;
     }
@@ -1327,8 +1461,12 @@ impl<T: Remote, B: AsLamellarBuffer<T>> UcxCollectiveReduceScatterIntoBufferFutu
     pub(crate) fn block(mut self) {
         self.exec_op();
         self.alloc
-            .wait_ucc_request(self.req.as_ref().unwrap())
-            .unwrap();
+            .wait_ucc_request(
+                self.req
+                    .as_ref()
+                    .expect("the collective was issued by exec_op"),
+            )
+            .expect("ucx collective failed");
     }
 
     pub(crate) fn spawn(mut self) -> LamellarTask<()> {
@@ -1358,7 +1496,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future
             self.exec_op();
         }
         let this = self.project();
-        match this.alloc.poll_wait_ucc_request(this.req.as_ref().unwrap()) {
+        match this.alloc.poll_wait_ucc_request(
+            this.req
+                .as_ref()
+                .expect("the collective was issued by exec_op"),
+        ) {
             Poll::Pending => {
                 cx.waker().wake_by_ref();
                 return Poll::Pending;

@@ -43,6 +43,7 @@ pub(crate) struct RKeyBuffer {
 
 impl AsRef<[u8]> for RKeyBuffer {
     fn as_ref(&self) -> &[u8] {
+        // SAFETY: `buf`/`len` are the packed key `ucp_rkey_pack` returned, which stays valid until `Drop` releases it.
         unsafe { std::slice::from_raw_parts(self.buf as _, self.len as _) }
     }
 }
@@ -50,6 +51,7 @@ impl AsRef<[u8]> for RKeyBuffer {
 impl Drop for RKeyBuffer {
     fn drop(&mut self) {
         trace!(target: "drop", "begin drop RKeyBuffer");
+        // SAFETY: `buf` is the packed key buffer from `ucp_rkey_pack`, released exactly once, here.
         unsafe { ucp_rkey_buffer_release(self.buf.cast()) }
         trace!(target: "drop", "end drop RKeyBuffer");
     }

@@ -19,6 +19,9 @@ impl UccOobAlloc for UcxAlloc {
     fn wait_rma(&self) {
         UcxAlloc::wait_rma(self)
     }
+    fn progress(&self) {
+        self.progress_all()
+    }
     unsafe fn put_u8(&self, pe: usize, offset: usize, src: &[u8], blocking: bool, managed: bool) {
         // SAFETY: the trait method's contract is forwarded unchanged to the UcxBasicAlloc method (flags are this PE's local bytes; src/dst are live slices for the call).
         unsafe { self.put_inner(pe, offset, src, blocking, managed) };

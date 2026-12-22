@@ -20,6 +20,11 @@ pub(crate) trait UccOobAlloc {
     fn flags_len(&self) -> usize;
     /// Only this PE's outstanding one-sided operations (the bootstrap flags are puts), not collectives.
     fn wait_rma(&self);
+    /// One progress pass over every UCX worker of this PE. Every spin-wait on a flag must call it: when UCX emulates
+    /// RMA with active messages (RC above its endpoint cap, leaving only UD between nodes), a peer's get or put to this
+    /// PE completes only inside this PE's `ucp_worker_progress`, and `wait_rma` with nothing outstanding does not
+    /// progress (review F1: the RC+UD start-up hang).
+    fn progress(&self);
     /// Put `src` to `pe` at byte `offset`.
     unsafe fn put_u8(&self, pe: usize, offset: usize, src: &[u8], blocking: bool, managed: bool);
     /// Get from `pe` at byte `offset` into `dst`.
@@ -101,6 +106,7 @@ impl Default for LibConfig {
 
 impl Drop for LibConfig {
     fn drop(&mut self) {
+        // SAFETY: `self.handle` is the configuration `ucc_lib_config_read` returned, released exactly once, here.
         unsafe { ucc_lib_config_release(self.handle) };
     }
 }
@@ -125,6 +131,7 @@ impl CtxConfig {
 
 impl Drop for CtxConfig {
     fn drop(&mut self) {
+        // SAFETY: `self.handle` is the configuration `ucc_context_config_read` returned, released exactly once, here.
         unsafe { ucc_context_config_release(self.handle) };
     }
 }
@@ -195,6 +202,7 @@ impl UccLib {
 
 impl Drop for UccLib {
     fn drop(&mut self) {
+        // SAFETY: `self.handle` is the library `ucc_init` returned; every UCC context holds an `Arc` of it, so none is left.
         unsafe { ucc_finalize(self.handle) };
     }
 }
@@ -206,7 +214,9 @@ pub(crate) struct UccContext {
     progress_lock: std::sync::Mutex<()>,
 }
 
+// SAFETY: the library is initialised with `UCC_THREAD_MULTIPLE`, and progress on this context is serialised by `progress_lock`.
 unsafe impl Send for UccContext {}
+// SAFETY: as for `Send` above.
 unsafe impl Sync for UccContext {}
 
 impl UccContext {
@@ -229,8 +239,8 @@ impl UccContext {
                 allgather: Some(oob_collective),
                 req_test: Some(req_test),
                 req_free: Some(req_free),
-                n_oob_eps: ucx_alloc.num_pes() as u32,
-                oob_ep: ucx_alloc.my_pe() as u32,
+                n_oob_eps: u32::try_from(ucx_alloc.num_pes()).expect("UCC takes a u32 PE count"),
+                oob_ep: u32::try_from(ucx_alloc.my_pe()).expect("UCC takes a u32 PE id"),
                 coll_info: (&raw mut *params).cast::<c_void>(),
             },
             ctx_id: ucx_alloc.my_pe() as u64,
@@ -269,11 +279,14 @@ impl UccContext {
 
 impl Drop for UccContext {
     fn drop(&mut self) {
+        // SAFETY: `self.handle` is the context `ucc_context_create` returned; every team holds an `Arc` of it, so none is left.
         unsafe { ucc_context_destroy(self.handle) };
     }
 }
 
+// SAFETY: the team handle is only used through UCC calls on a context that serialises progress (`progress_lock`).
 unsafe impl Send for UccTeam {}
+// SAFETY: as for `Send` above.
 unsafe impl Sync for UccTeam {}
 pub(crate) struct UccTeam {
     handle: ucc_team_h,
@@ -318,8 +331,8 @@ impl UccTeam {
             allgather: Some(oob_collective),
             req_test: Some(req_test),
             req_free: Some(req_free),
-            n_oob_eps: pes.len() as u32,
-            oob_ep: team_pe as u32,
+            n_oob_eps: u32::try_from(pes.len()).expect("UCC takes a u32 PE count"),
+            oob_ep: u32::try_from(team_pe).expect("UCC takes a u32 PE id"),
             coll_info: (&raw mut *params).cast::<c_void>(),
         };
 
@@ -368,7 +381,7 @@ impl UccTeam {
         let status = unsafe {
             ucc_team_create_post(
                 contexts.as_mut_ptr(),
-                contexts.len() as u32,
+                u32::try_from(contexts.len()).expect("one UCC context per team"),
                 &raw const team_params,
                 handle.as_mut_ptr(),
             )
@@ -491,7 +504,7 @@ impl UccTeam {
         let status = unsafe {
             ucc_team_create_post(
                 contexts.as_mut_ptr(),
-                contexts.len() as u32,
+                u32::try_from(contexts.len()).expect("one UCC context per team"),
                 &raw const team_params,
                 handle.as_mut_ptr(),
             )
@@ -583,7 +596,9 @@ fn rust_type_to_ucc_dtype<T: 'static>() -> ucc_datatype_t {
     }
 }
 
+// SAFETY: a request handle is owned by this struct and only tested or finalised through UCC, which is thread safe for these calls.
 unsafe impl Send for UccRequest {}
+// SAFETY: as for `Send` above.
 unsafe impl Sync for UccRequest {}
 
 pub(crate) struct UccRequest {
@@ -616,6 +631,7 @@ impl UccRequest {
 
 impl Drop for UccRequest {
     fn drop(&mut self) {
+        // SAFETY: `self.req_handle` was initialised by `ucc_collective_init` and is finalised exactly once, here.
         unsafe { ucc_collective_finalize(self.req_handle) };
     }
 }
@@ -733,6 +749,7 @@ mod oob_tests {
             self.0.len()
         }
         fn wait_rma(&self) {}
+        fn progress(&self) {}
         unsafe fn put_u8(&self, _: usize, _: usize, _: &[u8], _: bool, _: bool) {}
         unsafe fn get_u8(&self, _: usize, _: usize, _: bool, _: &mut [u8]) {}
     }
@@ -1058,6 +1075,7 @@ impl UccTeam {
 
 impl Drop for UccTeam {
     fn drop(&mut self) {
+        // SAFETY: `self.handle` was created by `ucc_team_create_post` and is destroyed exactly once, here.
         unsafe { ucc_team_destroy(self.handle) };
     }
 }
@@ -1087,8 +1105,10 @@ unsafe extern "C" fn oob_collective(
         let alloc = params.ucx_alloc.as_ref().unwrap();
         for i in 1..params.pes.len() {
             // println!("PE[{}]: Waiting for PE: {}", params.my_pe, i);
+            // F1: progress, not just flush, while waiting: with AM-emulated RMA the peers' flag puts to this PE (and
+            // the earlier steps of their own bootstrap) complete only inside this PE's progress.
             while oob_load(alloc.as_ref(), i) == u8::MAX {
-                alloc.wait_rma();
+                alloc.progress();
                 std::thread::yield_now();
             }
             // println!("PE[{}]: Done Waiting for PE: {}", params.my_pe, i);
@@ -1155,10 +1175,14 @@ unsafe extern "C" fn oob_collective(
         }
         // println!("PE[{}]: Done Putting data to Root", params.my_pe);
         // println!("PE[{}]: Waiting data from root", params.my_pe);
+        // F1: progress while waiting. The root's gets of this PE's data and its puts into this PE are served by this
+        // PE's progress when UCX emulates RMA with active messages; a flush with nothing outstanding does not progress.
         while oob_load(alloc.as_ref(), 0) == u8::MAX {
-            alloc.wait_rma();
+            alloc.progress();
             std::thread::yield_now();
         }
+        // The flag put of `one` above must be complete before `one` goes out of scope (the loop no longer flushes).
+        alloc.wait_rma();
         // println!("PE[{}]: Done waiting data from root", params.my_pe);
         oob_store(alloc.as_ref(), 0, u8::MAX);
         // SAFETY: root's data puts to bytes 1.. completed (it flushed them) before its flag put that ended the wait

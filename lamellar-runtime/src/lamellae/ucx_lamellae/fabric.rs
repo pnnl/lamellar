@@ -115,7 +115,7 @@ impl UcxBarrier {
             num_pes,
             my_pe,
             buffer: full_buffer,
-            sub_buffer: sub_buffer,
+            sub_buffer,
             sub_last_seen: Mutex::new(vec![0u32; num_pes * 2]),
         }
     }
@@ -771,8 +771,8 @@ impl UcxWorld {
             }
             barrier
                 .join()
-                .expect("PMI barrier thread panicked after the UCX warm-up")
-                .expect("PMI barrier failed after the UCX warm-up");
+                .expect("PMI barrier thread panicked")
+                .expect("PMI barrier failed");
         });
     }
 
@@ -802,31 +802,17 @@ impl UcxWorld {
     }
 
     pub(crate) fn atomic_avail<T: 'static>(&self) -> bool {
+        // 32- and 64-bit integers (UCP_FEATURE_AMO32/AMO64); 8- and 16-bit types and everything else are not.
         let id = std::any::TypeId::of::<T>();
-
-        if id == std::any::TypeId::of::<u8>() {
-            false
-        } else if id == std::any::TypeId::of::<u16>() {
-            false
-        } else if id == std::any::TypeId::of::<u32>() {
-            true
-        } else if id == std::any::TypeId::of::<u64>() {
-            true
-        } else if id == std::any::TypeId::of::<i8>() {
-            false
-        } else if id == std::any::TypeId::of::<i16>() {
-            false
-        } else if id == std::any::TypeId::of::<i32>() {
-            true
-        } else if id == std::any::TypeId::of::<i64>() {
-            true
-        } else if id == std::any::TypeId::of::<usize>() {
-            true
-        } else if id == std::any::TypeId::of::<isize>() {
-            true
-        } else {
-            false
-        }
+        [
+            std::any::TypeId::of::<u32>(),
+            std::any::TypeId::of::<u64>(),
+            std::any::TypeId::of::<i32>(),
+            std::any::TypeId::of::<i64>(),
+            std::any::TypeId::of::<usize>(),
+            std::any::TypeId::of::<isize>(),
+        ]
+        .contains(&id)
     }
 
     pub(crate) fn atomic_op_avail<T: 'static>(&self, op: AtomicOpType) -> bool {
@@ -912,7 +898,7 @@ impl UcxWorld {
     fn initial_alloc(
         exchange_buffer: bool,
         context: &Arc<Context>,
-        endpoints: &Vec<Arc<Endpoint>>,
+        endpoints: &[Arc<Endpoint>],
         extra_shards: &Arc<Vec<Shard>>,
         worker: &Arc<Worker>,
         pmi: Arc<dyn Pmi>,
@@ -1021,7 +1007,7 @@ impl UcxWorld {
 
         let mem = MemoryHandle {
             addr: mem_handle.addr,
-            size: size,
+            size,
             inner: mem_handle.clone(),
         };
         // SAFETY: `mem.addr..mem.addr + mem.size` is the segment registered just above and is live; byte writes need
@@ -1043,7 +1029,7 @@ impl UcxWorld {
             Arc::new(same_node_segments),
             context.clone(),
             worker.clone(),
-            endpoints.clone(),
+            endpoints.to_vec(),
             extra_shards.clone(),
             true, // exchange/barrier buffers are ordering-critical: pinned to shard 0
             buffer_keys.clone(),
@@ -1200,7 +1186,7 @@ impl UcxWorld {
                 &self.extra_shards,
                 // &self.pmi,
                 &self.barrier.as_ref().unwrap().lock().unwrap(),
-                &self.exchange_buffer.as_ref().unwrap(),
+                self.exchange_buffer.as_ref().unwrap(),
                 token,
             )
             .unwrap();
@@ -1226,7 +1212,7 @@ impl UcxWorld {
 
         let mem = MemoryHandle {
             addr: mem_handle.addr,
-            size: size,
+            size,
             inner: mem_handle.clone(),
         };
 
@@ -1271,13 +1257,13 @@ impl UcxWorld {
                 &self.extra_shards,
                 pes,
                 &self.barrier.as_ref().unwrap().lock().unwrap(),
-                &self.exchange_buffer.as_ref().unwrap(),
+                self.exchange_buffer.as_ref().unwrap(),
             )
             .unwrap();
 
         let mem = MemoryHandle {
             addr: mem_handle.addr,
-            size: size,
+            size,
             inner: mem_handle.clone(),
         };
 
@@ -1363,12 +1349,19 @@ impl UcxWorld {
         }
     }
 
+    /// The world barrier (UcxComm::barrier, team destroy, world drop). A PMI barrier blocks this thread, so it runs through
+    /// `progress_through_barrier`: this PE keeps progressing every worker until the barrier completes (UCX-TEARDOWN2). With
+    /// AM-emulated RMA (UD between nodes, e.g. RC+UD above RC's endpoint cap) a peer's put or flush completes only when this
+    /// PE runs the AM handler and returns UD's acknowledgements; a bare PMI fence here left peers that were still flushing
+    /// (`LamellarTeamRT::destroy` / `put_dropped`) waiting forever while this PE waited for them in the fence.
     pub(crate) fn barrier(&self) {
-        self.pmi.barrier(false).expect(" Failed to perform barrier");
+        Self::progress_through_barrier(&self.worker, &self.extra_shards, &self.pmi);
     }
 
+    /// Same as `barrier` (kept as a separate name for the teardown call sites). Every PMI barrier that can follow one-sided
+    /// traffic must progress the workers while it waits; see `barrier`.
     pub(crate) fn pmi_barrier(&self) {
-        self.pmi.barrier(false).expect(" Failed to perform barrier");
+        Self::progress_through_barrier(&self.worker, &self.extra_shards, &self.pmi);
     }
 
     pub(crate) fn local_addr(&self, remote_pe: usize, remote_addr: usize) -> Option<usize> {
@@ -1488,7 +1481,7 @@ impl UcxWorld {
 
 #[cfg(feature = "enable-on-node-shmem")]
 fn build_same_node_segments(
-    same_node_pes: &Vec<bool>,
+    same_node_pes: &[bool],
     job_id: usize,
     size: usize,
     align: usize,
@@ -1537,6 +1530,7 @@ impl UcxWorld {
         }
         trace!(target: "drop", "begin drop UcxWorld");
         debug!("dropping ucx world");
+        let t_teardown = std::time::Instant::now();
         self.pmi_barrier();
 
         // xpmem teardown, two phases.  xpmem_remove (the owner's drop) is synchronous in the kernel: it clears the PTEs of
@@ -1571,8 +1565,80 @@ impl UcxWorld {
         // self.remote_keys.lock().unwrap().clear();
         // self.mem_handles.lock().unwrap().clear();
         self.pmi_barrier();
+        debug!(
+            target: "ucx_amo",
+            "pe {}: {} unmanaged atomics were still in flight when their call returned",
+            self.my_pe,
+            endpoint::unmanaged_amo_pending()
+        );
+        self.close_endpoints();
+        debug!(
+            target: "drop",
+            "pe {}: ucx final_teardown {:.3} s",
+            self.my_pe,
+            t_teardown.elapsed().as_secs_f64()
+        );
         debug!("dropped ucx world");
         trace!(target: "drop", "end drop UcxWorld");
+    }
+}
+
+impl UcxWorld {
+    /// Closes every endpoint of every shard at once (review F8), after the last barrier of `final_teardown`: all closes
+    /// are issued without waiting, then every worker is progressed until all of them have completed. The closes are
+    /// FLUSH mode, as the one-at-a-time closes in `Endpoint::drop` were; only the serial waits go. A final barrier,
+    /// taken while this PE keeps progressing, keeps any PE from destroying its workers while a peer's close may still
+    /// need them.
+    fn close_endpoints(&self) {
+        let t = std::time::Instant::now();
+        let shards = std::iter::once((&self.worker, &self.endpoints))
+            .chain(self.extra_shards.iter().map(|s| (&s.worker, &s.endpoints)));
+        let mut pending: Vec<(&Arc<Worker>, lamellar_ucx_sys::ucs_status_ptr_t)> = Vec::new();
+        let mut closed = 0usize;
+        for (worker, endpoints) in shards {
+            for ep in endpoints.iter() {
+                // SAFETY: the last PMI barrier of `final_teardown` has passed, every allocation has been cleared, and
+                // nothing issues operations after teardown; each endpoint is closed only here (the Vecs are distinct).
+                match unsafe { ep.start_close() } {
+                    Ok(Some(request)) => pending.push((worker, request)),
+                    Ok(None) => {}
+                    Err(e) => debug!("pe {}: closing an endpoint failed: {:?}", self.my_pe, e),
+                }
+                closed += 1;
+            }
+        }
+        let waited = pending.len();
+        while !pending.is_empty() {
+            self.worker.progress_blocking(32);
+            for s in self.extra_shards.iter() {
+                s.worker.progress_blocking(32);
+            }
+            pending.retain(|&(_, request)| {
+                // SAFETY: `request` is a live close request (a real pointer) not yet freed: it is freed exactly once,
+                // here, when it is no longer in progress, and then dropped from `pending`.
+                let status = unsafe { lamellar_ucx_sys::ucp_request_check_status(request.cast()) };
+                if status == lamellar_ucx_sys::ucs_status_t::UCS_INPROGRESS {
+                    return true;
+                }
+                if status != lamellar_ucx_sys::ucs_status_t::UCS_OK {
+                    debug!(
+                        "pe {}: an endpoint close completed with {:?}",
+                        self.my_pe, status
+                    );
+                }
+                // SAFETY: as above; the request has completed.
+                unsafe { lamellar_ucx_sys::ucp_request_free(request.cast()) };
+                false
+            });
+        }
+        let closes_s = t.elapsed().as_secs_f64();
+        Self::progress_through_barrier(&self.worker, &self.extra_shards, &self.pmi);
+        debug!(
+            target: "drop",
+            "pe {}: closed {closed} endpoints ({waited} not inline) in {closes_s:.3} s, then barrier, {:.3} s in all",
+            self.my_pe,
+            t.elapsed().as_secs_f64()
+        );
     }
 }
 
@@ -1596,12 +1662,31 @@ enum AllocTable {
     ), //the usize is the offset of the rt_alloc so that we can free it properly if a sub_alloc is the last reference
 }
 
-#[derive(Debug, Clone, Default)]
+/// The worker flushes of one [`UcxAlloc::poll_wait_rma`] wait. Owns the flush requests it holds: a future dropped while
+/// a flush is pending releases it here (review F9). Not `Clone`: a copy of a pending request would be freed twice.
+#[derive(Debug, Default)]
 pub(crate) struct AllocFlushState {
     worker: FlushState,
     /// Flush state for shards 1..K. Starts empty (no allocation) and is sized on first use, so a
     /// single-worker run pays nothing per future for the sharding support.
     extra: Vec<FlushState>,
+}
+
+impl Drop for AllocFlushState {
+    fn drop(&mut self) {
+        // `Worker::poll_wait_all` frees a request when it sees it complete and moves the state on to `Done`, so only a
+        // flush still pending here (the waiting future was dropped) is left to release. `ucp_request_free` on a request
+        // that is still in progress is allowed in UCX 1.20: the flush keeps running inside UCX and its request is
+        // returned to the worker's pool when it completes; no callback was set for it. (`ucp_request_cancel` applies to
+        // tag and stream receives only.)
+        for state in std::iter::once(&mut self.worker).chain(self.extra.iter_mut()) {
+            if let FlushState::Pending(request) = std::mem::take(state) {
+                // SAFETY: `request` is a live UCX flush request (a real pointer, `UCS_PTR_IS_PTR`) that nothing else
+                // frees: `poll_wait_all` replaces `Pending` once it has freed it, and `take` above leaves `NotIssued`.
+                unsafe { lamellar_ucx_sys::ucp_request_free(request.cast()) };
+            }
+        }
+    }
 }
 
 pub(crate) struct UcxAlloc {
@@ -1848,7 +1933,7 @@ impl UcxAlloc {
         Ok(alloc)
     }
     pub(crate) fn start(&self) -> usize {
-        self.mem.addr.into()
+        self.mem.addr
     }
     /// This PE's whole local registered range (what `as_mut_slice` covers, including the ref-count trailer) as a raw
     /// pointer and byte length, for code that must not hold a reference over memory that peers write by RDMA.
@@ -2395,7 +2480,7 @@ impl UcxAlloc {
         offset: usize,
         dst_addr: &mut [T],
     ) -> Option<(usize, usize, &RKey)> {
-        let shard = self.shard_idx_sized(pe, dst_addr.len() * std::mem::size_of::<T>(), true);
+        let shard = self.shard_idx_sized(pe, std::mem::size_of_val(dst_addr), true);
         let offset = offset * std::mem::size_of::<T>();
         trace!(target: "ucx",
             "get_inner pe {} offset {} dst_addr len {} * size_of T {} total bytes {}, alloc local size {}",
@@ -2403,17 +2488,17 @@ impl UcxAlloc {
             offset,
             dst_addr.len(),
             std::mem::size_of::<T>(),
-            dst_addr.len() * std::mem::size_of::<T>(),
+            std::mem::size_of_val(dst_addr),
             self.num_bytes(),
         );
-        assert!(offset + dst_addr.len() * std::mem::size_of::<T>() <= self.num_bytes());
+        assert!(offset + std::mem::size_of_val(dst_addr) <= self.num_bytes());
         if pe == self.my_pe {
             // SAFETY: local get: the assert above bounds offset + len*size_of::<T>() by num_bytes(), so the source lies in this PE's allocation; dst_addr is a live exclusive slice.
             unsafe {
                 std::ptr::copy(
                     (self.start() + offset) as *const u8,
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 )
             };
             return None;
@@ -2425,7 +2510,7 @@ impl UcxAlloc {
                 std::ptr::copy(
                     addr.as_ptr::<u8>(),
                     dst_addr.as_mut_ptr().cast::<u8>(),
-                    dst_addr.len() * std::mem::size_of::<T>(),
+                    std::mem::size_of_val(dst_addr),
                 );
             }
             return None;
@@ -3154,13 +3239,43 @@ impl UcxAlloc {
 
     /// Wait until this PE's outstanding one-sided operations (puts, gets, atomics) on every worker have completed.  This does
     /// NOT wait for collectives: a UCX worker flush cannot tell puts from gets, so it covers both.
+    ///
+    /// With several workers, all K flushes are issued first and every worker is progressed while any of them is pending
+    /// (review F7). Waiting on the workers one after another left the others unprogressed meanwhile, so peers whose
+    /// AM-emulated operations target those workers (UD between nodes) waited for this PE's turn to reach them.
     pub(crate) fn wait_rma(&self) {
-        let workers =
-            std::iter::once(&self.worker).chain(self.extra_shards.iter().map(|s| &s.worker));
-        for (w, worker) in workers.enumerate() {
-            if let Err(e) = worker.wait_all() {
-                ucx_op_abort(self.my_pe, UcxOpError::worker_flush("wait_rma", w, e));
+        if self.extra_shards.is_empty() {
+            // UCX-ERR1 / review F4: a failed flush ends the process with one clear message
+            if let Err(e) = self.worker.wait_all() {
+                ucx_op_abort(self.my_pe, UcxOpError::worker_flush("wait_rma", 0, e));
             }
+            return;
+        }
+        let mut state = AllocFlushState::default();
+        let mut first = true;
+        loop {
+            match self.poll_wait_rma(&mut state) {
+                Poll::Ready(res) => {
+                    if let Err(e) = res {
+                        // UCX-ERR1 / review F4; `poll_wait_rma` does not say which worker's flush failed
+                        ucx_op_abort(self.my_pe, UcxOpError::flush("wait_rma", None, e));
+                    }
+                    if first {
+                        // Every flush completed inline, which progresses nothing (see `Worker::wait_all`, review F1).
+                        self.progress_all();
+                    }
+                    return;
+                }
+                Poll::Pending => {
+                    // A blocking wait: the fair blocking progress lock on every worker, not only the try-lock passes
+                    // `poll_wait_rma` makes (see `Worker::progress_blocking`).
+                    self.worker.progress_blocking(32);
+                    for s in self.extra_shards.iter() {
+                        s.worker.progress_blocking(32);
+                    }
+                }
+            }
+            first = false;
         }
     }
 
@@ -3201,9 +3316,9 @@ impl Drop for UcxAlloc {
                         .retain(|(a, _)| a.mem.inner.addr != self.mem.inner.addr);
                 }
                 if fabric_ref_count == 1 {
-                    let mem_handles_count = Arc::strong_count(&mem_handles);
+                    let mem_handles_count = Arc::strong_count(mem_handles);
                     let mem_handle_count = Arc::strong_count(&self.mem.inner);
-                    let remote_keys_count = Arc::strong_count(&remote_keys);
+                    let remote_keys_count = Arc::strong_count(remote_keys);
                     debug!(
                         "Dropping UCX alloc:  mem_handles_count: {}, mem_handle_count: {}, remote_keys_count: {}",
                         mem_handles_count, mem_handle_count, remote_keys_count
@@ -3215,11 +3330,13 @@ impl Drop for UcxAlloc {
                 if rt_ref_cnt == 1 {
                     debug!(target: "ucx", "Dropping UCX rt-alloc: {:?}", self);
                     //last rt reference, free from alloc table
-                    rt_alloc_table.free(*addr).expect(&format!(
-                        "[{:?}] Error removing from runtime alloc table {:x}",
-                        std::thread::current().id(),
-                        addr
-                    ));
+                    rt_alloc_table.free(*addr).unwrap_or_else(|e| {
+                        panic!(
+                            "[{:?}] Error removing from runtime alloc table {:x}: {e:?}",
+                            std::thread::current().id(),
+                            addr
+                        )
+                    });
                 }
                 if fabric_ref_count == 3 {
                     debug!(target: "ucx", "Dropping UCX alloc (from RT): {:?}", self);

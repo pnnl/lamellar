@@ -62,6 +62,7 @@ impl Drop for Config {
     fn drop(&mut self) {
         trace!(target: "drop", "begin drop Config");
         debug!("Dropping UCP Config");
+        // SAFETY: `self.handle` is the configuration `ucp_config_read` returned, released exactly once, here.
         unsafe { ucp_config_release(self.handle) };
         trace!(target: "drop", "end drop Config");
     }
@@ -77,7 +78,9 @@ pub(crate) struct Context {
 }
 
 // Context is thread safe.
+// SAFETY: a UCP context is created with `mt_workers_shared` and used through `UCS_THREAD_MODE_MULTI` workers, so it may be shared and used from any thread.
 unsafe impl Send for Context {}
+// SAFETY: as for `Send` above.
 unsafe impl Sync for Context {}
 
 impl Context {
@@ -186,6 +189,7 @@ impl Drop for Context {
         if let Some(pool) = self.staging.get() {
             pool.backing().release_all();
         }
+        // SAFETY: every worker and memory region holds an `Arc<Context>`, so none is left when this runs; the staging slabs were released above.
         unsafe { ucp_cleanup(self.handle) };
         trace!(target: "drop", "end drop Context");
     }
