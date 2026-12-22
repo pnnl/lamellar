@@ -6,6 +6,7 @@ mod worker;
 // The UCX error type is shared with the other UCX backend.
 use crate::lamellae::ucx_common::error;
 
+use super::rdma::{UcxOpError, ucx_op_abort};
 use super::ucc::UccLib;
 use crate::config;
 use crate::lamellae::CollectiveOpKind;
@@ -287,8 +288,17 @@ impl std::fmt::Debug for UcxWorld {
     }
 }
 
-/// UCX-EP2: the `LAMELLAR_UCX_LANES` summary of one remote endpoint of this PE, set at start-up.
+/// UCX-EP2: the `LAMELLAR_UCX_LANES` summary of one remote endpoint of this PE, set at start-up; quoted by the error
+/// messages of failed operations (UCX-ERR1).
 static UCX_LANE_SUMMARY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// The lane summary recorded at start-up, or a note that there is none.
+pub(crate) fn ucx_lane_summary() -> &'static str {
+    UCX_LANE_SUMMARY.get().map_or(
+        "not recorded (one PE, or the failure came before the endpoints were created)",
+        |s| s.as_str(),
+    )
+}
 
 /// The text of `ucp_ep_print_info` for `ep`, through an in-memory stream; `None` if the stream cannot be opened.
 fn ep_print_info(ep: &Endpoint) -> Option<String> {
@@ -684,7 +694,7 @@ impl UcxWorld {
     // happened simultaneously (in a MT environment) with other operations like progress or flush
     // if this becomes a bottleneck it may be sufficient to just do a put to each node instead of each PE, but for now we will do it to each PE to be safe
     // With K workers every shard is warmed separately (each has its own endpoints and lanes).
-    fn warmup_flush_all(worker: &Arc<Worker>, extra: &Arc<Vec<Shard>>, shard: usize) {
+    fn warmup_flush_all(worker: &Arc<Worker>, extra: &Arc<Vec<Shard>>, shard: usize, my_pe: usize) {
         // Flush the shard being warmed while progressing EVERY shard: a peer that is still
         // warming shard j needs this PE to keep progressing shard j even after this PE has
         // moved on to a later shard.
@@ -701,7 +711,9 @@ impl UcxWorld {
             }
             match target.poll_wait_all(&mut state) {
                 Poll::Ready(res) => {
-                    res.expect("Failed final worker flush after UCX warm-up");
+                    if let Err(e) = res {
+                        ucx_op_abort(my_pe, UcxOpError::worker_flush("warm-up flush", shard, e));
+                    }
                     break;
                 }
                 Poll::Pending => std::thread::yield_now(),
@@ -740,7 +752,7 @@ impl UcxWorld {
                     );
                 }
             }
-            Self::warmup_flush_all(worker, extra, shard);
+            Self::warmup_flush_all(worker, extra, shard, my_pe);
         }
     }
 
@@ -785,7 +797,7 @@ impl UcxWorld {
                 let op = AtomicOp::Write(Box::pin(my_pe));
                 buffer.inner_atomic_op_on::<usize>(shard, pe, 0, false, &op, false);
             }
-            Self::warmup_flush_all(worker, extra, shard);
+            Self::warmup_flush_all(worker, extra, shard, my_pe);
         }
     }
 
@@ -1318,14 +1330,12 @@ impl UcxWorld {
     }
 
     pub(crate) fn wait_all(&self) {
-        self.worker
-            .wait_all()
-            .expect("UcxWorld::wait_all failed waiting on UCX requests");
-        for shard in self.extra_shards.iter() {
-            shard
-                .worker
-                .wait_all()
-                .expect("UcxWorld::wait_all failed waiting on UCX requests");
+        let workers =
+            std::iter::once(&self.worker).chain(self.extra_shards.iter().map(|s| &s.worker));
+        for (w, worker) in workers.enumerate() {
+            if let Err(e) = worker.wait_all() {
+                ucx_op_abort(self.my_pe, UcxOpError::worker_flush("wait_all", w, e));
+            }
         }
     }
 
@@ -2448,7 +2458,9 @@ impl UcxAlloc {
             rkey,
         );
         if blocking {
-            req.wait().expect("blocking_get failed");
+            if let Err(e) = req.wait() {
+                ucx_op_abort(self.my_pe, UcxOpError::request("blocking get", Some(pe), e));
+            }
             None
         } else {
             Some(req)
@@ -2508,7 +2520,9 @@ impl UcxAlloc {
                         .get_with_memh(staging.ptr(), bytes, remote_addr, rkey, memh);
                 let staged = StagedGet::new(staging, dst_addr.as_mut_ptr(), dst_addr.len());
                 if blocking {
-                    req.wait().expect("blocking_get failed");
+                    if let Err(e) = req.wait() {
+                        ucx_op_abort(self.my_pe, UcxOpError::request("blocking get", Some(pe), e));
+                    }
                     staged.finish();
                     Some((None, None))
                 } else {
@@ -2521,7 +2535,9 @@ impl UcxAlloc {
                     self.ep(shard, pe)
                         .get(dst_addr.as_mut_ptr() as _, bytes, remote_addr, rkey);
                 if blocking {
-                    req.wait().expect("blocking_get failed");
+                    if let Err(e) = req.wait() {
+                        ucx_op_abort(self.my_pe, UcxOpError::request("blocking get", Some(pe), e));
+                    }
                     Some((None, None))
                 } else {
                     Some((Some(req), None))
@@ -2538,16 +2554,22 @@ impl UcxAlloc {
         dst_addr: &mut [T],
     ) {
         // SAFETY: prepare_get's contract is inherited from this fn's contract; arguments are passed through unchanged.
-        if let Some((shard, remote_addr, rkey)) = unsafe { self.prepare_get(pe, offset, dst_addr) }
+        let Some((shard, remote_addr, rkey)) = (unsafe { self.prepare_get(pe, offset, dst_addr) })
+        else {
+            return;
+        };
         {
-            self.ep(shard, pe)
-                .get_untracked(
-                    dst_addr.as_mut_ptr() as _,
-                    dst_addr.len() * std::mem::size_of::<T>(),
-                    remote_addr,
-                    rkey,
-                )
-                .expect("get_into_buffer_unmanaged failed");
+            if let Err(e) = self.ep(shard, pe).get_untracked(
+                dst_addr.as_mut_ptr() as _,
+                dst_addr.len() * std::mem::size_of::<T>(),
+                remote_addr,
+                rkey,
+            ) {
+                ucx_op_abort(
+                    self.my_pe,
+                    UcxOpError::request("unmanaged get", Some(pe), e),
+                );
+            }
         }
     }
 
@@ -2631,9 +2653,12 @@ impl UcxAlloc {
             _ => panic!("Unsupported atomic operation"),
         };
         if blocking {
-            req.expect("blocking atomic_op always managed")
-                .wait()
-                .expect("blocking_atomic_op failed");
+            if let Err(e) = req.expect("blocking atomic_op always managed").wait() {
+                ucx_op_abort(
+                    self.my_pe,
+                    UcxOpError::request("blocking atomic", Some(pe), e),
+                );
+            }
             None
         } else {
             req
@@ -3130,13 +3155,12 @@ impl UcxAlloc {
     /// Wait until this PE's outstanding one-sided operations (puts, gets, atomics) on every worker have completed.  This does
     /// NOT wait for collectives: a UCX worker flush cannot tell puts from gets, so it covers both.
     pub(crate) fn wait_rma(&self) {
-        self.worker
-            .wait_all()
-            .expect("UcxAlloc::wait_rma failed waiting on UCX requests");
-        for s in self.extra_shards.iter() {
-            s.worker
-                .wait_all()
-                .expect("UcxAlloc::wait_rma failed waiting on UCX requests");
+        let workers =
+            std::iter::once(&self.worker).chain(self.extra_shards.iter().map(|s| &s.worker));
+        for (w, worker) in workers.enumerate() {
+            if let Err(e) = worker.wait_all() {
+                ucx_op_abort(self.my_pe, UcxOpError::worker_flush("wait_rma", w, e));
+            }
         }
     }
 

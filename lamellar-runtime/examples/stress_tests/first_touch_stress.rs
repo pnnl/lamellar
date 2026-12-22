@@ -12,6 +12,9 @@ use lamellar::LAMELLAR_THREAD_ID;
 ///
 /// Environment variables:
 ///   FT_TASKS   tasks per PE (default 16)
+///   FT_LOOP_S  after the check, keep every task getting from every peer for this many seconds (default 0). Used to
+///              test error reporting (UCX-ERR1): kill the PEs of one node during the loop and the others should end
+///              with one `Lamellar ucx backend: PE .. failed in UCX` message each, not a panic per thread.
 ///
 /// Output: one line per PE, `FIRST_TOUCH pe=.. n=.. tasks=.. threads=.. ok=1 time_s=..` (`threads`: distinct runtime threads
 /// that ran a task). On a mismatch the PE prints `FIRST_TOUCH_FAIL ...` to stderr and exits with status 1.
@@ -119,6 +122,35 @@ fn main() {
         u8::from(ok)
     );
     world.barrier();
+    let loop_s: f64 = std::env::var("FT_LOOP_S")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0.0);
+    if loop_s > 0.0 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs_f64(loop_s);
+        let gets = (0..tasks)
+            .map(|t| {
+                let region = region.clone();
+                world.spawn(async move {
+                    let mut n = 0usize;
+                    while std::time::Instant::now() < deadline {
+                        for k in 1..num_pes {
+                            let pe = (my_pe + t + k) % num_pes;
+                            if pe != my_pe {
+                                // SAFETY: slot `pe * tasks + t` on `pe` is never written.
+                                let _ = unsafe { region.get(pe, pe * tasks + t) }.await;
+                                n += 1;
+                            }
+                        }
+                    }
+                    n
+                })
+            })
+            .collect::<Vec<_>>();
+        let n: usize = gets.into_iter().map(|h| world.block_on(h)).sum();
+        println!("FIRST_TOUCH_LOOP pe={my_pe} gets={n}");
+        world.barrier();
+    }
     if !ok {
         eprintln!(
             "FIRST_TOUCH_FAIL pe={my_pe} bad_puts={bad_puts} bad_gets={bad_gets} count={count} expected={expect}"

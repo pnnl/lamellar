@@ -132,26 +132,28 @@ impl Worker {
         p
     }
 
-    /// This routine flushes all outstanding AMO and RMA communications on the worker.
+    /// This routine flushes all outstanding AMO and RMA communications on the worker. A flush that completes with an error
+    /// (for example `EndpointTimeout` after a transport error on one of the worker's endpoints) returns that error; it
+    /// used to be reported as `Ok` (UCX lamellae review F4).
     pub(crate) fn wait_all(&self) -> Result<(), Error> {
         let params = Self::flush_params();
         let request = unsafe { ucp_worker_flush_nbx(self.handle, &raw const params) };
         if request.is_null() {
             Ok(())
         } else if UCS_PTR_IS_PTR(request) {
-            loop {
+            let status = loop {
                 // Blocking wait: use the fair blocking lock, not try_progress -- a pure
                 // try-lock-and-spin loop has no anti-starvation guarantee under heavy
                 // contention (see `progress_blocking`'s doc comment).
                 self.progress_blocking(32);
-                if unsafe { ucp_request_check_status(request.cast()) }
-                    != ucs_status_t::UCS_INPROGRESS
-                {
-                    break;
+                // SAFETY: `request` is the live flush request returned above; it is freed only after this loop.
+                let status = unsafe { ucp_request_check_status(request.cast()) };
+                if status != ucs_status_t::UCS_INPROGRESS {
+                    break status;
                 }
-            }
+            };
             unsafe { ucp_request_free(request.cast()) };
-            Ok(())
+            Error::from_status(status)
         } else {
             Error::from_ptr(request)
         }
@@ -180,14 +182,15 @@ impl Worker {
                 FlushState::Pending(request) => {
                     let request = *request;
                     let _ = self.try_progress(32);
-                    if unsafe { ucp_request_check_status(request.cast()) }
-                        == ucs_status_t::UCS_INPROGRESS
-                    {
+                    // SAFETY: `request` is the live flush request this state owns; it is freed only below, once.
+                    let status = unsafe { ucp_request_check_status(request.cast()) };
+                    if status == ucs_status_t::UCS_INPROGRESS {
                         return Poll::Pending;
                     }
                     unsafe { ucp_request_free(request.cast()) };
                     *state = FlushState::Done;
-                    return Poll::Ready(Ok(()));
+                    // review F4: a flush that completed with an error is an error, not `Ok`
+                    return Poll::Ready(Error::from_status(status));
                 }
             }
         }

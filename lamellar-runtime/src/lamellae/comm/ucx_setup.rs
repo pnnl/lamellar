@@ -351,6 +351,62 @@ pub(crate) fn lane_warning(
     )
 }
 
+/// UCX-ERR1 (stage 1): the environment variables quoted by [`rdma_error_message`], in order.
+#[cfg_attr(not(feature = "enable-ucx"), allow(dead_code))]
+pub(crate) const RDMA_ERROR_SETTINGS: [&str; 7] = [
+    "UCX_TLS",
+    "UCX_NET_DEVICES",
+    "UCX_DC_MLX5_TIMEOUT",
+    "UCX_DC_MLX5_RETRY_COUNT",
+    "UCX_RC_MLX5_TIMEOUT",
+    "UCX_RC_MLX5_RETRY_COUNT",
+    "LAMELLAR_UCX_WORKERS",
+];
+
+/// UCX-ERR1 (stage 1): the message for a one-sided operation that UCX completed with an error. `op` names it (`get`,
+/// `put`, ...), `pe` is the peer when known (a flush of a worker or an allocation, or a put to several PEs, has none),
+/// `worker` the UCX worker when known, `path` says where the error surfaced (`request` or `flush`), `lanes` is the
+/// start-up lane summary and `settings` the values of [`RDMA_ERROR_SETTINGS`] (`None` when unset).
+#[cfg_attr(not(feature = "enable-ucx"), allow(dead_code))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn rdma_error_message(
+    op: &str,
+    my_pe: usize,
+    pe: Option<usize>,
+    worker: Option<usize>,
+    path: &str,
+    status: &dyn Display,
+    status_debug: &str,
+    lanes: &str,
+    settings: &[(&str, Option<String>)],
+) -> String {
+    let mut peer = match pe {
+        Some(pe) => format!("with PE {pe}"),
+        None => "(peer not known: a flush of every endpoint of a worker, or a put to several PEs)"
+            .to_string(),
+    };
+    if let Some(w) = worker {
+        peer.push_str(&format!(" on UCX worker {w}"));
+    }
+    let settings = settings
+        .iter()
+        .map(|(k, v)| match v {
+            Some(v) => format!("{k}='{v}'"),
+            None => format!("{k}=unset"),
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "Lamellar ucx backend: PE {my_pe}: a {op} {peer} failed in UCX ({path}): {status} ({status_debug}). The endpoint \
+         is now failed, and every later operation on it would fail too, so this PE ends the job here (one message instead \
+         of a panic on every thread). A timeout or \"Transport retry count exceeded\" (UCX's log above) means a peer did \
+         not acknowledge within UCX's transport timeout times its retry count: congestion on a shared fabric, or a node or \
+         link problem; the same peer or node failing again points at the node. Transport at start-up: {lanes}. Settings: \
+         {settings}. To try: a larger UCX_DC_MLX5_TIMEOUT or UCX_RC_MLX5_TIMEOUT (default 1 s; the retry count is already at \
+         its maximum of 7), and LAMELLAR_UCX_WORKERS=1 (fewer endpoints)."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -527,5 +583,42 @@ mod tests {
     fn unparsable_text_gives_no_lanes() {
         assert!(parse_ep_lanes("# UCP endpoint\n#  lane[0]: cm rdmacm\n").is_empty());
         assert!(lane_problems(&[]).is_empty());
+    }
+
+    #[test]
+    fn rdma_error_names_peer_status_lanes_and_settings() {
+        let m = rdma_error_message(
+            "get",
+            3,
+            Some(700),
+            None,
+            "request",
+            &"Endpoint timeout",
+            "EndpointTimeout",
+            "LAMELLAR_UCX_LANES peer=16 remote=1 rma=dc_mlx5/mlx5_0:1 amo=dc_mlx5/mlx5_0:1 am=dc_mlx5/mlx5_0:1 lanes=dc_mlx5",
+            &[
+                ("UCX_TLS", None),
+                ("UCX_DC_MLX5_TIMEOUT", Some("4s".to_string())),
+            ],
+        );
+        assert!(
+            m.starts_with("Lamellar ucx backend: PE 3: a get with PE 700 failed in UCX (request): Endpoint timeout (EndpointTimeout)."),
+            "{m}"
+        );
+        assert!(
+            m.contains("Transport at start-up: LAMELLAR_UCX_LANES peer=16"),
+            "{m}"
+        );
+        assert!(
+            m.contains("Settings: UCX_TLS=unset, UCX_DC_MLX5_TIMEOUT='4s'."),
+            "{m}"
+        );
+        assert!(!m.contains("  "), "double space in {m}");
+        let m = rdma_error_message("flush", 0, None, Some(2), "flush", &"x", "X", "none", &[]);
+        assert!(m.contains("a flush (peer not known"), "{m}");
+        assert!(
+            m.contains("several PEs) on UCX worker 2 failed in UCX (flush)"),
+            "{m}"
+        );
     }
 }

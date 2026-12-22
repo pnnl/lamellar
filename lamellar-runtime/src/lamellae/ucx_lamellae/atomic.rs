@@ -11,6 +11,7 @@ use crate::{
 use super::{
     Scheduler,
     fabric::{AllocFlushState, OneSidedUcxAlloc, UcxAlloc, UcxRequest},
+    rdma::{UcxOpError, ucx_op_abort},
 };
 
 use pin_project::{pin_project, pinned_drop};
@@ -22,6 +23,11 @@ use std::{
 };
 
 use tracing::trace;
+
+/// The peer of an atomic, when it has exactly one (for the UCX-ERR1 message).
+fn one_peer(pes: &[usize]) -> Option<usize> {
+    if let [pe] = pes { Some(*pe) } else { None }
+}
 
 fn compare_exchange_result<T: PartialEq>(old: T, current: T) -> Result<T, T> {
     if old == current { Ok(old) } else { Err(old) }
@@ -63,7 +69,12 @@ impl<T: Remote + Send + 'static> UcxAtomicFuture<T> {
     pub(crate) fn block(mut self) {
         self.exec_op();
         if let Some(request) = self.request.take() {
-            request.wait().expect("Failed to wait for UcxRequest");
+            if let Err(e) = request.wait() {
+                ucx_op_abort(
+                    self.alloc.my_pe,
+                    UcxOpError::request("atomic", one_peer(&self.remote_pes), e),
+                );
+            }
         } else if !self.alloc.direct_atomic_ops(&self.remote_pes) {
             self.alloc.wait_rma();
         }
@@ -106,7 +117,10 @@ impl<T: Remote + Send + 'static> Future for UcxAtomicFuture<T> {
                 // lock, and otherwise trusts the ticket's registered waker.
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx atomic op failed: {:?}", e),
+                Poll::Ready(Err(e)) => ucx_op_abort(
+                    this.alloc.my_pe,
+                    UcxOpError::request("atomic", one_peer(this.remote_pes), e),
+                ),
             }
         } else if !this.alloc.direct_atomic_ops(this.remote_pes.as_slice()) {
             match this.alloc.poll_wait_rma(this.flush_state) {
@@ -115,7 +129,10 @@ impl<T: Remote + Send + 'static> Future for UcxAtomicFuture<T> {
                     return Poll::Pending;
                 }
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx atomic op failed: {:?}", e),
+                Poll::Ready(Err(e)) => ucx_op_abort(
+                    this.alloc.my_pe,
+                    UcxOpError::flush("atomic", one_peer(this.remote_pes), e),
+                ),
             }
         }
         Poll::Ready(())
@@ -159,7 +176,12 @@ impl<T: Remote + Send + 'static> UcxAtomicFetchFuture<T> {
     pub(crate) fn block(mut self) -> T {
         self.exec_op();
         if let Some(request) = self.request.take() {
-            request.wait().expect("Failed to wait for UcxRequest");
+            if let Err(e) = request.wait() {
+                ucx_op_abort(
+                    self.alloc.my_pe,
+                    UcxOpError::request("atomic fetch", Some(self.remote_pe), e),
+                );
+            }
         } else if !self.alloc.direct_atomic_ops(&[self.remote_pe]) {
             self.alloc.wait_rma();
         }
@@ -210,7 +232,10 @@ impl<T: Remote + Send + 'static> Future for UcxAtomicFetchFuture<T> {
                 // lock, and otherwise trusts the ticket's registered waker.
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx atomic fetch op failed: {:?}", e),
+                Poll::Ready(Err(e)) => ucx_op_abort(
+                    this.alloc.my_pe,
+                    UcxOpError::request("atomic fetch", Some(*this.remote_pe), e),
+                ),
             }
         } else if !this
             .alloc
@@ -222,7 +247,10 @@ impl<T: Remote + Send + 'static> Future for UcxAtomicFetchFuture<T> {
                     return Poll::Pending;
                 }
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx atomic fetch op failed: {:?}", e),
+                Poll::Ready(Err(e)) => ucx_op_abort(
+                    this.alloc.my_pe,
+                    UcxOpError::flush("atomic fetch", Some(*this.remote_pe), e),
+                ),
             }
         }
         Poll::Ready(**this.result)
@@ -266,7 +294,12 @@ impl<T: Remote + Send + PartialEq + 'static> UcxAtomicCompareExchangeFuture<T> {
     pub(crate) fn block(mut self) -> Result<T, T> {
         self.exec_op();
         if let Some(request) = self.request.take() {
-            request.wait().expect("Failed to wait for UcxRequest");
+            if let Err(e) = request.wait() {
+                ucx_op_abort(
+                    self.alloc.my_pe,
+                    UcxOpError::request("atomic compare_exchange", Some(self.remote_pe), e),
+                );
+            }
         } else if !self.alloc.direct_atomic_ops(&[self.remote_pe]) {
             self.alloc.wait_rma();
         }
@@ -317,7 +350,10 @@ impl<T: Remote + Send + PartialEq + 'static> Future for UcxAtomicCompareExchange
                 // lock, and otherwise trusts the ticket's registered waker.
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx atomic compare exchange failed: {:?}", e),
+                Poll::Ready(Err(e)) => ucx_op_abort(
+                    this.alloc.my_pe,
+                    UcxOpError::request("atomic compare_exchange", Some(*this.remote_pe), e),
+                ),
             }
         } else if !this
             .alloc
@@ -329,7 +365,10 @@ impl<T: Remote + Send + PartialEq + 'static> Future for UcxAtomicCompareExchange
                     return Poll::Pending;
                 }
                 Poll::Ready(Ok(())) => {}
-                Poll::Ready(Err(e)) => panic!("ucx atomic compare exchange failed: {:?}", e),
+                Poll::Ready(Err(e)) => ucx_op_abort(
+                    this.alloc.my_pe,
+                    UcxOpError::flush("atomic compare_exchange", Some(*this.remote_pe), e),
+                ),
             }
         }
         Poll::Ready(compare_exchange_result(**this.result, **this.current))
