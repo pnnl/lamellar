@@ -2,7 +2,7 @@
 //! line on PE 0, and `DIGEST` lines (bit-pattern hashes of results) that a driver script compares across backends.
 //!
 //! ```text
-//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
+//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | halo-fail | mg | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
 // `ensure!(x <= bound)` negates the comparison on purpose: a NaN must fail the check. The expansion of
@@ -1215,6 +1215,166 @@ fn wave(cx: &mut Ctx) -> R {
     Ok(())
 }
 
+// ------------------------------------------------------------------------------------------------ multigrid
+
+/// The `-Δ_h` (FD2, zero Dirichlet) level operator of `g`: serial, or distributed under `dec`.
+fn mg_op<const D: usize>(
+    team: Option<&Arc<LamellarTeam>>,
+    g: &Grid<D>,
+    dec: &BoxDecomp<D>,
+) -> Result<lamellar_pde::mg::LevelOp, lamellar_pde::error::PdeError<std::convert::Infallible>> {
+    let lap = Laplacian::fd2(g);
+    Ok(match team {
+        Some(t) => Box::new(Shifted::new(
+            StencilOperator::new(
+                t,
+                g.clone(),
+                dec.clone(),
+                lap,
+                Homogeneous,
+                GridHaloOpts::default(),
+            )?,
+            -1.0,
+            0.0,
+        )),
+        None => Box::new(Shifted::new(
+            StencilOperator::serial(g.clone(), lap, Homogeneous)?,
+            -1.0,
+            0.0,
+        )),
+    })
+}
+
+/// `cycles` V-cycles of `mg` on `a x = b` from 0 (x += M^-1 (b - A x)); returns x and the residual norms
+/// (local sums of squares are reduced with `comm`).
+fn mg_cycles<C: lamellar_solvers::comm::Comm>(
+    a: &mut lamellar_pde::mg::LevelOp,
+    mg: &mut lamellar_solvers::linear::mg::Multigrid<f64, std::convert::Infallible>,
+    comm: &mut C,
+    b: &[f64],
+    cycles: usize,
+) -> Result<(Vec<f64>, Vec<f64>), String> {
+    use lamellar_solvers::linear::Preconditioner;
+    let n = b.len();
+    let (mut x, mut r, mut z) = (vec![0.0; n], b.to_vec(), vec![0.0; n]);
+    let mut norms = Vec::new();
+    for c in 0..=cycles {
+        let mut ss = [r.iter().map(|v| v * v).sum::<f64>()];
+        comm.allreduce_sum(&mut ss).map_err(e2s)?;
+        norms.push(ss[0].sqrt());
+        if c == cycles {
+            break;
+        }
+        mg.apply_inv(&r, &mut z).map_err(e2s)?;
+        x.iter_mut().zip(&z).for_each(|(a, b)| *a += b);
+        a.apply(&x, &mut r).map_err(e2s)?;
+        r.iter_mut().zip(b).for_each(|(r, b)| *r = b - *r);
+    }
+    Ok((x, norms))
+}
+
+/// Geometric multigrid, distributed: Poisson `-Δ_h u = f` (FD2) on 31^3 under every decomposition of this PE count.
+/// Four red-black V(2,2) cycles: the gathered iterate equals bitwise that of the serial hierarchy with the same
+/// number of levels (the cycle has no reductions; coarsening stops earlier on more PEs), and the residual contracts
+/// by `< 0.2` per cycle. PCG with the damped-Jacobi cycle reaches 1e-10 in at most 12 iterations and agrees with
+/// the serial PCG to the tier-2 bound 1e-7 relative (`c tol`, `c = 1e3`).
+fn mg(cx: &mut Ctx) -> R {
+    use lamellar_pde::mg::{GmgOpts, Smoother, hierarchy, serial_hierarchy};
+    use lamellar_solvers::linear::cg;
+    use lamellar_solvers::linear::mg::{MgOpts, Multigrid};
+    let g = Grid::<3>::cube(31, 0.0, 1.0, Boundary::Dirichlet).map_err(e2s)?;
+    let cycles = 4;
+    for dec in decomps(&g, cx.np, 1) {
+        for (smoother, hpd) in [
+            (Smoother::RedBlack, false),
+            (Smoother::Jacobi { omega: 0.8 }, true),
+        ] {
+            let opts = GmgOpts::default().with_smoother(smoother).with_spd(hpd);
+            let team = cx.team.clone();
+            let h = hierarchy(&cx.team, &g, &dec, &opts, |g, d| mg_op(Some(&team), g, d))
+                .map_err(e2s)?;
+            let levels = h.len();
+            let mut m = Multigrid::new(h, MgOpts::default().with_hpd(hpd)).map_err(e2s)?;
+            let mut a = mg_op(Some(&team), &g, &dec).map_err(e2s)?;
+            let lay = GridLayout::new(&g, &dec, cx.me).map_err(e2s)?;
+            let mut b = vec![0.0; lay.local_len()];
+            field::fill_indexed(&lay, &mut b, |k, _| seed::normal(17, 0, k)).map_err(e2s)?;
+            let (x, its) = if hpd {
+                let mut x = vec![0.0; b.len()];
+                let o = cg(
+                    &mut *a,
+                    &mut m,
+                    &mut cx.comm,
+                    &b,
+                    &mut x,
+                    &LinearOpts::new(1e-10, 100),
+                )
+                .map_err(e2s)?;
+                (x, vec![o.stats.counts.iters as f64])
+            } else {
+                mg_cycles(&mut a, &mut m, &mut cx.comm, &b, cycles)?
+            };
+            let gx = gather_grid(&mut cx.comm, &lay, &x).map_err(e2s)?;
+            let gb = gather_grid(&mut cx.comm, &lay, &b).map_err(e2s)?;
+            on_root(cx, || {
+                let (Some(x), Some(b)) = (&gx, &gb) else {
+                    return Err("gather".into());
+                };
+                let dec1 = BoxDecomp::new([1; 3]);
+                // the same levels as the distributed hierarchy (its coarsening may stop earlier)
+                let sopts = opts.clone().with_max_levels(levels);
+                let hs = serial_hierarchy(&g, &sopts, |g, _| {
+                    mg_op(None, g, &dec1)
+                        .map_err(|_| lamellar_pde::error::PdeLocalError::Invalid("serial level"))
+                })
+                .map_err(e2s)?;
+                let mut ms = Multigrid::new(hs, MgOpts::default().with_hpd(hpd)).map_err(e2s)?;
+                let mut a1 = mg_op(None, &g, &dec1).map_err(e2s)?;
+                if hpd {
+                    let mut xs = vec![0.0; b.len()];
+                    let o = cg(
+                        &mut *a1,
+                        &mut ms,
+                        &mut SerialComm,
+                        b,
+                        &mut xs,
+                        &LinearOpts::new(1e-10, 100),
+                    )
+                    .map_err(e2s)?;
+                    let d = rel_diff(&mut SerialComm, x, &xs).map_err(e2s)?;
+                    println!(
+                        "  mg 31^3 pes {:?} {levels} levels Jacobi PCG: {} iterations (serial {}), vs serial rel diff {d:.3e}",
+                        dec.pes, its[0], o.stats.counts.iters
+                    );
+                    ensure!(its[0] <= 12.0, "PCG: {} iterations", its[0]);
+                    ensure!(d <= 1e-7, "PCG: distributed vs serial {d:e}");
+                } else {
+                    let (xs, _) = mg_cycles(&mut a1, &mut ms, &mut SerialComm, b, cycles)?;
+                    let f = (its[cycles] / its[0]).powf(1.0 / cycles as f64);
+                    let bitwise = digest(x) == digest(&xs);
+                    println!(
+                        "  mg 31^3 pes {:?} {levels} levels red-black V(2,2): factor {f:.3} bitwise {bitwise}",
+                        dec.pes
+                    );
+                    ensure!(f < 0.2, "V-cycle factor {f}");
+                    ensure!(bitwise, "V-cycle: distributed differs from serial");
+                }
+                Ok(())
+            })?;
+            if !hpd && let Some(x) = &gx {
+                cx.digest(
+                    &format!(
+                        "mg-31-redblack-{}",
+                        dec.pes.map(|p| p.to_string()).join("x")
+                    ),
+                    digest(x),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------------------------------------ halo failure
 
 /// A neighbour-flag timeout reaches every PE: the last PE starts its first exchange late (1.5 s against a 0.3 s
@@ -1412,6 +1572,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "agree" => agree(cx),
         "wave" => wave(cx),
         "halo-fail" => halo_fail(cx),
+        "mg" => mg(cx),
         "restart" => restart(cx, &dir, rest.get(1).map(String::as_str).unwrap_or("")),
         _ => Err(format!("unknown subcommand {cmd}")),
     }
@@ -1441,6 +1602,7 @@ fn main() {
                 "agree",
                 "wave",
                 "halo-fail",
+                "mg",
             ]
             .map(String::from)
             .to_vec(),
