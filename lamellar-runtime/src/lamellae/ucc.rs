@@ -81,6 +81,89 @@ unsafe fn oob_read<A: UccOobAlloc + ?Sized>(alloc: &A, offset: usize, dst: &mut 
     unsafe { std::ptr::copy_nonoverlapping(p.cast_const(), dst.as_mut_ptr(), dst.len()) };
 }
 
+/// How the UCC out-of-band (bootstrap) allgather runs, from `LAMELLAR_UCC_OOB` (the same on every PE):
+/// - `root` (default): every PE flags the team's first PE, which gets all blocks one by one and puts the gathered buffer
+///   back to each PE, over the OOB allocation (serial at the root: O(N^2) bytes through one PE);
+/// - `pmi`: every PE puts its block into the process manager's key-value store and gets every other PE's block after
+///   one fence. No RDMA and no UCX progress involved. World-sized teams only (a PMI fence is job-wide); other teams use
+///   `root`;
+/// - `ring`: a ring allgather over the OOB allocation (N-1 steps, one block per step to the right neighbour), with
+///   epoch-valued per-step flags (no flag reset between allgathers).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum OobMode {
+    Root,
+    Pmi,
+    Ring,
+}
+
+impl OobMode {
+    fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "root" => Some(Self::Root),
+            "pmi" => Some(Self::Pmi),
+            "ring" => Some(Self::Ring),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Root => "root",
+            Self::Pmi => "pmi",
+            Self::Ring => "ring",
+        }
+    }
+}
+
+/// The OOB allgather mode of this process (`LAMELLAR_UCC_OOB`, read once). An unknown value warns and uses `root`.
+pub(crate) fn oob_mode() -> OobMode {
+    static MODE: std::sync::OnceLock<OobMode> = std::sync::OnceLock::new();
+    *MODE.get_or_init(|| match std::env::var("LAMELLAR_UCC_OOB") {
+        Err(_) => OobMode::Root,
+        Ok(v) => OobMode::parse(&v).unwrap_or_else(|| {
+            eprintln!("lamellar: LAMELLAR_UCC_OOB={v:?} is not one of root, pmi, ring; using root");
+            OobMode::Root
+        }),
+    })
+}
+
+/// Bytes per PE the UCX lamellae allocate for the OOB bootstrap, from `LAMELLAR_UCC_OOB_INIT_BUFFER_SIZE` (`per_pe`,
+/// the largest bootstrap block a PE can contribute). The ring keeps two copies of the gathered data (by allgather
+/// parity) and its step flags, so it needs about twice what `root` needs; the other modes keep the old size.
+pub(crate) fn oob_buffer_bytes(per_pe: usize, num_pes: usize) -> usize {
+    match oob_mode() {
+        OobMode::Ring => 2 * per_pe * num_pes + ring_flags_bytes(num_pes),
+        OobMode::Root | OobMode::Pmi => per_pe * num_pes,
+    }
+}
+
+/// Every OOB allgather of this process gets the next number. UCC runs the OOB allgathers of a context or team in the
+/// same order on every PE, so all PEs agree on it; `pmi` keys and `ring` epochs are derived from it.
+static OOB_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Totals over this process's OOB allgathers: calls, bytes gathered (`size * team size`) and wall time in ns.
+static OOB_CALLS: AtomicUsize = AtomicUsize::new(0);
+static OOB_BYTES: AtomicUsize = AtomicUsize::new(0);
+static OOB_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The OOB totals so far (calls, bytes, seconds), for the start-up summary line.
+pub(crate) fn oob_stats() -> (usize, usize, f64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (
+        OOB_CALLS.load(Relaxed),
+        OOB_BYTES.load(Relaxed),
+        OOB_NANOS.load(Relaxed) as f64 * 1e-9,
+    )
+}
+
+/// Logs the OOB totals (target `ucc_oob`, debug level), once the world team exists.
+pub(crate) fn log_oob_stats(my_pe: usize) {
+    let (calls, bytes, secs) = oob_stats();
+    tracing::debug!(
+        target: "ucc_oob",
+        "UCC_OOB_SUM pe={my_pe} mode={} calls={calls} bytes={bytes} secs={secs:.6}",
+        oob_mode().name()
+    );
+}
 #[derive(Debug)]
 pub(crate) struct LibConfig {
     handle: ucc_lib_config_h,
@@ -775,6 +858,239 @@ mod oob_tests {
         });
     }
 
+    /// PE `pe`'s view of `bufs`, one heap buffer per PE in one process: puts copy into the target PE's buffer, as RDMA
+    /// would, so the ring runs for real across threads.
+    struct MockRing {
+        pe: usize,
+        bufs: Arc<Vec<Box<[AtomicU8]>>>,
+    }
+    impl UccOobAlloc for MockRing {
+        fn my_pe(&self) -> usize {
+            self.pe
+        }
+        fn num_pes(&self) -> usize {
+            self.bufs.len()
+        }
+        fn flags_ptr(&self) -> *mut u8 {
+            self.bufs[self.pe].as_ptr().cast::<u8>().cast_mut()
+        }
+        fn flags_len(&self) -> usize {
+            self.bufs[self.pe].len()
+        }
+        fn wait_rma(&self) {}
+        fn progress(&self) {}
+        unsafe fn put_u8(&self, pe: usize, offset: usize, src: &[u8], _: bool, _: bool) {
+            for (i, &b) in src.iter().enumerate() {
+                self.bufs[pe][offset + i].store(b, std::sync::atomic::Ordering::Release);
+            }
+        }
+        unsafe fn get_u8(&self, _: usize, _: usize, _: bool, _: &mut [u8]) {
+            unreachable!("the ring only puts")
+        }
+    }
+
+    fn block(pe: usize, seq: u64, size: usize) -> Vec<u8> {
+        (0..size)
+            .map(|i| (pe * 31 + seq as usize * 7 + i) as u8)
+            .collect()
+    }
+
+    /// Several back-to-back ring allgathers of different sizes (as a UCC bootstrap makes), with skew between the PEs,
+    /// give every PE every block at its offset.
+    #[test]
+    fn ring_allgather_gathers_every_block_in_place() {
+        for n in [1usize, 2, 3, 7] {
+            let sizes = [8usize, 300, 1, 64, 300];
+            let per_pe = 2 * 300 * n + ring_flags_bytes(n);
+            let bufs: Arc<Vec<Box<[AtomicU8]>>> = Arc::new(
+                (0..n)
+                    .map(|_| (0..per_pe).map(|_| AtomicU8::new(u8::MAX)).collect())
+                    .collect(),
+            );
+            std::thread::scope(|s| {
+                for pe in 0..n {
+                    let bufs = bufs.clone();
+                    s.spawn(move || {
+                        let alloc: Arc<dyn UccOobAlloc> = Arc::new(MockRing { pe, bufs });
+                        let params = UccTeamParams {
+                            my_pe: pe,
+                            pes: (0..n).collect(),
+                            ucx_alloc: Some(alloc),
+                        };
+                        for (seq, &size) in sizes.iter().enumerate() {
+                            let seq = seq as u64 + 5;
+                            if (pe + seq as usize) % 3 == 0 {
+                                std::thread::sleep(std::time::Duration::from_millis(2));
+                            }
+                            let src = block(pe, seq, size);
+                            let mut dst = vec![0u8; size * n];
+                            let st = oob_allgather_ring(&params, pe, seq, &src, &mut dst, size);
+                            assert_eq!(st, ucc_status_t_UCC_OK);
+                            for q in 0..n {
+                                assert_eq!(
+                                    dst[q * size..(q + 1) * size],
+                                    block(q, seq, size)[..],
+                                    "n={n} pe={pe} seq={seq} block {q}"
+                                );
+                            }
+                        }
+                    });
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn ring_refuses_a_buffer_that_is_too_small() {
+        let bufs: Arc<Vec<Box<[AtomicU8]>>> = Arc::new(
+            (0..2)
+                .map(|_| (0..16).map(|_| AtomicU8::new(0)).collect())
+                .collect(),
+        );
+        let params = UccTeamParams {
+            my_pe: 0,
+            pes: vec![0, 1],
+            ucx_alloc: Some(Arc::new(MockRing { pe: 0, bufs })),
+        };
+        let mut dst = [0u8; 64];
+        let st = oob_allgather_ring(&params, 0, 0, &[1u8; 32], &mut dst, 32);
+        assert_eq!(st, ucc_status_t_UCC_ERR_NO_MEMORY);
+    }
+
+    #[test]
+    fn ring_epochs_never_match_the_fill() {
+        assert_ne!(ring_epoch(u64::from(u32::MAX) - 1), u32::MAX);
+        assert_ne!(ring_epoch(0), ring_epoch(2));
+        assert_eq!(ring_flags_bytes(1), 0);
+        assert_eq!(ring_flags_bytes(4) % 8, 0);
+    }
+
+    /// An in-process PMI: one shared store, `exchange` is a barrier over the threads, keys carry the putting rank as the
+    /// real layer's do.
+    struct MockPmi {
+        rank: usize,
+        ranks: Vec<usize>,
+        kvs: Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>,
+        fence: Arc<std::sync::Barrier>,
+        puts: std::sync::atomic::AtomicUsize,
+    }
+    impl pmi::pmi::Pmi for MockPmi {
+        fn rank(&self) -> usize {
+            self.rank
+        }
+        fn node(&self) -> usize {
+            0
+        }
+        fn num_nodes(&self) -> usize {
+            1
+        }
+        fn ranks_on_node(&self, _: usize) -> Vec<usize> {
+            self.ranks.clone()
+        }
+        fn ranks(&self) -> &[usize] {
+            &self.ranks
+        }
+        fn node_map(&self) -> std::collections::HashMap<usize, Vec<usize>> {
+            Default::default()
+        }
+        fn job_id_str(&self) -> String {
+            String::new()
+        }
+        fn job_id(&self) -> usize {
+            0
+        }
+        fn get(&self, key: &str, rank: &usize) -> Result<Vec<u8>, pmi::pmi::PmiError> {
+            let kvs = self.kvs.lock().unwrap();
+            Ok(kvs
+                .get(&format!("{rank}-{key}"))
+                .expect("key present after the fence")
+                .clone())
+        }
+        fn put(&self, key: &str, value: &[u8]) -> Result<(), pmi::pmi::PmiError> {
+            assert!(
+                2 * value.len() < 1024,
+                "value over the PMI-2 limit once hex-encoded"
+            );
+            self.puts.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let mut kvs = self.kvs.lock().unwrap();
+            assert!(
+                kvs.insert(format!("{}-{key}", self.rank), value.to_vec())
+                    .is_none(),
+                "key reused"
+            );
+            Ok(())
+        }
+        fn exchange(&self) -> Result<(), pmi::pmi::PmiError> {
+            self.fence.wait();
+            Ok(())
+        }
+        fn barrier(&self, _: bool) -> Result<(), pmi::pmi::PmiError> {
+            self.fence.wait();
+            Ok(())
+        }
+    }
+
+    /// Blocks smaller and larger than one PMI value (chunked), several allgathers in a row, the same bytes as the
+    /// other modes.
+    #[test]
+    fn pmi_allgather_chunks_and_gathers_every_block_in_place() {
+        let n = 5;
+        let kvs = Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let fence = Arc::new(std::sync::Barrier::new(n));
+        std::thread::scope(|s| {
+            for pe in 0..n {
+                let (kvs, fence) = (kvs.clone(), fence.clone());
+                s.spawn(move || {
+                    let pmi = MockPmi {
+                        rank: pe,
+                        ranks: (0..n).collect(),
+                        kvs,
+                        fence,
+                        puts: Default::default(),
+                    };
+                    let sizes = [
+                        0usize,
+                        8,
+                        PMI_OOB_CHUNK - PMI_OOB_HEADER,
+                        PMI_OOB_CHUNK,
+                        3000,
+                    ];
+                    for (seq, &size) in sizes.iter().enumerate() {
+                        let seq = seq as u64;
+                        let src = block(pe, seq, size);
+                        let mut dst = vec![0u8; size * n];
+                        let before = pmi.puts.load(std::sync::atomic::Ordering::Relaxed);
+                        assert_eq!(
+                            oob_allgather_pmi(&pmi, seq, pe, &src, &mut dst),
+                            ucc_status_t_UCC_OK
+                        );
+                        let puts = pmi.puts.load(std::sync::atomic::Ordering::Relaxed) - before;
+                        assert_eq!(
+                            puts,
+                            (size + PMI_OOB_HEADER).div_ceil(PMI_OOB_CHUNK),
+                            "size {size}"
+                        );
+                        for q in 0..n {
+                            assert_eq!(
+                                dst[q * size..(q + 1) * size],
+                                block(q, seq, size)[..],
+                                "pe={pe} seq={seq} block {q}"
+                            );
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    #[test]
+    fn oob_mode_parses_its_values() {
+        assert_eq!(OobMode::parse(" Ring "), Some(OobMode::Ring));
+        assert_eq!(OobMode::parse("pmi"), Some(OobMode::Pmi));
+        assert_eq!(OobMode::parse("root"), Some(OobMode::Root));
+        assert_eq!(OobMode::parse("bruck"), None);
+    }
+
     #[test]
     #[should_panic(expected = "exceeds")]
     fn flag_helpers_check_bounds() {
@@ -1083,6 +1399,9 @@ impl Drop for UccTeam {
 /// # Safety
 /// `allgather_info` must point to a live `UccTeamParams`, and `src_buf`/`recv_buf` must be valid for `size` and
 /// `size * pes.len()` bytes respectively (as UCC guarantees for an OOB allgather callback).
+///
+/// Every mode finishes the allgather before returning (the request handle is left untouched), so UCC's
+/// [`req_test`] may poll it any number of times and always sees it complete, and [`req_free`] has nothing to free.
 unsafe extern "C" fn oob_collective(
     src_buf: *mut ::std::os::raw::c_void,
     recv_buf: *mut ::std::os::raw::c_void,
@@ -1090,17 +1409,274 @@ unsafe extern "C" fn oob_collective(
     allgather_info: *mut ::std::os::raw::c_void,
     _request: *mut *mut ::std::os::raw::c_void,
 ) -> ucc_status_t {
+    // SAFETY: UCC hands back the `coll_info` pointer it was given, a `UccTeamParams` boxed in the context or team.
     let params = unsafe { &*(allgather_info as *const UccTeamParams) };
     let Some(my_team_idx) = params.pes.iter().position(|&pe| pe == params.my_pe) else {
         return ucc_status_t_UCC_ERR_INVALID_PARAM;
     };
-    // println!("[{}] size: {}", params.my_pe, size);
-
-    let dst_addr =
-        unsafe { std::slice::from_raw_parts_mut(recv_buf.cast::<u8>(), size * params.pes.len()) };
+    let n = params.pes.len();
+    let Some(total) = size.checked_mul(n) else {
+        return ucc_status_t_UCC_ERR_INVALID_PARAM;
+    };
+    // SAFETY: UCC passes a receive buffer of `size` bytes per team member (function contract).
+    let dst_addr = unsafe { std::slice::from_raw_parts_mut(recv_buf.cast::<u8>(), total) };
+    // SAFETY: UCC passes a source buffer of `size` bytes (function contract).
     let src_buf = unsafe { std::slice::from_raw_parts(src_buf as *const u8, size) };
-    // println!("[{}] Source bufer: len:{}, data: {:x?}", params.my_pe, src_buf.len(), src_buf);
 
+    let seq = OOB_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let t0 = std::time::Instant::now();
+    let (used, status) = match oob_mode() {
+        OobMode::Pmi => match world_pmi(&params.pes) {
+            Some(pmi) => (
+                OobMode::Pmi,
+                oob_allgather_pmi(pmi.as_ref(), seq, my_team_idx, src_buf, dst_addr),
+            ),
+            None => (
+                OobMode::Root,
+                oob_allgather_root(params, my_team_idx, src_buf, dst_addr, size),
+            ),
+        },
+        OobMode::Ring => (
+            OobMode::Ring,
+            oob_allgather_ring(params, my_team_idx, seq, src_buf, dst_addr, size),
+        ),
+        OobMode::Root => (
+            OobMode::Root,
+            oob_allgather_root(params, my_team_idx, src_buf, dst_addr, size),
+        ),
+    };
+    let elapsed = t0.elapsed();
+    {
+        use std::sync::atomic::Ordering::Relaxed;
+        OOB_CALLS.fetch_add(1, Relaxed);
+        OOB_BYTES.fetch_add(total, Relaxed);
+        OOB_NANOS.fetch_add(
+            u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX),
+            Relaxed,
+        );
+    }
+    tracing::debug!(
+        target: "ucc_oob",
+        "UCC_OOB pe={} seq={seq} mode={} pes={n} size={size} bytes={total} secs={:.6} status={status}",
+        params.my_pe,
+        used.name(),
+        elapsed.as_secs_f64()
+    );
+    status
+}
+
+/// The process's PMI session, if `pes` is the whole job in rank order (a PMI fence is job-wide, so only a world-sized
+/// team can use it).
+fn world_pmi(pes: &[usize]) -> Option<Arc<dyn pmi::pmi::Pmi>> {
+    let pmi = crate::pmi_session::get().ok()?;
+    let world = pmi.ranks().len() == pes.len() && pes.iter().enumerate().all(|(i, &pe)| i == pe);
+    world.then_some(pmi)
+}
+
+/// Raw bytes per PMI value. The PMI layer stores values hex-encoded (two characters a byte, plus a NUL), and PMI-2's
+/// value limit is 1024 characters (`PMI2_MAX_VALLEN`), so at most 511 raw bytes fit; 448 leaves a margin. PMIx has no
+/// such small limit, but one chunk size keeps the key layout the same on every PMI.
+const PMI_OOB_CHUNK: usize = 448;
+/// The first value of a PE's block starts with this header: the chunk count and the block size (u32 each, LE).
+const PMI_OOB_HEADER: usize = 8;
+
+/// The PMI key of chunk `chunk` of OOB allgather `seq`. The PMI layer prefixes keys with the putting PE, so the full
+/// key is unique per PE, allgather and chunk.
+fn pmi_oob_key(seq: u64, chunk: usize) -> String {
+    format!("ucc-oob-{seq}-{chunk}")
+}
+
+/// OOB allgather over the process manager's key-value store: every PE puts its block (in chunks, the first one led by
+/// [`PMI_OOB_HEADER`]), one PMI fence (`exchange`) publishes them, and every PE gets every other PE's chunks into that
+/// PE's offset in `dst`. Every PE puts the same number of chunks (UCC's `size` is the same on all), which matters on
+/// PMI-2, where every put is itself a fence.
+fn oob_allgather_pmi(
+    pmi: &dyn pmi::pmi::Pmi,
+    seq: u64,
+    me: usize,
+    src: &[u8],
+    dst: &mut [u8],
+) -> ucc_status_t {
+    let size = src.len();
+    let n = dst.len().checked_div(size).unwrap_or(0);
+    let payload_len = PMI_OOB_HEADER + size;
+    let chunks = payload_len.div_ceil(PMI_OOB_CHUNK);
+    let (Ok(chunks32), Ok(size32)) = (u32::try_from(chunks), u32::try_from(size)) else {
+        return ucc_status_t_UCC_ERR_INVALID_PARAM;
+    };
+    let mut payload = Vec::with_capacity(payload_len);
+    payload.extend_from_slice(&chunks32.to_le_bytes());
+    payload.extend_from_slice(&size32.to_le_bytes());
+    payload.extend_from_slice(src);
+    let fail = |what: &str, e: pmi::pmi::PmiError| {
+        eprintln!("lamellar: UCC OOB allgather {seq} over PMI: {what} failed: {e:?}");
+        ucc_status_t_UCC_ERR_NO_MESSAGE
+    };
+    for (c, chunk) in payload.chunks(PMI_OOB_CHUNK).enumerate() {
+        if let Err(e) = pmi.put(&pmi_oob_key(seq, c), chunk) {
+            return fail("put", e);
+        }
+    }
+    if let Err(e) = pmi.exchange() {
+        return fail("fence", e);
+    }
+    let mut block = Vec::with_capacity(payload_len);
+    for pe in 0..n {
+        let out = &mut dst[pe * size..(pe + 1) * size];
+        if pe == me {
+            out.copy_from_slice(src);
+            continue;
+        }
+        block.clear();
+        for c in 0..chunks {
+            match pmi.get(&pmi_oob_key(seq, c), &pe) {
+                Ok(v) => block.extend_from_slice(&v),
+                Err(e) => return fail(&format!("get of PE {pe} chunk {c}"), e),
+            }
+        }
+        let header_ok = block.len() == payload_len
+            && block[..4] == chunks32.to_le_bytes()
+            && block[4..PMI_OOB_HEADER] == size32.to_le_bytes();
+        if !header_ok {
+            eprintln!(
+                "lamellar: UCC OOB allgather {seq} over PMI: PE {pe} sent {} bytes (header {:?}), expected {payload_len} \
+                 ({chunks} chunks of a {size}-byte block); is LAMELLAR_UCC_OOB the same on every PE?",
+                block.len(),
+                &block[..block.len().min(PMI_OOB_HEADER)]
+            );
+            return ucc_status_t_UCC_ERR_NO_MESSAGE;
+        }
+        out.copy_from_slice(&block[PMI_OOB_HEADER..]);
+    }
+    ucc_status_t_UCC_OK
+}
+
+/// Bytes at the start of the OOB allocation that hold the ring's step flags: one u32 per step (N-1) for each allgather
+/// parity, rounded up to 8 so the data that follows stays aligned.
+fn ring_flags_bytes(num_pes: usize) -> usize {
+    (2 * num_pes.saturating_sub(1) * std::mem::size_of::<u32>()).next_multiple_of(8)
+}
+
+/// The value the ring writes into its step flags in allgather `seq`: never `u32::MAX`, the fill the flags start at.
+fn ring_epoch(seq: u64) -> u32 {
+    let e = u32::try_from(seq & u64::from(u32::MAX))
+        .unwrap_or_default()
+        .wrapping_add(1);
+    if e == u32::MAX { 0 } else { e }
+}
+
+/// Reads the ring flag at byte `offset` (4-aligned) with an acquire load, as [`oob_load`] does for a byte.
+fn ring_flag_load<A: UccOobAlloc + ?Sized>(alloc: &A, offset: usize) -> u32 {
+    let p = oob_range(alloc, offset, std::mem::size_of::<u32>());
+    #[expect(
+        clippy::cast_ptr_alignment,
+        reason = "the caller checks that the allocation start is 4-aligned, and offset is a multiple of 4"
+    )]
+    let p = p.cast::<u32>();
+    // SAFETY: `p` is 4 live bytes of the allocation (bounds-checked above), 4-aligned (the allocation start is checked
+    // by the caller and `offset` is a multiple of 4), and only reached through these helpers, as in `oob_load`.
+    let v = unsafe { std::sync::atomic::AtomicU32::from_ptr(p) }
+        .load(std::sync::atomic::Ordering::Acquire);
+    u32::from_le(v)
+}
+
+/// Ring allgather over the OOB allocation. In step `s` (0..N-1) each PE puts block `(me - s) mod N` (its own at step 0,
+/// then the block it received in the step before) to its right neighbour, at that block's final offset in the
+/// neighbour's data area, flushes, and then puts the epoch into the neighbour's flag for step `s`; it then waits for its
+/// own flag of step `s` and copies the block that arrived, `(me - 1 - s) mod N`, to `dst`. The result is the same bytes
+/// at the same offsets as the root path.
+///
+/// Layout of each PE's local bytes: [`ring_flags_bytes`] of flags (u32 per step, for parity 0 then parity 1), then two
+/// data areas of N blocks, one per allgather parity. A neighbour can be at most one allgather ahead (it cannot finish
+/// allgather `k + 1` before this PE has sent its own block in it), so it never writes the area or the flags this PE is
+/// still reading, and flags carry the epoch of their allgather, so nothing needs re-arming between allgathers.
+fn oob_allgather_ring(
+    params: &UccTeamParams,
+    me: usize,
+    seq: u64,
+    src: &[u8],
+    dst: &mut [u8],
+    size: usize,
+) -> ucc_status_t {
+    let n = params.pes.len();
+    dst[me * size..(me + 1) * size].copy_from_slice(src);
+    if n == 1 || size == 0 {
+        return ucc_status_t_UCC_OK;
+    }
+    let Some(alloc) = params.ucx_alloc.as_ref() else {
+        return ucc_status_t_UCC_ERR_INVALID_PARAM;
+    };
+    let alloc = alloc.as_ref();
+    let flags = ring_flags_bytes(n);
+    let need = 2usize
+        .checked_mul(n)
+        .and_then(|v| v.checked_mul(size))
+        .and_then(|v| v.checked_add(flags));
+    if need.is_none_or(|need| need > alloc.flags_len()) {
+        eprintln!(
+            "lamellar: the UCC OOB ring needs {need:?} bytes per PE for {n} PEs x {size} bytes but the OOB buffer has {}; \
+             raise LAMELLAR_UCC_OOB_INIT_BUFFER_SIZE",
+            alloc.flags_len()
+        );
+        return ucc_status_t_UCC_ERR_NO_MEMORY;
+    }
+    if !(alloc.flags_ptr() as usize).is_multiple_of(std::mem::align_of::<u32>()) {
+        return ucc_status_t_UCC_ERR_INVALID_PARAM;
+    }
+    let parity = usize::from(seq % 2 == 1);
+    let data = flags + parity * n * size;
+    let flag_of = |step: usize| (parity * (n - 1) + step) * std::mem::size_of::<u32>();
+    let epoch = ring_epoch(seq);
+    let epoch_bytes = epoch.to_le_bytes();
+    let right = params.pes[(me + 1) % n];
+    for step in 0..n - 1 {
+        let send = (me + n - step) % n;
+        // SAFETY: the put is blocking (the source is reusable when it returns), and the source is a live subslice of
+        // `dst`; the target range is the right neighbour's data area for this parity, which it reads only after the
+        // flag below (bounds checked against `flags_len` above, the same on every PE).
+        unsafe {
+            alloc.put_u8(
+                right,
+                data + send * size,
+                &dst[send * size..(send + 1) * size],
+                true,
+                false,
+            );
+        }
+        // A blocking put is complete locally, not at the target: flush, so the data lands before the flag.
+        alloc.wait_rma();
+        // SAFETY: blocking put of a live local array to the neighbour's flag for this step.
+        unsafe { alloc.put_u8(right, flag_of(step), &epoch_bytes, true, false) };
+        // F1: progress while waiting, the left neighbour's puts may need this PE's progress (AM-emulated RMA).
+        while ring_flag_load(alloc, flag_of(step)) != epoch {
+            alloc.progress();
+            std::thread::yield_now();
+        }
+        let recv = (me + n - 1 - step) % n;
+        // SAFETY: the left neighbour wrote this block and flushed it before setting the flag just seen, and does not
+        // write this parity's area again before this PE has finished this allgather (see the function doc).
+        unsafe {
+            oob_read(
+                alloc,
+                data + recv * size,
+                &mut dst[recv * size..(recv + 1) * size],
+            )
+        };
+    }
+    // the flag puts were blocking; flush anyway so nothing of this allgather is outstanding when UCC gets the result
+    alloc.wait_rma();
+    ucc_status_t_UCC_OK
+}
+
+/// The original OOB allgather: every PE flags the team's first PE, which gets every block in turn and puts the
+/// gathered buffer back to every PE. Flags must be `u8::MAX` on entry (the lamellae fill the buffer between barriers).
+fn oob_allgather_root(
+    params: &UccTeamParams,
+    my_team_idx: usize,
+    src_buf: &[u8],
+    dst_addr: &mut [u8],
+    size: usize,
+) -> ucc_status_t {
     if my_team_idx == 0 {
         let alloc = params.ucx_alloc.as_ref().unwrap();
         for i in 1..params.pes.len() {
@@ -1189,9 +1765,6 @@ unsafe extern "C" fn oob_collective(
         // above, and root writes nothing more here until the next bootstrap step.
         unsafe { oob_read(alloc.as_ref(), 1, dst_addr) };
     }
-    // println!("PE[{}] Completed allgather in oob_collective", params.my_pe);
-    // println!("[{}]recv_buf: len:{}, data: {:x?}", params.my_pe, dst_addr.len(), dst_addr);
-
     ucc_status_t_UCC_OK
 }
 
