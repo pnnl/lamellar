@@ -1198,7 +1198,7 @@ pub fn solve_resumable<S, A, B, T, C, F>(
     p: &mut Problem<'_, S, A, B, T>,
     opts: &EigOpts,
     start: Option<Start<EigCursor<S>, EigCounts>>,
-    mut ckpt: F,
+    ckpt: F,
 ) -> Result<Outcome<EigResult<S>, EigStats>, EigenError<A::Error, B::Error, T::Error>>
 where
     S: Scalar,
@@ -1206,6 +1206,26 @@ where
     B: LinearOperator<S>,
     T: Preconditioner<S>,
     C: Comm,
+    F: FnMut(&mut Problem<'_, S, A, B, T>, &mut C, EigStep<'_, S>) -> Result<(), CallbackError>,
+{
+    resumable_inner(comm, p, opts, start, ckpt)
+}
+
+/// [`solve_resumable`] over any communicator (also unsized: the reduced route runs on a `&mut dyn Comm`).
+#[allow(clippy::type_complexity)]
+pub(crate) fn resumable_inner<S, A, B, T, C, F>(
+    comm: &mut C,
+    p: &mut Problem<'_, S, A, B, T>,
+    opts: &EigOpts,
+    start: Option<Start<EigCursor<S>, EigCounts>>,
+    mut ckpt: F,
+) -> Result<Outcome<EigResult<S>, EigStats>, EigenError<A::Error, B::Error, T::Error>>
+where
+    S: Scalar,
+    A: LinearOperator<S>,
+    B: LinearOperator<S>,
+    T: Preconditioner<S>,
+    C: Comm + ?Sized,
     F: FnMut(&mut Problem<'_, S, A, B, T>, &mut C, EigStep<'_, S>) -> Result<(), CallbackError>,
 {
     let t0 = Instant::now();

@@ -22,7 +22,7 @@ where
     A: LinearOperator<S>,
     B: LinearOperator<S>,
     T: Preconditioner<S>,
-    C: Comm,
+    C: Comm + ?Sized,
     F: FnMut(&mut Problem<'_, S, A, B, T>, &mut C, EigStep<'_, S>) -> Result<(), CallbackError>,
 {
     Err(SolverError::Unsupported("lanczos: in progress"))

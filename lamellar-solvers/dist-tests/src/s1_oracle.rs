@@ -4,7 +4,8 @@
 //! the PEs in an even row layout; PE 0 writes the files.
 //!
 //! ```text
-//! solvers-dist s1-oracle <oracle repo root> <results.json> <auto|chfsi|lobpcg|lanczos> [standard|pencil|all|<id,id,..>]
+//! solvers-dist s1-oracle <oracle repo root> <results.json> <auto|chfsi|lobpcg|lanczos> [standard|pencil|all|<id,id,..>
+//!                                                                                   |part-block_sorted|part-original]
 //! ```
 //!
 //! The tolerance passed is the case's `eta` (`ResidualTol::Absolute`), the kernel threshold its `tau`
@@ -12,17 +13,18 @@
 //! `S1_RAYON_THREADS` (rayon pool per PE, default 1), `S1_COMMIT` and `S1_PROVIDER` (recorded in the
 //! `implementation` block), `S1_SEED` (default 1).
 
-use crate::s1_io::{NpzScalar, csr_rows, write_npy};
+use crate::s1_io::{NpzScalar, csr_rows, read_part, write_npy};
 use crate::s4_io::{Json, read_json};
 use lamellar_solvers::c64;
 use lamellar_solvers::comm::{Comm, TeamComm};
 use lamellar_solvers::eigen::{
-    ChFsiOpts, EigOpts, KernelTol, LanczosOpts, LobpcgOpts, Method, Problem, ResidualTol, solve,
+    BlockReduction, ChFsiOpts, EigOpts, KernelTol, LanczosOpts, LobpcgOpts, Method, Problem,
+    ResidualTol, solve,
 };
-use lamellar_solvers::layout::Partition;
+use lamellar_solvers::layout::{DistOperator, Partition};
 use lamellar_solvers::linear::OpProps;
 use lamellar_solvers::scalar::Scalar;
-use lamellar_solvers::sparse::CsrOperator;
+use lamellar_solvers::sparse::{CsrMatrix, CsrOperator};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -88,6 +90,8 @@ struct Driver {
     method: String,
     seed: u64,
     threads: usize,
+    /// a partitioned variant (`block_sorted`, `original`) instead of the whole files
+    variant: Option<String>,
 }
 
 impl Driver {
@@ -95,9 +99,100 @@ impl Driver {
         Ok(self.root.join(j.at("file")?.str()?))
     }
 
-    fn run_case<S: Scalar + NpzScalar>(&self, comm: &mut TeamComm, cs: &Case) -> R<Json> {
+    /// This PE's rows (even layout) of A and B, and of the block map: from the whole files, or reassembled from a
+    /// partitioned variant (`data/part/<case>/<variant>/`, any P).
+    #[allow(clippy::type_complexity)]
+    fn load<S: Scalar + NpzScalar>(
+        &self,
+        cs: &Case,
+        range: std::ops::Range<u64>,
+    ) -> R<(CsrMatrix<S>, Option<CsrMatrix<S>>, Option<Vec<u64>>)> {
         let c = cs.c;
         let inputs = c.at("inputs")?;
+        let n = c.at("n")?.num()? as u64;
+        let Some(variant) = &self.variant else {
+            let (na, la) = csr_rows::<S>(&self.file(inputs.at("A")?)?, range.clone())?;
+            if na != n {
+                return Err(format!("{}: A has {na} rows, the case says {n}", cs.id));
+            }
+            let lb = match inputs.get("B").filter(|b| !matches!(b, Json::Null)) {
+                None => None,
+                Some(bj) => {
+                    let (nb, lb) = csr_rows::<S>(&self.file(bj)?, range.clone())?;
+                    if nb != n {
+                        return Err(format!("{}: B has {nb} rows", cs.id));
+                    }
+                    Some(lb)
+                }
+            };
+            return Ok((la, lb, None));
+        };
+        let dir = self
+            .root
+            .join("runs/hpc/oracles/s1/data/part")
+            .join(&cs.id)
+            .join(variant);
+        let man = read_json(&dir.join("manifest.json"))?;
+        let map: Vec<u64> = man
+            .at("block_map")?
+            .nums()?
+            .iter()
+            .map(|&v| v as u64)
+            .collect();
+        if map.len() as u64 != n {
+            return Err(format!("{}: block_map has {} rows", cs.id, map.len()));
+        }
+        let mut mats: Vec<CsrMatrix<S>> = Vec::new();
+        for which in ["A", "B"] {
+            let mut rows: Vec<(u64, Vec<u32>, Vec<S>)> = Vec::new();
+            for pj in man.at("parts")?.arr()? {
+                let f = self.file(pj.at(which)?)?;
+                let part = read_part::<S>(&f)?;
+                for (li, &g) in part.rows.iter().enumerate() {
+                    if range.contains(&g) {
+                        let r = part.csr.indptr[li] as usize..part.csr.indptr[li + 1] as usize;
+                        rows.push((
+                            g,
+                            part.csr.indices[r.clone()].to_vec(),
+                            part.csr.vals[r].to_vec(),
+                        ));
+                    }
+                }
+            }
+            rows.sort_by_key(|r| r.0);
+            if rows.len() as u64 != range.end - range.start
+                || rows
+                    .iter()
+                    .enumerate()
+                    .any(|(i, r)| r.0 != range.start + i as u64)
+            {
+                return Err(format!("{}: the parts do not cover this PE's rows", cs.id));
+            }
+            let mut m = CsrMatrix {
+                nrows: rows.len(),
+                ncols: n as usize,
+                indptr: vec![0],
+                indices: Vec::new(),
+                vals: Vec::new(),
+            };
+            for (_, c, v) in rows {
+                m.indices.extend(c);
+                m.vals.extend(v);
+                m.indptr.push(m.indices.len() as u64);
+            }
+            mats.push(m);
+        }
+        let lb = mats.pop();
+        let la = mats.pop().ok_or("no A")?;
+        Ok((
+            la,
+            lb,
+            Some(map[range.start as usize..range.end as usize].to_vec()),
+        ))
+    }
+
+    fn run_case<S: Scalar + NpzScalar>(&self, comm: &mut TeamComm, cs: &Case) -> R<Json> {
+        let c = cs.c;
         let n = c.at("n")?.num()? as u64;
         let k = c.at("k")?.num()? as usize;
         let eta = c.at("eta")?.num()?;
@@ -105,10 +200,7 @@ impl Driver {
         let part = Partition::equal(n, self.np).map_err(e2s)?;
         let range = part.range(self.me);
         let herm = OpProps::GENERAL.with_hermitian(true);
-        let (na, la) = csr_rows::<S>(&self.file(inputs.at("A")?)?, range.clone())?;
-        if na != n {
-            return Err(format!("{}: A has {na} rows, the case says {n}", cs.id));
-        }
+        let (la, lb, map) = self.load::<S>(cs, range.clone())?;
         let mut a =
             CsrOperator::from_local_rows(comm, part.clone(), part.clone(), la, herm, MAX_WIDTH)
                 .map_err(e2s)?;
@@ -117,14 +209,11 @@ impl Driver {
             .with_kernel(Some(KernelTol::Absolute(tau)))
             .with_seed(self.seed)
             .with_par(self.threads > 1);
+        let mut extra: Vec<(&str, Json)> = Vec::new();
         let t0 = Instant::now();
-        let out = match inputs.get("B").filter(|b| !matches!(b, Json::Null)) {
+        let out = match lb {
             None => solve(comm, &mut Problem::standard(&mut a), &opts).map_err(e2s)?,
-            Some(bj) => {
-                let (nb, lb) = csr_rows::<S>(&self.file(bj)?, range.clone())?;
-                if nb != n {
-                    return Err(format!("{}: B has {nb} rows", cs.id));
-                }
+            Some(lb) => {
                 let spd = !matches!(c.get("B_singular"), Some(Json::Bool(true)));
                 let mut b = CsrOperator::from_local_rows(
                     comm,
@@ -135,6 +224,26 @@ impl Driver {
                     MAX_WIDTH,
                 )
                 .map_err(e2s)?;
+                // M = T^H A T by components, and by the explicit block map when there is one: the same bits, and
+                // (by the hash) independent of P and of the row order of the variant
+                if let Ok(mut br) = BlockReduction::new(comm, &b, None, 64, None) {
+                    let m = br.reduce(comm, &a).map_err(e2s)?;
+                    let h = m.identity_entries()[0].1.clone();
+                    if let Some(map) = &map {
+                        let mut bm =
+                            BlockReduction::new(comm, &b, Some(map), 64, None).map_err(e2s)?;
+                        let mm = bm.reduce(comm, &a).map_err(e2s)?;
+                        let hm = mm.identity_entries()[0].1.clone();
+                        if hm != h || bm.block_ranks() != br.block_ranks() {
+                            return Err(format!("{}: the block map gives another M", cs.id));
+                        }
+                    }
+                    if self.me == 0 {
+                        println!("DIGEST s1-m {} {h}", cs.id);
+                    }
+                    extra.push(("m_hash", Json::Str(h)));
+                    extra.push(("ker_b_ratio", Json::f(br.ker_b_ratio().unwrap_or(0.0))));
+                }
                 let kind = if spd {
                     lamellar_solvers::eigen::BKind::Spd
                 } else {
@@ -187,6 +296,10 @@ impl Driver {
             ),
             ("seconds", Json::f(secs)),
         ];
+        fields.extend(extra);
+        if self.variant.as_deref() == Some("block_sorted") {
+            fields.push(("layout", Json::Str("block_sorted".into())));
+        }
         if let Some(r) = &out.result.block_ranks {
             fields.push((
                 "block_ranks",
@@ -234,6 +347,7 @@ pub fn run(comm: &mut TeamComm, args: &[String]) -> R<()> {
         method: method.clone(),
         seed,
         threads,
+        variant: sel.strip_prefix("part-").map(str::to_string),
     };
     let base = root.join("runs/hpc/oracles/s1/reference");
     let refs = [
@@ -248,6 +362,9 @@ pub fn run(comm: &mut TeamComm, args: &[String]) -> R<()> {
                 .get("B")
                 .is_some_and(|b| !matches!(b, Json::Null));
             let take = match sel.as_str() {
+                _ if dr.variant.is_some() => {
+                    root.join("runs/hpc/oracles/s1/data/part").join(id).is_dir()
+                }
                 "all" => true,
                 "standard" => !pencil,
                 "pencil" => pencil,

@@ -22,7 +22,6 @@
 #![forbid(unsafe_code)]
 
 use super::CsrMatrix;
-#[cfg(feature = "lamellar")]
 use crate::comm::{Comm, ReduceOp};
 use crate::eigen::EigenFailure;
 use crate::error::SolverError;
@@ -41,6 +40,13 @@ use rayon::prelude::*;
 
 /// The error of the operator constructors (no operator error exists yet; the family failure is the eigensolvers').
 pub type CsrOpError = SolverError<Infallible, EigenFailure>;
+
+/// The team handle an operator's halo is allocated over (crate-internal; nothing without `lamellar`).
+#[cfg(feature = "lamellar")]
+pub(crate) type TeamArc = std::sync::Arc<lamellar::LamellarTeam>;
+/// The team handle an operator's halo is allocated over (crate-internal; nothing without `lamellar`).
+#[cfg(not(feature = "lamellar"))]
+pub(crate) type TeamArc = ();
 
 /// Rows per parallel task of the product (threads split rows only; the bits do not depend on it).
 #[cfg(feature = "rayon")]
@@ -184,6 +190,22 @@ impl<S: Scalar> CsrOperator<S> {
         props: OpProps,
         max_width: usize,
     ) -> Result<Self, CsrOpError> {
+        let team = comm.team().clone();
+        Self::assemble(comm, Some(&team), rows, cols, local, props, max_width)
+    }
+
+    /// Crate-internal **collective**: [`CsrOperator::from_local_rows`] over any communicator, with the team of the
+    /// halo given separately (required for more than one PE; the eigensolvers build reduced operators on the team of
+    /// the operators they were given).
+    pub(crate) fn assemble<C: Comm + ?Sized>(
+        comm: &mut C,
+        team: Option<&TeamArc>,
+        rows: Partition,
+        cols: Partition,
+        local: CsrMatrix<S>,
+        props: OpProps,
+        max_width: usize,
+    ) -> Result<Self, CsrOpError> {
         let (me, np) = (comm.rank(), comm.size());
         let check = (|| {
             if rows.np() != np {
@@ -230,7 +252,20 @@ impl<S: Scalar> CsrOperator<S> {
         let mut hw = [op.local_hash()];
         comm.allreduce_u64(&mut hw, ReduceOp::Sum)?;
         op.hash = hw[0];
+        #[cfg(not(feature = "lamellar"))]
         if np > 1 {
+            let _ = team;
+            return Err(SolverError::Unsupported(
+                "CsrOperator: more than one PE needs the lamellar feature",
+            ));
+        }
+        #[cfg(feature = "lamellar")]
+        if np > 1 {
+            let Some(team) = team else {
+                return Err(SolverError::Unsupported(
+                    "CsrOperator: more than one PE needs the operator's team",
+                ));
+            };
             let runs: Vec<Run> = op
                 .ghost_runs()
                 .into_iter()
@@ -239,7 +274,7 @@ impl<S: Scalar> CsrOperator<S> {
             let plan =
                 HaloPlan::build(&op.part, me, 0, 0, |_| runs.clone()).map_err(SolverError::from)?;
             let halo = Halo::new(
-                comm.team(),
+                team,
                 op.part.clone(),
                 plan,
                 max_width * S::WORDS,
@@ -382,9 +417,14 @@ impl<S: Scalar> CsrOperator<S> {
 
     /// The team (more than one PE).
     #[cfg(feature = "lamellar")]
-    #[allow(dead_code)] // used by BlockReduction
-    pub(crate) fn team(&self) -> Option<&std::sync::Arc<lamellar::LamellarTeam>> {
+    pub(crate) fn team(&self) -> Option<&TeamArc> {
         self.halo.as_ref().map(|h| h.team())
+    }
+
+    /// The team of the operator's halo (none without `lamellar`).
+    #[cfg(not(feature = "lamellar"))]
+    pub(crate) fn team(&self) -> Option<&TeamArc> {
+        None
     }
 
     /// `y[:, c0..c0+w] = A x[:, c0..c0+w]` for the row-major `n x b` blocks, with the ghost rows of those columns in

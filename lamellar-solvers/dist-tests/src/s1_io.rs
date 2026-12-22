@@ -227,14 +227,12 @@ pub fn csr_rows<S: NpzScalar>(p: &Path, rows: std::ops::Range<u64>) -> R<(u64, C
 }
 
 /// One part file of a partitioned layout: its global rows and the local CSR (global columns).
-#[allow(dead_code)] // the partitioned inputs (P2)
 pub struct Part<S> {
     pub rows: Vec<u64>,
     pub csr: CsrMatrix<S>,
 }
 
 /// Read a part file (`indptr`, `indices`, `data`, `rows`, `shape = [nrows_p, n]`).
-#[allow(dead_code)] // the partitioned inputs (P2)
 pub fn read_part<S: NpzScalar>(p: &Path) -> R<Part<S>> {
     let m = read_npz(p)?;
     let shape = get(&m, "shape")?.i64s()?;

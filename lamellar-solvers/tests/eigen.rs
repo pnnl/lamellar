@@ -440,3 +440,177 @@ fn options_are_validated() {
         Err(SolverError::InvalidOpts(_))
     ));
 }
+
+// ------------------------------------------------------------------------------------------------ block reduction
+
+/// A pencil with a block-diagonal, singular `B` on scattered blocks (row `i` in block `(7 i) mod 12`, 12 blocks of 3
+/// rows) and `A = B K B` (so `ker B ⊆ ker A`), integer entries. Returns `(n, A, B, K, labels)`.
+fn block_pencil() -> (usize, Vec<f64>, Vec<f64>, Vec<f64>, Vec<u64>) {
+    let n = 36;
+    let labels: Vec<u64> = (0..n as u64).map(|i| (7 * i) % 12).collect();
+    let mut b = vec![0.0; n * n];
+    for l in 0..12u64 {
+        let rows: Vec<usize> = (0..n).filter(|&i| labels[i] == l).collect();
+        // G is 3 x 3 with rank 3, 2 or 1; B_l = G^T G
+        let g: [[f64; 3]; 3] = match l % 3 {
+            0 => [[2.0, 1.0, 0.0], [0.0, 1.0, 1.0], [1.0, 0.0, 3.0]],
+            1 => [[1.0, 2.0, 1.0], [2.0, 4.0, 2.0], [0.0, 1.0, 1.0]],
+            _ => [[1.0, 1.0, 2.0], [2.0, 2.0, 4.0], [3.0, 3.0, 6.0]],
+        };
+        for (p, &i) in rows.iter().enumerate() {
+            for (q, &j) in rows.iter().enumerate() {
+                b[i * n + j] = (0..3).map(|r| g[r][p] * g[r][q]).sum();
+            }
+        }
+    }
+    let mut k = vec![0.0; n * n];
+    for i in 0..n {
+        k[i * n + i] = 3.0;
+        k[i * n + (i + 1) % n] = -1.0;
+        k[i * n + (i + n - 1) % n] = -1.0;
+    }
+    let mm = |x: &[f64], y: &[f64]| -> Vec<f64> {
+        let mut z = vec![0.0; n * n];
+        for i in 0..n {
+            for j in 0..n {
+                z[i * n + j] = (0..n).map(|l| x[i * n + l] * y[l * n + j]).sum();
+            }
+        }
+        z
+    };
+    let a = mm(&mm(&b, &k), &b);
+    (n, a, b, k, labels)
+}
+
+/// The pencil's eigenvalues on `range(B)` for `A = B K B`: the nonzero eigenvalues of `B^{1/2} K B^{1/2}`, from a
+/// dense solve of the whole `B` (independent of the blockwise code).
+fn block_pencil_reference(n: usize, b: &[f64], k: &[f64], rank: usize) -> Vec<f64> {
+    let (lam, w) = lamellar_solvers::dense::eigh(MatRef::from_slice(n, n, b).unwrap()).unwrap();
+    let w = w.into_vec();
+    let mut r = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            r[i * n + j] = (0..n)
+                .map(|q| w[i * n + q] * lam[q].max(0.0).sqrt() * w[j * n + q])
+                .sum();
+        }
+    }
+    let mut s = vec![0.0; n * n];
+    for i in 0..n {
+        for j in 0..n {
+            let mut v = 0.0;
+            for p in 0..n {
+                for q in 0..n {
+                    v += r[i * n + p] * k[p * n + q] * r[q * n + j];
+                }
+            }
+            s[i * n + j] = v;
+        }
+    }
+    for i in 0..n {
+        for j in 0..i {
+            let v = 0.5 * (s[i * n + j] + s[j * n + i]);
+            s[i * n + j] = v;
+            s[j * n + i] = v;
+        }
+    }
+    dense_vals(n, &s)[n - rank..].to_vec()
+}
+
+#[test]
+fn block_reduction_pencil_against_dense() {
+    use lamellar_solvers::eigen::{BlockReduction, Route};
+    let (n, a, b, k, labels) = block_pencil();
+    let mut opa = CsrOperator::serial(csr(n, &a), HERM).unwrap();
+    let mut opb = CsrOperator::serial(csr(n, &b), HERM).unwrap();
+    // blocks by components and by the explicit map: the same blocks, ranks and M
+    let mut r1 = BlockReduction::new(&mut SerialComm, &opb, None, 64, None).unwrap();
+    let mut r2 = BlockReduction::new(&mut SerialComm, &opb, Some(&labels), 64, Some(24)).unwrap();
+    assert_eq!(r1.blocks(), 12);
+    assert_eq!(r1.max_block_size(), 3);
+    // blocks numbered by their smallest row: row i < 12 starts block i, whose label is 7 i mod 12
+    let want: Vec<u64> = (0..12u64)
+        .map(|i| [3, 2, 1][((7 * i) % 12 % 3) as usize])
+        .collect();
+    assert_eq!(r1.block_ranks(), want);
+    assert_eq!(r2.block_ranks(), want);
+    assert_eq!(r1.rank(), 24);
+    let m1 = r1.reduce(&mut SerialComm, &opa).unwrap();
+    let m2 = r2.reduce(&mut SerialComm, &opa).unwrap();
+    for i in 0..24 {
+        let (c1, v1) = m1.local_row(i);
+        let (c2, v2) = m2.local_row(i);
+        assert_eq!(c1, c2);
+        assert!(v1.iter().zip(v2).all(|(x, y)| x.to_bits() == y.to_bits()));
+    }
+    assert!(r1.ker_b_ratio().unwrap() <= 1.0, "{:?}", r1.ker_b_ratio());
+    // a wrong rank and a map that splits a block are refused
+    assert!(matches!(
+        BlockReduction::new(&mut SerialComm, &opb, None, 64, Some(25)),
+        Err(SolverError::Method(EigenFailure::RankMismatch {
+            expected: 25,
+            got: 24
+        }))
+    ));
+    let mut split = labels.clone();
+    split[0] = 99;
+    assert!(matches!(
+        BlockReduction::new(&mut SerialComm, &opb, Some(&split), 64, None),
+        Err(SolverError::InvalidInput(_))
+    ));
+    // the reduced route through solve
+    let exact = block_pencil_reference(n, &b, &k, 24);
+    let nev = 6;
+    let lmax = exact[23];
+    let eta = 1e-10 * lmax;
+    let opts = EigOpts::new(nev, ResidualTol::Absolute(eta))
+        .with_kernel(Some(KernelTol::RelativeToMax(1e-9)));
+    let out = solve(
+        &mut SerialComm,
+        &mut Problem::pencil_csr(&mut opa, &mut opb, BKind::Semidefinite),
+        &opts,
+    )
+    .unwrap();
+    assert_eq!(out.result.route, Route::ChFsiReduced);
+    assert_eq!(out.result.block_ranks.as_deref(), Some(&want[..]));
+    assert_eq!(out.result.kernel_dim, Some(0));
+    for (j, (v, e)) in out.result.values.iter().zip(&exact).enumerate() {
+        assert!((v - e).abs() <= 1e-9 * lmax, "{j}: {v} vs {e}");
+        assert!(out.result.residuals[j] <= eta);
+    }
+    // X^T B X = I
+    let x = out.result.x().unwrap().local().as_slice().unwrap().to_vec();
+    let mut bx = vec![0.0; n * nev];
+    opb.apply_block(nev, &x, &mut bx).unwrap();
+    for p in 0..nev {
+        for q in 0..nev {
+            let g: f64 = (0..n).map(|i| x[i * nev + p] * bx[i * nev + q]).sum();
+            let want = if p == q { 1.0 } else { 0.0 };
+            assert!((g - want).abs() <= 1e-12, "{p} {q} {g}");
+        }
+    }
+}
+
+#[test]
+fn block_reduction_refuses_a_coupled_kernel() {
+    use lamellar_solvers::eigen::BlockReduction;
+    // A = K couples ker B to range(B): the reduction is not the pencil, and is refused
+    let (n, _, b, k, _) = block_pencil();
+    let mut opa = CsrOperator::serial(csr(n, &k), HERM).unwrap();
+    let mut opb = CsrOperator::serial(csr(n, &b), HERM).unwrap();
+    let mut r = BlockReduction::new(&mut SerialComm, &opb, None, 64, None).unwrap();
+    assert!(matches!(
+        r.reduce(&mut SerialComm, &opa),
+        Err(SolverError::Unsupported(_))
+    ));
+    assert!(r.ker_b_ratio().unwrap() > 1e6);
+    let opts = EigOpts::new(4, ResidualTol::Absolute(1e-8));
+    assert!(matches!(
+        solve(
+            &mut SerialComm,
+            &mut Problem::pencil_csr(&mut opa, &mut opb, BKind::Semidefinite),
+            &opts,
+        ),
+        Err(SolverError::Unsupported(_))
+    ));
+}
