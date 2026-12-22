@@ -3,9 +3,15 @@
 //! Reductions (Gram matrices, column norms) sum fixed chunks of [`RCHUNK`] rows each and add the chunk partial sums
 //! in chunk order, so the local result does not depend on `par` or the thread count (tier 1). Element-wise and
 //! row-wise operations give the same bits either way: each output element is one fixed expression.
+//!
+//! The dense products (Gram matrices per chunk, block products, rotations) run on the shared GEMM engine
+//! [`crate::dense::gemm`] (matrixmultiply, [`crate::dense::gemm::KERNEL_ID`]) when the column sets are contiguous,
+//! which is every call of the solvers' hot paths; its per-element bits do not depend on the tiling, the row count
+//! or the threads. Other column sets use the scalar loops.
 
 #![forbid(unsafe_code)]
 
+use crate::dense::gemm::{Conj, Lay, gemm, gemm_par};
 use crate::scalar::Scalar;
 #[cfg(feature = "rayon")]
 use rayon::prelude::*;
@@ -16,6 +22,15 @@ pub(crate) const RCHUNK: usize = 2048;
 #[inline]
 fn use_par(par: bool) -> bool {
     cfg!(feature = "rayon") && par
+}
+
+/// `Some(start)` if `cols` is `start, start + 1, ..` (an empty set is contiguous at 0).
+fn contig(cols: &[usize]) -> Option<usize> {
+    let s = cols.first().copied().unwrap_or(0);
+    cols.iter()
+        .enumerate()
+        .all(|(i, &c)| c == s + i)
+        .then_some(s)
 }
 
 /// `f(chunk index)` for the chunks of `0..n` rows, partial results added element-wise in chunk order.
@@ -99,6 +114,28 @@ pub(crate) fn gram<S: Scalar>(
     par: bool,
 ) -> Vec<S> {
     let (p, q) = (xc.len(), yc.len());
+    if let (Some(a0), Some(b0)) = (contig(xc), contig(yc)) {
+        if p == 0 || q == 0 {
+            return vec![S::zero(); p * q];
+        }
+        // per chunk: g += X[lo..hi, a0..a0+p]^H Y[lo..hi, b0..b0+q]
+        return reduce_rows(n, p * q, par, |lo, hi, g| {
+            gemm(
+                p,
+                hi - lo,
+                q,
+                1.0,
+                x,
+                Lay::tr(lo * bx + a0, bx),
+                Conj::Yes,
+                y,
+                Lay::rm(lo * by + b0, by),
+                1.0,
+                g,
+                Lay::rm(0, q),
+            );
+        });
+    }
     reduce_rows(n, p * q, par, |lo, hi, g| {
         for r in lo..hi {
             let xr = &x[r * bx..(r + 1) * bx];
@@ -118,17 +155,31 @@ pub(crate) fn gram<S: Scalar>(
 /// row `i`, columns `0..=i`, row by row).
 pub(crate) fn gram_lower<S: Scalar>(n: usize, x: &[S], y: &[S], b: usize, par: bool) -> Vec<S> {
     let t = b * (b + 1) / 2;
+    if b == 0 {
+        return Vec::new();
+    }
+    // per chunk: the full b x b product by GEMM, then its lower triangle
     reduce_rows(n, t, par, |lo, hi, g| {
-        for r in lo..hi {
-            let xr = &x[r * b..(r + 1) * b];
-            let yr = &y[r * b..(r + 1) * b];
-            let mut o = 0;
-            for i in 0..b {
-                let xi = xr[i].conj();
-                for yj in &yr[..=i] {
-                    g[o] += xi * *yj;
-                    o += 1;
-                }
+        let mut f = vec![S::zero(); b * b];
+        gemm(
+            b,
+            hi - lo,
+            b,
+            1.0,
+            x,
+            Lay::tr(lo * b, b),
+            Conj::Yes,
+            y,
+            Lay::rm(lo * b, b),
+            0.0,
+            &mut f,
+            Lay::rm(0, b),
+        );
+        let mut o = 0;
+        for i in 0..b {
+            for j in 0..=i {
+                g[o] += f[i * b + j];
+                o += 1;
             }
         }
     })
@@ -161,17 +212,29 @@ pub(crate) fn rotate<S: Scalar>(x: &mut [S], b: usize, z: &[S], c: usize, par: b
     if b == 0 {
         return;
     }
+    // per band of rows: T = X_band Z by GEMM into scratch, then the first c columns of each row
     let task = |rows: &mut [S]| {
-        let mut s = vec![S::zero(); c];
-        for row in rows.chunks_mut(b) {
-            for (j, o) in s.iter_mut().enumerate() {
-                let mut acc = S::zero();
-                for (k, xv) in row.iter().enumerate() {
-                    acc += *xv * z[k * c + j];
-                }
-                *o = acc;
-            }
-            row[..c].copy_from_slice(&s);
+        let nr = rows.len() / b;
+        if nr == 0 || c == 0 {
+            return;
+        }
+        let mut t = vec![S::zero(); nr * c];
+        gemm(
+            nr,
+            b,
+            c,
+            1.0,
+            rows,
+            Lay::rm(0, b),
+            Conj::No,
+            z,
+            Lay::rm(0, c),
+            0.0,
+            &mut t,
+            Lay::rm(0, c),
+        );
+        for (row, tr) in rows.chunks_mut(b).zip(t.chunks(c)) {
+            row[..c].copy_from_slice(tr);
         }
     };
     if use_par(par) {
@@ -197,6 +260,34 @@ pub(crate) fn mul_into<S: Scalar>(
     par: bool,
 ) {
     let q = oc.len();
+    if let (Some(o0), Some(x0)) = (contig(oc), contig(xc)) {
+        let m = out.len().checked_div(bo).unwrap_or(0);
+        if m == 0 || q == 0 {
+            return;
+        }
+        if xc.is_empty() {
+            for_rows(out, bo, par, |_, orow| {
+                orow[o0..o0 + q].iter_mut().for_each(|v| *v = S::zero());
+            });
+            return;
+        }
+        gemm_par(
+            m,
+            xc.len(),
+            q,
+            1.0,
+            x,
+            Lay::rm(x0, bx),
+            Conj::No,
+            c,
+            Lay::rm(0, q),
+            0.0,
+            out,
+            Lay::rm(o0, bo),
+            par,
+        );
+        return;
+    }
     for_rows(out, bo, par, |r, orow| {
         let xr = &x[r * bx..(r + 1) * bx];
         for (j, &o) in oc.iter().enumerate() {
@@ -222,6 +313,28 @@ pub(crate) fn sub_mul<S: Scalar>(
     par: bool,
 ) {
     let q = yc.len();
+    if let (Some(y0), Some(x0)) = (contig(yc), contig(xc)) {
+        let m = y.len().checked_div(by).unwrap_or(0);
+        if m == 0 || q == 0 || xc.is_empty() {
+            return;
+        }
+        gemm_par(
+            m,
+            xc.len(),
+            q,
+            -1.0,
+            x,
+            Lay::rm(x0, bx),
+            Conj::No,
+            c,
+            Lay::rm(0, q),
+            1.0,
+            y,
+            Lay::rm(y0, by),
+            par,
+        );
+        return;
+    }
     for_rows(y, by, par, |r, yrow| {
         let xr = &x[r * bx..(r + 1) * bx];
         for (j, &o) in yc.iter().enumerate() {
