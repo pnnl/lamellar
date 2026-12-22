@@ -287,15 +287,108 @@ impl std::fmt::Debug for UcxWorld {
     }
 }
 
+/// UCX-EP1: start-up phase times for `LAMELLAR_UCX_STARTUP_TIMING=1`. `mark(phase)` records the time since the previous
+/// mark; `report` gathers every PE's times through PMI and PE 0 prints them (format in `comm::ucx_setup`). When timing is
+/// off, nothing is recorded or exchanged.
+struct StartupClock {
+    on: bool,
+    epoch_start: f64,
+    start: std::time::Instant,
+    last: std::time::Duration,
+    phases: Vec<(&'static str, f64)>,
+}
+
+impl StartupClock {
+    fn new(on: bool) -> Self {
+        let epoch_start = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0.0, |d| d.as_secs_f64());
+        StartupClock {
+            on,
+            epoch_start,
+            start: std::time::Instant::now(),
+            last: std::time::Duration::ZERO,
+            phases: Vec::new(),
+        }
+    }
+
+    fn mark(&mut self, phase: &'static str) {
+        if self.on {
+            let now = self.start.elapsed();
+            self.phases.push((phase, (now - self.last).as_secs_f64()));
+            self.last = now;
+        }
+    }
+
+    /// Collective (every PE calls it when timing is on): one PMI put and exchange, then PE 0 reads every PE's times and
+    /// prints the lines.
+    fn report(&self, pmi: &Arc<dyn Pmi>, workers: usize, warmup: bool) {
+        use crate::lamellae::comm::ucx_setup::{
+            phase_stats, startup_config_line, startup_phase_line,
+        };
+        const KEY: &str = "lamellar_ucx_startup_times";
+        let bytes = self
+            .phases
+            .iter()
+            .flat_map(|(_, t)| t.to_ne_bytes())
+            .collect::<Vec<u8>>();
+        if let Err(e) = pmi.put(KEY, &bytes).and_then(|_| pmi.exchange()) {
+            if pmi.rank() == 0 {
+                eprintln!(
+                    "{} phase=error PMI exchange of the start-up times failed: {e:?}",
+                    crate::lamellae::comm::ucx_setup::STARTUP_TAG
+                );
+            }
+            return;
+        }
+        if pmi.rank() != 0 {
+            return;
+        }
+        let num_pes = pmi.ranks().len();
+        let per_pe = (0..num_pes)
+            .map(|pe| match pmi.get(KEY, &pe) {
+                Ok(v) => v
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .map(|c| f64::from_ne_bytes(*c))
+                    .collect::<Vec<f64>>(),
+                Err(_) => Vec::new(),
+            })
+            .collect::<Vec<_>>();
+        let names = self.phases.iter().map(|(n, _)| *n).collect::<Vec<_>>();
+        let tls = std::env::var("UCX_TLS").ok();
+        let mut out = startup_config_line(
+            num_pes,
+            pmi.num_nodes(),
+            workers,
+            warmup,
+            self.epoch_start,
+            tls.as_deref(),
+        );
+        out.push('\n');
+        for st in phase_stats(&names, &per_pe) {
+            out.push_str(&startup_phase_line(&st));
+            out.push('\n');
+        }
+        // one write, so the lines stay together in a merged log
+        use std::io::Write;
+        let _ = std::io::stderr().write_all(out.as_bytes());
+    }
+}
+
 #[lamellar_prof::prof]
 impl UcxWorld {
     pub(crate) fn new() -> Self {
+        // UCX-EP1: phase times for `LAMELLAR_UCX_STARTUP_TIMING=1` (a no-op otherwise)
+        let mut clock = StartupClock::new(crate::env_var::ucx_startup_timing());
         let my_pmi = crate::pmi_session::get()
             .map_err(|e| {
                 eprintln!("Error initializing PMI: {:?}", e);
                 FabricError::InitError(1)
             })
             .unwrap();
+        clock.mark("pmi_init");
         let context = Context::new(my_pmi.clone()).unwrap();
         // `config().threads`, not `env_var::threads()`: the fabric starts before the world builder decides the thread count
         // (`set_num_threads`, `LAMELLAR_THREADS=auto`), and the worker count must be identical on every PE, which a per-PE share
@@ -308,8 +401,10 @@ impl UcxWorld {
             .map(|_| context.create_worker().unwrap())
             .collect::<Vec<_>>();
         let worker = workers[0].clone();
+        clock.mark("ucp_init");
 
         let all_addresses = Worker::exchange_addresses(&workers, my_pmi.clone()).unwrap();
+        clock.mark("addr_exchange");
         // UCX-TLS1: a peer that no enabled transport can reach (e.g. `UCX_TLS=rc_verbs` alone) used to panic here with a bare
         // `Err(Unreachable)`; name the peer, the status and the UCX settings instead.
         let my_rank = my_pmi.rank();
@@ -342,6 +437,7 @@ impl UcxWorld {
             })
             .collect::<Vec<_>>();
         drop(workers);
+        clock.mark("ep_create");
         let shard0 = shards.remove(0);
         let endpoints = shard0.endpoints;
         let extra_shards = Arc::new(shards);
@@ -388,9 +484,19 @@ impl UcxWorld {
             remote_keys.clone(),
         )
         .unwrap();
+        clock.mark("key_exchange");
 
-        Self::warmup_peer_puts(&worker, &extra_shards, &exchange_buffer, my_pe, num_pes);
-        Self::warmup_peer_atomics(&worker, &extra_shards, &exchange_buffer, my_pe, num_pes);
+        // UCX-EP1: `LAMELLAR_UCX_WARMUP=0` skips both warm-ups (diagnostic: does UCX still need them?). The progressing
+        // barrier below stays, so the next PMI fence cannot strand a peer's operation that needs this PE's progress.
+        let warmup = crate::env_var::ucx_warmup_enabled();
+        if warmup {
+            Self::warmup_peer_puts(&worker, &extra_shards, &exchange_buffer, my_pe, num_pes);
+        }
+        clock.mark("warmup_put");
+        if warmup {
+            Self::warmup_peer_atomics(&worker, &extra_shards, &exchange_buffer, my_pe, num_pes);
+        }
+        clock.mark("warmup_amo");
         // With CPU-executed atomics the TARGET applies the warm-up atomics, so a PE that has finished its own and entered the
         // next blocking PMI fence can no longer serve a peer's atomic, and that peer spins in `warmup_flush_all` forever. Keep
         // progressing until every PE has finished its warm-up.
@@ -406,6 +512,7 @@ impl UcxWorld {
         // `warmup_flush_all` while its peers sat in the next PMI fence. Running the barrier with progress always costs
         // one helper thread at start-up and is correct in every mode.
         Self::progress_through_barrier(&worker, &extra_shards, &my_pmi);
+        clock.mark("warmup_barrier");
 
         let barrier_buffer = Self::initial_alloc(
             false,
@@ -428,6 +535,7 @@ impl UcxWorld {
         .unwrap();
 
         // Self::warmup_peer_puts( &worker, &barrier_buffer, my_pe, num_pes);
+        clock.mark("key_exchange2");
 
         let mut world = UcxWorld {
             pmi: my_pmi.clone(),
@@ -459,6 +567,7 @@ impl UcxWorld {
         my_pmi
             .barrier(false)
             .expect("Failed to perform barrier after initial allocations");
+        clock.mark("pmi_barrier");
 
         let mut ucc_alloc = world.alloc(
             config().ucc_oob_init_buffer_size * world.num_pes,
@@ -491,6 +600,13 @@ impl UcxWorld {
 
         world.ucc_context = Some(ucc_context);
         world.ucc_world_team = Some(Arc::new(ucc_world_team));
+        clock.mark("ucc_setup");
+        if clock.on {
+            // one more barrier, so the slowest PE's arrival shows up as this phase on the others
+            world.barrier();
+            clock.mark("final_barrier");
+            clock.report(&my_pmi, world.extra_shards.len() + 1, warmup);
+        }
         world
     }
 
