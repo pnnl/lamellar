@@ -362,10 +362,10 @@ lamellar-libfabric-src = { path = "../communication_frameworks/libfabric-src" }
 # wrapper in communication_frameworks/libfabric. Remove this line once lamellar-libfabric 0.1.3 is published and the
 # lamellar-libfabric dependency above points at it.
 lamellar-libfabric = { path = "../communication_frameworks/libfabric" }
-# pmi: the leak fixes (PMIx get/put free the values and key strings PMIx hands back or copies; PMI-1/PMI-2 free their
-# key strings) are not on crates.io yet (crates.io has pmi 0.1.3, the same code without them), so builds inside this
-# checkout use the pmi in process_management/pmi. Remove this line once pmi 0.1.4 is published and the pmi dependency
-# above points at it.
+# pmi: the in-repo pmi 0.1.4 carries the leak fixes (PMI-LEAK1: PMIx get/put free the values and key strings PMIx
+# hands back or copies; PMI-1/PMI-2 free their key strings) and the PMI-1 job-id fix (PMI-JOBID1). crates.io has pmi
+# 0.1.3, without either, so builds inside this checkout use process_management/pmi. Remove this line once pmi 0.1.4 is
+# published and the pmi dependency above points at it.
 pmi = { path = "../process_management/pmi" }
 
 # --- Variant A: GitHub-hosted lamellar-repo (works from any checkout) ---
@@ -664,6 +664,10 @@ name = "empty_local_load_test"
 path = "tests/array/atomic_ops/empty_local_load_test.rs"
 
 [[example]]
+name = "batch_load_local_test"
+path = "tests/array/batch_load_local_test.rs"
+
+[[example]]
 name = "swap_test"
 path = "tests/array/atomic_ops/swap_test.rs"
 
@@ -758,6 +762,10 @@ path = "tests/array/collective/xor_all_test.rs"
 [[example]]
 name = "gather_all_test"
 path = "tests/array/collective/gather_all_test.rs"
+
+[[example]]
+name = "gather_uneven_test"
+path = "tests/array/collective/gather_uneven_test.rs"
 
 [[example]]
 name = "alltoall_test"

@@ -43,6 +43,16 @@ pub(crate) struct TaskGroupAmHandleInner {
     // pending_reqs: Arc<Mutex<HashSet<usize>>>,
 }
 
+impl Drop for TaskGroupAmHandleInner {
+    fn drop(&mut self) {
+        // AMH-DROP1: results that arrived for handles that were dropped first while other handles of the group were
+        // still held (`user_held` was true, so they were stored) still hold the references counted for their Darcs
+        for (_, data) in self.data.get_mut().drain() {
+            data.release_unclaimed();
+        }
+    }
+}
+
 /// A handle for a single-PE active message launched within a [`LamellarTaskGroup`].
 ///
 /// Returned by [`LamellarTaskGroup::exec_am_pe`] (via the [`ActiveMessaging`] impl on `LamellarTaskGroup`).
@@ -56,6 +66,8 @@ pub struct TaskGroupAmHandle<T: AmDist> {
     inner: Arc<TaskGroupAmHandleInner>,
     am: Option<(Am, usize)>,
     sub_id: usize,
+    // the result was taken from `inner.data` (AMH-DROP1: a launched handle dropped before that gives it back)
+    taken: bool,
     _phantom: std::marker::PhantomData<T>,
 }
 
@@ -64,6 +76,13 @@ impl<T: AmDist> PinnedDrop for TaskGroupAmHandle<T> {
     fn drop(self: Pin<&mut Self>) {
         if self.am.is_some() {
             RuntimeWarning::DroppedHandle("an TaskGroupAmHandle").print();
+        } else if !self.taken {
+            // AMH-DROP1: launched, and its result never taken. If it has arrived it would stay in the task group's map
+            // until the group is dropped, holding the references counted for its Darcs; give them back now.
+            let data = self.inner.data.lock().remove(&self.sub_id);
+            if let Some(data) = data {
+                data.release_unclaimed();
+            }
         }
         self.inner.cnt.fetch_sub(1, Ordering::SeqCst);
     }
@@ -251,6 +270,7 @@ impl<T: AmDist> LamellarRequest for TaskGroupAmHandle<T> {
                 res = self.inner.data.lock().remove(&self.sub_id);
             }
         });
+        self.taken = true;
         self.process_result(res.expect("result should exist"))
     }
 
@@ -296,6 +316,7 @@ impl<T: AmDist> Future for TaskGroupAmHandle<T> {
         self.launch_am_if_needed();
         let mut this = self.as_mut();
         if this.ready_or_set_waker(cx.waker()) {
+            this.taken = true;
             Poll::Ready(
                 this.process_result(
                     this.inner
@@ -324,6 +345,17 @@ pub(crate) struct TaskGroupMultiAmHandleInner {
     // pending_reqs: Arc<Mutex<HashSet<usize>>>,
 }
 
+impl Drop for TaskGroupMultiAmHandleInner {
+    fn drop(&mut self) {
+        // AMH-DROP1: as for `TaskGroupAmHandleInner`
+        for (_, results) in self.data.get_mut().drain() {
+            for (_, data) in results {
+                data.release_unclaimed();
+            }
+        }
+    }
+}
+
 /// A handle for a broadcast (all-PE) active message launched within a [`LamellarTaskGroup`].
 ///
 /// Returned by [`LamellarTaskGroup::exec_am_all`] (via the [`ActiveMessaging`] impl on `LamellarTaskGroup`).
@@ -338,6 +370,8 @@ pub struct TaskGroupMultiAmHandle<T: AmDist> {
     inner: Arc<TaskGroupMultiAmHandleInner>,
     am: Option<(Am, usize)>,
     sub_id: usize,
+    // the results were taken from `inner.data` (AMH-DROP1: a launched handle dropped before that gives them back)
+    taken: bool,
     _phantom: std::marker::PhantomData<T>,
 }
 
@@ -346,6 +380,12 @@ impl<T: AmDist> PinnedDrop for TaskGroupMultiAmHandle<T> {
     fn drop(self: Pin<&mut Self>) {
         if self.am.is_some() {
             RuntimeWarning::DroppedHandle("an TaskGroupMultiAmHandle").print();
+        } else if !self.taken {
+            // AMH-DROP1: as for `TaskGroupAmHandle`, for the replies that have arrived
+            let data = self.inner.data.lock().remove(&self.sub_id);
+            for (_, data) in data.into_iter().flatten() {
+                data.release_unclaimed();
+            }
         }
         self.inner.cnt.fetch_sub(1, Ordering::SeqCst);
     }
@@ -566,6 +606,7 @@ impl<T: AmDist> LamellarRequest for TaskGroupMultiAmHandle<T> {
                 self.inner.scheduler.exec_task();
             }
         });
+        self.taken = true;
         let mut sub_id_map = self
             .inner
             .data
@@ -636,6 +677,7 @@ impl<T: AmDist> Future for TaskGroupMultiAmHandle<T> {
         self.launch_am_if_needed();
         let mut this = self.as_mut();
         if this.ready_or_set_waker(cx.waker()) {
+            this.taken = true;
             let mut sub_id_map = this
                 .inner
                 .data
@@ -1270,6 +1312,7 @@ impl LamellarTaskGroup {
             inner: self.multi_req.clone(),
             am: Some((Am::All(req_data, func), self.team.num_pes)),
             sub_id: req_id.sub_id,
+            taken: false,
             _phantom: PhantomData,
         }
     }
@@ -1314,6 +1357,7 @@ impl LamellarTaskGroup {
             inner: self.req.clone(),
             am: Some((Am::Remote(req_data, func), 1)),
             sub_id: req_id.sub_id,
+            taken: false,
             _phantom: PhantomData,
         }
     }
@@ -1417,6 +1461,7 @@ impl LamellarTaskGroup {
             inner: self.multi_req.clone(),
             am: None,
             sub_id: req_id.sub_id,
+            taken: false,
             _phantom: PhantomData,
         }
     }
@@ -1462,6 +1507,7 @@ impl LamellarTaskGroup {
             inner: self.req.clone(),
             am: None,
             sub_id: req_id.sub_id,
+            taken: false,
             _phantom: PhantomData,
         }
     }

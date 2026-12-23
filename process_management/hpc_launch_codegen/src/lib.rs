@@ -340,7 +340,7 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                     .find_map(|v| std::env::var(v).ok().and_then(|s| s.parse().ok()))
                     .unwrap_or(1)
                     .max(1);
-                Some((p + alloc_nodes - 1) / alloc_nodes)
+                Some(p.div_ceil(alloc_nodes))
             }
             _ => pes_per_node,
         }
@@ -566,9 +566,9 @@ pub fn launch_block(cfg: &LaunchConfig, ret: Option<TokenStream>) -> TokenStream
                     }
                     (Some(n), Some(p), Some(ppn))
                 }
-                (None, Some(p), Some(ppn)) if ppn > 0 => (Some((p + ppn - 1) / ppn), Some(p), Some(ppn)),
+                (None, Some(p), Some(ppn)) if ppn > 0 => (Some(p.div_ceil(ppn)), Some(p), Some(ppn)),
                 (Some(n), None, Some(ppn)) if n > 0 => (Some(n), Some(n * ppn), Some(ppn)),
-                (Some(n), Some(p), None) if n > 0 => (Some(n), Some(p), Some((p + n - 1) / n)),
+                (Some(n), Some(p), None) if n > 0 => (Some(n), Some(p), Some(p.div_ceil(n))),
                 other => other,
             };
 

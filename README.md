@@ -133,7 +133,9 @@ Measured comparisons (latency, atomics, collectives, 2 and 4 nodes) are in
 ### Tuning in brief
 
 - **Worker threads.** `LAMELLAR_THREADS` sets the threads per PE, counting the PE's main thread. On our test
-  nodes, 4 threads per PE did best. Keep PEs × threads at or below the node's physical cores.
+  nodes, 4 threads per PE did best. Keep PEs × threads at or below the node's physical cores. With
+  `LAMELLAR_THREADS=1` there is no worker thread: active messages sent to a PE run only while its main thread
+  is inside a blocking call (`block()`, `wait_all`, `barrier`, ...).
 - **Process binding.** Let Lamellar place the PEs: when you start `prterun` yourself, pass `--bind-to none`
   (with `srun`, `--cpu-bind=none`); the built-in launchers already do. Otherwise give each PE as many cores as
   it has threads: `--map-by ppr:N:node:PE=<threads> --bind-to core`. A launcher's default binding can put

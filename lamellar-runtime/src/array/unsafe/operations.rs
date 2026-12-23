@@ -381,11 +381,85 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         index: impl OpInput<'a, usize>,
         byte_array: LamellarByteArray,
     ) -> ArrayFetchBatchOpHandle<T> {
+        let (indices, i_len) = index.as_op_input();
+        self.initiate_batch_load_inner(indices, i_len, byte_array)
+    }
+
+    // `batch_load` (LI-07): as `initiate_batch_load`, but on an UnsafeArray or a ReadOnlyArray, when every index is on
+    // this PE, the values are copied straight out of the local data instead of being sent to this PE as op AMs and
+    // read back through a result region. Those two array kinds read their local elements without atomics or locks in
+    // the op AM too, so the copy reads the same elements the same way; it only reads them at the call rather than when
+    // the AM runs, which the handle's contract (the load happens some time before the handle completes) allows.
+    // The other kinds (atomic and lock arrays) keep the AM path, which takes their atomics or locks.
+    // Not used for the single-element `load`: its handle conversion expects one request in the batch handle.
+    pub(crate) fn initiate_batch_load_local_fast<'a>(
+        &self,
+        index: impl OpInput<'a, usize>,
+        byte_array: LamellarByteArray,
+    ) -> ArrayFetchBatchOpHandle<T> {
+        let (mut indices, i_len) = index.as_op_input();
+        if matches!(
+            byte_array,
+            LamellarByteArray::UnsafeArray(_) | LamellarByteArray::ReadOnlyArray(_)
+        ) && let Some(vals) = self.local_batch_load(&mut indices, i_len)
+        {
+            return ArrayFetchBatchOpHandle::new_ready(byte_array, vals);
+        }
+        self.initiate_batch_load_inner(indices, i_len, byte_array)
+    }
+
+    // The values at `indices` if every one of them is a valid index stored on this PE, else `None` (nothing is read
+    // then; the caller takes the AM path, which also reports an out-of-bounds index as before).
+    // An index input given as an array's local data is copied into a `Vec` first (the AM path copies it the same
+    // way, with `to_vec`, before it reads it), so the fallback sees the same indices.
+    fn local_batch_load(
+        &self,
+        indices: &mut [OpInputEnum<'_, usize>],
+        i_len: usize,
+    ) -> Option<Vec<T>> {
+        if i_len == 0 {
+            return None;
+        }
+        let my_pe = self.inner.data.my_pe;
+        let mut offsets = Vec::with_capacity(i_len);
+        for chunk in indices.iter_mut() {
+            if !matches!(
+                chunk,
+                OpInputEnum::Val(_) | OpInputEnum::Slice(_) | OpInputEnum::Vec(_)
+            ) {
+                let owned = std::mem::replace(chunk, OpInputEnum::Vec(Vec::new()));
+                *chunk = OpInputEnum::Vec(owned.to_vec());
+            }
+            let idxs: &[usize] = match chunk {
+                OpInputEnum::Val(v) => std::slice::from_ref(v),
+                OpInputEnum::Slice(s) => s,
+                OpInputEnum::Vec(v) => v,
+                _ => unreachable!("converted to a Vec above"),
+            };
+            for idx in idxs {
+                match self.pe_and_offset_for_global_index(*idx) {
+                    Some((pe, offset)) if pe == my_pe => offsets.push(offset),
+                    _ => return None,
+                }
+            }
+        }
+        // SAFETY: the same unsynchronized read of this PE's local elements that the op AM for an UnsafeArray or a
+        // ReadOnlyArray does (`local_data().local_load`): for an UnsafeArray the caller of the unsafe `batch_load`
+        // guarantees no conflicting writes, and a ReadOnlyArray is never written. The slice is dropped before return.
+        let local = unsafe { self.local_data() };
+        Some(offsets.into_iter().map(|o| local[o]).collect())
+    }
+
+    fn initiate_batch_load_inner(
+        &self,
+        indices: Vec<OpInputEnum<'_, usize>>,
+        i_len: usize,
+        byte_array: LamellarByteArray,
+    ) -> ArrayFetchBatchOpHandle<T> {
         let op = ArrayOpCmd::Load;
         if let LamellarByteArray::NetworkAtomicArray(_) = &byte_array {
             crate::array::network_atomic::operations::check_network_atomic_cmd(self, &op);
         }
-        let (indices, i_len) = index.as_op_input();
         let res: VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)> = if i_len == 0 {
             VecDeque::new()
         } else {

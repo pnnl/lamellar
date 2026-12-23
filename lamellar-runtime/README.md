@@ -678,7 +678,7 @@ fn main(){
 Please see [env_var.rs] for a description of available environment variables.
 
 Commonly used variables include:
- - `LAMELLAR_THREADS` - The number of worker threads used within a lamellar PE, defaults to [std::thread::available_parallelism] if available or else 4
+ - `LAMELLAR_THREADS` - The number of threads used within a lamellar PE, counting the main thread (so `4` is the main thread plus 3 workers), defaults to [std::thread::available_parallelism] if available or else 4. With `1` there is no worker thread: active messages sent to the PE run only while its main thread is inside a blocking call (`block()`, `block_on`, `wait_all`, `barrier`, ...), so a PE busy computing does not serve other PEs until it blocks.
  - `LAMELLAR_BACKEND` - the backend used during execution. Note that if a backend is explicitly set in the world builder, this variable is ignored.
      - possible values
          - `local` -- default

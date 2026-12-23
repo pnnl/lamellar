@@ -56,6 +56,17 @@ impl std::fmt::Debug for AmHandleInner {
 // checking `ready`, but it is never called. No two threads access the Cell at the same time.
 unsafe impl Sync for AmHandleInner {}
 
+impl Drop for AmHandleInner {
+    fn drop(&mut self) {
+        // AMH-DROP1: a result that arrived while the handle was held, but that the handle never took (it was dropped
+        // after the result came and before it was polled again), still holds the references the sender counted for
+        // the Darcs in it. The last `Arc` is gone, so nothing else can reach `data`.
+        if let Some(data) = self.data.get_mut().take() {
+            data.release_unclaimed();
+        }
+    }
+}
+
 impl LamellarRequestAddResult for AmHandleInner {
     fn user_held(&self) -> bool {
         self.user_handle.load(Ordering::SeqCst) > 0
@@ -516,6 +527,15 @@ pub(crate) struct MultiAmHandleInner {
     pub(crate) tg_counters: Option<Arc<AMCounters>>,
     pub(crate) scheduler: Arc<Scheduler>,
     pub(crate) user_handle: AtomicU8, //we can use this flag to optimize what happens when the request returns
+}
+
+impl Drop for MultiAmHandleInner {
+    fn drop(&mut self) {
+        // AMH-DROP1: the results that arrived while the handle was held but were never taken (see `AmHandleInner`)
+        for (_, data) in self.data.get_mut().drain() {
+            data.release_unclaimed();
+        }
+    }
 }
 
 /// A handle to an active messaging request that executes on multiple PEs, returned from a call to [exec_am_all][crate::ActiveMessaging::exec_am_all] or `spawn_am_all`

@@ -1642,6 +1642,11 @@ impl<T: Dist> UnsafeArray<T> {
     /// data from all PEs is concatenated and every PE receives the full result.
     /// Returns an `ArrayCollectiveAllGatherHandle` that must be `spawn()`ed or `block()`ed.
     ///
+    /// Every PE must pass the same `len`. On an array whose PEs hold different numbers of elements (a `Block` or
+    /// `Cyclic` array whose length is not a multiple of the number of PEs), `num_elems_local()` differs between PEs,
+    /// so it is not a valid `len` there; on such an array the gather checks the lengths and panics on every PE when
+    /// they differ.
+    ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length.
@@ -1655,10 +1660,10 @@ impl<T: Dist> UnsafeArray<T> {
     /// let world = LamellarWorldBuilder::new().build();
     /// let array: UnsafeArray<usize> = UnsafeArray::new(&world, world.num_pes(), Distribution::Block).block();
     /// world.barrier();
-    /// let _result = unsafe { array.gather_all(0, array.num_elems_local()) }.block();
+    /// let _result = unsafe { array.gather_all(0, 1) }.block();
     ///```
     pub unsafe fn gather_all(&self, index: usize, len: usize) -> ArrayCollectiveAllGatherHandle<T> {
-        let req = self.region_collective().gather_all(index, len);
+        let req = self.gather_collective().gather_all(index, len);
 
         ArrayCollectiveAllGatherHandle {
             array: self.as_lamellar_byte_array(),
@@ -1677,6 +1682,11 @@ impl<T: Dist> UnsafeArray<T> {
     /// caller-supplied [`LamellarBuffer`] instead of allocating one internally.
     /// Returns an `ArrayCollectiveAllGatherIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
+    /// Every PE must pass the same `len`. On an array whose PEs hold different numbers of elements (a `Block` or
+    /// `Cyclic` array whose length is not a multiple of the number of PEs), `num_elems_local()` differs between PEs,
+    /// so it is not a valid `len` there; on such an array the gather checks the lengths and panics on every PE when
+    /// they differ.
+    ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length. `buffer` must
@@ -1693,7 +1703,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// let array: UnsafeArray<usize> = UnsafeArray::new(&world, world.num_pes(), Distribution::Block).block();
     /// world.barrier();
     /// let buf = world.alloc_one_sided_mem_region::<usize>(world.num_pes());
-    /// let _result = unsafe { array.gather_all_into_buffer(0, array.num_elems_local(), buf.into()) }.block();
+    /// let _result = unsafe { array.gather_all_into_buffer(0, 1, buf.into()) }.block();
     ///```
     pub unsafe fn gather_all_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
@@ -1702,7 +1712,7 @@ impl<T: Dist> UnsafeArray<T> {
         buffer: LamellarBuffer<T, B>,
     ) -> ArrayCollectiveAllGatherIntoBufferHandle<T, B> {
         let req = self
-            .region_collective()
+            .gather_collective()
             .gather_all_into_buffer(index, len, buffer);
 
         ArrayCollectiveAllGatherIntoBufferHandle {
@@ -1722,6 +1732,11 @@ impl<T: Dist> UnsafeArray<T> {
     /// data is concatenated and delivered only to the designated root PE `pe`.
     /// Returns an `ArrayCollectiveGatherHandle` that must be `spawn()`ed or `block()`ed.
     ///
+    /// Every PE must pass the same `len`. On an array whose PEs hold different numbers of elements (a `Block` or
+    /// `Cyclic` array whose length is not a multiple of the number of PEs), `num_elems_local()` differs between PEs,
+    /// so it is not a valid `len` there; on such an array the gather checks the lengths and panics on every PE when
+    /// they differ.
+    ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length. `pe` must be
@@ -1736,7 +1751,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// let world = LamellarWorldBuilder::new().build();
     /// let array: UnsafeArray<usize> = UnsafeArray::new(&world, world.num_pes(), Distribution::Block).block();
     /// world.barrier();
-    /// let _result = unsafe { array.gather_at_pe(0, array.num_elems_local(), 0) }.block();
+    /// let _result = unsafe { array.gather_at_pe(0, 1, 0) }.block();
     ///```
     pub unsafe fn gather_at_pe(
         &self,
@@ -1744,7 +1759,7 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         pe: usize,
     ) -> ArrayCollectiveGatherHandle<T> {
-        let req = self.region_collective().gather(index, len, pe);
+        let req = self.gather_collective().gather(index, len, pe);
 
         ArrayCollectiveGatherHandle {
             array: self.as_lamellar_byte_array(),
@@ -1763,6 +1778,11 @@ impl<T: Dist> UnsafeArray<T> {
     /// caller-supplied `dst: RootOrLamellarBuffer`. The root PE is encoded in the `dst` value.
     /// Returns an `ArrayCollectiveGatherIntoBufferHandle` that must be `spawn()`ed or `block()`ed.
     ///
+    /// Every PE must pass the same `len`. On an array whose PEs hold different numbers of elements (a `Block` or
+    /// `Cyclic` array whose length is not a multiple of the number of PEs), `num_elems_local()` differs between PEs,
+    /// so it is not a valid `len` there; on such an array the gather checks the lengths and panics on every PE when
+    /// they differ.
+    ///
     /// # Safety
     /// `UnsafeArray` does not enforce mutual exclusion; concurrent access to the same elements is
     /// undefined behavior. `index + len` must not exceed the local segment length. `dst` must be
@@ -1779,7 +1799,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// let array: UnsafeArray<usize> = UnsafeArray::new(&world, world.num_pes(), Distribution::Block).block();
     /// world.barrier();
     /// let buf = world.alloc_one_sided_mem_region::<usize>(world.num_pes());
-    /// let _result = unsafe { array.gather_at_pe_into_buffer(0, array.num_elems_local(), RootOrLamellarBuffer::Root(buf.into())) }.block();
+    /// let _result = unsafe { array.gather_at_pe_into_buffer(0, 1, RootOrLamellarBuffer::Root(buf.into())) }.block();
     ///```
     pub unsafe fn gather_at_pe_into_buffer<B: AsLamellarBuffer<T>>(
         &self,
@@ -1787,7 +1807,7 @@ impl<T: Dist> UnsafeArray<T> {
         len: usize,
         dst: RootOrLamellarBuffer<T, B>,
     ) -> ArrayCollectiveGatherIntoBufferHandle<T, B> {
-        let req = self.region_collective().gather_into_buffer(index, len, dst);
+        let req = self.gather_collective().gather_into_buffer(index, len, dst);
 
         ArrayCollectiveGatherIntoBufferHandle {
             array: self.as_lamellar_byte_array(),

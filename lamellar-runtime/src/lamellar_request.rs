@@ -12,6 +12,28 @@ pub(crate) enum InternalResult {
     Unit,
 }
 
+impl InternalResult {
+    /// Gives back the references the sender counted for the Darcs serialized in a result nobody will decode: the
+    /// handle was dropped before the result arrived, or (AMH-DROP1) after it arrived but before it was polled. Without
+    /// this the Darcs' drops never finish on the PEs that own them.
+    pub(crate) fn release_unclaimed(self) {
+        if let InternalResult::NewRemote(_, darcs) = self {
+            // the sender counted a reference for every Darc in the result: give each back
+            for darc in darcs {
+                match darc {
+                    RemotePtr::NetworkDarc(darc) => {
+                        darc.release_unclaimed();
+                    }
+                    RemotePtr::NetMemRegionHandle(_mr) => {
+                        // let temp: Arc<MemRegionHandleInner> = mr.into();
+                        // temp.local_ref.fetch_add(1, Ordering::SeqCst);
+                    }
+                }
+            }
+        }
+    }
+}
+
 // #[enum_dispatch]
 pub(crate) trait LamellarRequest: Future {
     fn launch(&mut self);
@@ -70,20 +92,7 @@ impl LamellarRequestResult {
             added = true;
         } else {
             // if the user dropped the handle we still need to handle if Darcs are returned
-            if let InternalResult::NewRemote(_, darcs) = data {
-                // the sender counted a reference for every Darc in the result: give each back
-                for darc in darcs {
-                    match darc {
-                        RemotePtr::NetworkDarc(darc) => {
-                            darc.release_unclaimed();
-                        }
-                        RemotePtr::NetMemRegionHandle(_mr) => {
-                            // let temp: Arc<MemRegionHandleInner> = mr.into();
-                            // temp.local_ref.fetch_add(1, Ordering::SeqCst);
-                        }
-                    }
-                }
-            }
+            data.release_unclaimed();
         }
         req.update_counters(sub_id);
         added

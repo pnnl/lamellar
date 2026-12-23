@@ -19,6 +19,8 @@
 # run the script directly in the batch script (not under a single-task `srun`).
 set -u
 
+# the script's own path, absolute, before the cd below (`--help` reads its header; a relative $0 stops resolving)
+SELF="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")" || exit 2
 cd "$(dirname "$0")/.." || exit 2   # lamellar-runtime/
 
 # name  group  command (run with bash -e from lamellar-runtime/)
@@ -35,7 +37,7 @@ STEPS=(
   # Its 4-PE shmem-dist-emu case (8 executor threads) still does on 4 cores, so it is left to the cluster runs.
   # LAMELLAR_BACKEND=shmem is what lamellar_main picks anyway with no network backend compiled in; set, it does not
   # say so on stderr (barrier_turn_wait asserts an empty stderr).
-  "runtime-launched|runtime-tests|LAMELLAR_BACKEND=shmem cargo test --profile release-dev --test panic_recovery --test foreign_thread --test one_sided_adapters --test weak_darc_wait_all --test darc_drop_inflight --test darc_am_return --test darc_drop_stall --test darc_upgrade_drop --test barrier_turn_wait --test rdma_local_mr -- --skip one_sided_adapters_shmem_dist_emu_4_pes"
+  "runtime-launched|runtime-tests|LAMELLAR_BACKEND=shmem cargo test --profile release-dev --test panic_recovery --test foreign_thread --test one_sided_adapters --test weak_darc_wait_all --test darc_drop_inflight --test darc_am_return --test darc_drop_stall --test darc_upgrade_drop --test barrier_turn_wait --test rdma_local_mr --test gather_uneven -- --skip one_sided_adapters_shmem_dist_emu_4_pes"
   "lint|lint|cd impl && cargo clippy --all-features --tests -- -D warnings"
   "doc|doc|RUSTDOCFLAGS='-D warnings' cargo doc --no-deps --lib"
   "clippy-ratchet|clippy-ratchet|cargo check --lib && { cargo clippy --lib --message-format=json > \"\$RUN_LOCAL_TMP/clippy.json\" || true; } && python3 ci/clippy-ratchet.py \"\$RUN_LOCAL_TMP/clippy.json\" --check ci/clippy-baseline.json"
@@ -54,7 +56,7 @@ STEPS=(
   "solvers|solvers|../lamellar-solvers/ci/local-checks.sh"
 )
 
-usage() { sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,17p' "$SELF" | sed 's/^# \{0,1\}//'; }
 
 ONLY=() SKIP=()
 while [ $# -gt 0 ]; do

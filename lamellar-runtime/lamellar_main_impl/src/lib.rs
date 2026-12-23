@@ -230,7 +230,19 @@ pub fn main(_args: TokenStream, item: TokenStream) -> TokenStream {
         body: build_timed_body(&func.block.stmts),
         post,
     };
-    TokenStream::from(codegen::expand_main(&cfg, &func, body))
+    let expanded = codegen::expand_main(&cfg, &func, body);
+    // LI-01: the launcher code hpc_launch_codegen 0.1.1 generates divides rounding up as `(p + n - 1) / n`, which
+    // `clippy::manual_div_ceil` reports in the user's crate (the code carries the user's spans). The generated code is
+    // not the user's to change, so the lint is allowed on the generated `main` (the in-repo codegen uses `div_ceil`
+    // from its next release on).
+    match syn::parse2::<ItemFn>(expanded.clone()) {
+        Ok(mut item) => {
+            item.attrs
+                .push(syn::parse_quote! { #[allow(clippy::manual_div_ceil)] });
+            TokenStream::from(quote! { #item })
+        }
+        Err(_) => TokenStream::from(expanded),
+    }
 }
 
 #[proc_macro_attribute]

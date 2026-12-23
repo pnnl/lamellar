@@ -741,6 +741,15 @@ impl<T: Dist + 'static> UnsafeArray<T> {
         )
     }
 
+    // `region_collective` for the gathers, which every PE may call with a different length: on an array whose PEs hold
+    // different numbers of elements they run as the put/get algorithms, which check that the lengths agree (LI-08).
+    pub(crate) fn gather_collective(
+        &self,
+    ) -> crate::memregion::collective_manual::RegionCollective<T> {
+        self.region_collective()
+            .with_uneven_counts(self.inner.local_counts_differ())
+    }
+
     pub(crate) fn world_pe(&self, team_pe: usize) -> usize {
         let team = &self.inner.data.team;
         if team.num_pes == team.num_world_pes {
@@ -2547,6 +2556,12 @@ impl UnsafeArrayInner {
     // //#[tracing::instrument(skip_all, level = "debug")]
     pub(crate) fn num_elems_local(&self) -> usize {
         self.num_elems_pe(self.data.my_pe)
+    }
+
+    /// Whether the PEs of this (sub-)array hold different numbers of elements (LI-08).
+    pub(crate) fn local_counts_differ(&self) -> bool {
+        let first = self.num_elems_pe(0);
+        (1..self.data.num_pes).any(|pe| self.num_elems_pe(pe) != first)
     }
 
     /// The number of elements in this PE's physical allocation, which is the same on every PE and does not

@@ -204,30 +204,7 @@ impl Pmi1 {
     }
 
     fn job_manager_job_id_env() -> Option<String> {
-        const VARS: &[&str] = &[
-            "PMI_JOBID",
-            "PMI_ID",
-            "PMI2_JOBID",
-            "PMIX_JOBID",
-            "PMIX_APPNUM",
-            "SLURM_JOB_ID",
-            "PBS_JOBID",
-            "LSB_JOBID",
-            "COBALT_JOBID",
-            "ALPS_JOB_ID",
-            "JSRUN_JOBID",
-            "JOB_ID",
-        ];
-
-        for &var in VARS {
-            if let Ok(val) = env::var(var) {
-                if !val.is_empty() {
-                    return Some(val);
-                }
-            }
-        }
-
-        None
+        job_id_from_env(&|var| env::var(var).ok())
     }
 
     fn get_singleton(&self, key: &str) -> Result<Vec<u8>, crate::pmi::PmiError> {
@@ -505,5 +482,70 @@ impl PmiError {
         };
 
         Self { c_err, kind }
+    }
+}
+
+/// Job-manager variables that name the whole job, in the order `job_id_str` tries them. Every rank of a job must see the
+/// same value. Not in the list: `PMI_ID`, a per-rank id on the launchers that set it (MPICH-style), with which the ranks
+/// would disagree on the job id, and `PMIX_APPNUM`, the application's index within the job (0 for most jobs), which
+/// is the same for every job.
+const JOB_ID_VARS: &[&str] = &[
+    "PMI_JOBID",
+    "PMI2_JOBID",
+    "PMIX_JOBID",
+    "SLURM_JOB_ID",
+    "PBS_JOBID",
+    "LSB_JOBID",
+    "COBALT_JOBID",
+    "ALPS_JOB_ID",
+    "JSRUN_JOBID",
+    "JOB_ID",
+];
+
+/// The first non-empty [`JOB_ID_VARS`] value; `env` reads a variable.
+fn job_id_from_env(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    JOB_ID_VARS
+        .iter()
+        .find_map(|var| env(var).filter(|val| !val.is_empty()))
+}
+
+#[cfg(test)]
+mod job_id_env_tests {
+    use super::job_id_from_env;
+
+    fn with(vars: &[(&str, &str)]) -> Option<String> {
+        job_id_from_env(&|k| {
+            vars.iter()
+                .find(|(n, _)| *n == k)
+                .map(|(_, v)| v.to_string())
+        })
+    }
+
+    #[test]
+    fn per_rank_and_app_index_vars_are_not_job_ids() {
+        // PMI_ID differs between ranks and PMIX_APPNUM is 0 for every job: neither may become the job id
+        assert_eq!(with(&[("PMI_ID", "3")]), None);
+        assert_eq!(with(&[("PMIX_APPNUM", "0")]), None);
+        assert_eq!(
+            with(&[
+                ("PMI_ID", "3"),
+                ("PMIX_APPNUM", "0"),
+                ("SLURM_JOB_ID", "77")
+            ]),
+            Some("77".to_string())
+        );
+    }
+
+    #[test]
+    fn order_and_empty_values() {
+        assert_eq!(
+            with(&[("SLURM_JOB_ID", "77"), ("PMI_JOBID", "5.1")]),
+            Some("5.1".to_string())
+        );
+        assert_eq!(
+            with(&[("PMI_JOBID", ""), ("PMIX_JOBID", "ns")]),
+            Some("ns".to_string())
+        );
+        assert_eq!(with(&[]), None);
     }
 }
