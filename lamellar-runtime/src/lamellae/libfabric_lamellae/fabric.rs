@@ -5,7 +5,7 @@ use std::{
     ops::{Range, RangeFrom, RangeFull, RangeTo},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Poll, Waker},
 };
@@ -286,20 +286,57 @@ pub(crate) mod lf_diag {
     pub(crate) static GATE_WAITS: AtomicU64 = AtomicU64::new(0);
     pub(crate) static GATE_WAIT_NS: AtomicU64 = AtomicU64::new(0);
     pub(crate) static CQ_ENTRIES: AtomicU64 = AtomicU64::new(0);
+    /// LF-GET-SMALL1: `fi_cq_read` calls that returned at least one entry.
+    pub(crate) static CQ_READS: AtomicU64 = AtomicU64::new(0);
     pub(crate) fn report(pe: usize) {
         if std::env::var_os("LAMELLAR_LF_DIAG").is_none() {
             return;
         }
         let r = |c: &AtomicU64| c.load(Ordering::Relaxed);
         eprintln!(
-            "LF_DIAG pe={pe} post_retries={} gate_closes={} gate_waits={} gate_wait_us={} cq_entries={}",
+            "LF_DIAG pe={pe} post_retries={} gate_closes={} gate_waits={} gate_wait_us={} cq_entries={} cq_reads={}",
             r(&EAGAIN),
             r(&GATE_CLOSES),
             r(&GATE_WAITS),
             r(&GATE_WAIT_NS) / 1000,
-            r(&CQ_ENTRIES)
+            r(&CQ_ENTRIES),
+            r(&CQ_READS)
         );
     }
+}
+
+/// LF-GET-SMALL1: the most CQ entries one `progress()` call reads (one `fi_cq_read`).
+const CQ_BATCH_MAX: usize = 64;
+
+/// LF-GET-SMALL1: entries per `progress()` call, `LAMELLAR_LF_CQ_BATCH` (1 to [`CQ_BATCH_MAX`], default 32; 1 is the
+/// old behaviour). Read once per process.
+fn cq_batch() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LAMELLAR_LF_CQ_BATCH")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(32)
+            .clamp(1, CQ_BATCH_MAX)
+    })
+}
+
+/// LF-GET-SMALL1: background progress passes in a row that must see no new operation before
+/// [`OptOfi::background_progress`] reads the CQ again.
+const BG_QUIET_PASSES: u32 = 4;
+
+/// LF-GET-SMALL1: the most background progress passes in a row that [`OptOfi::background_progress`] skips while
+/// this PE keeps issuing, `LAMELLAR_LF_BG_DEFER` (default 0: read the CQ on every pass, waiting for the CQ lock, as
+/// before). 0 is best at 16 and 32 nodes (k=1 8 B gets 1.96 us against 2.41 with 64 at 512 PEs; `am_latency` P2P
+/// 29.3 us against 31.3 at 256 PEs, LF-GET-SMALL1 round 2). Read once per process.
+fn bg_defer_max() -> u32 {
+    static N: OnceLock<u32> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LAMELLAR_LF_BG_DEFER")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0)
+    })
 }
 
 /// `FI_MR_RELAXED_ORDERING` (rdma/fi_domain.h, libfabric 1.11+); the verbs provider maps it to
@@ -655,6 +692,12 @@ pub(crate) struct CommGroup {
     deferred_len: AtomicUsize,
     /// T-23 (c): closed by a counter wait that other threads' issue starves (see [`IssueGate`]).
     issue_gate: IssueGate,
+    /// LF-GET-SMALL1: `put_cnt + get_cnt` as the last background progress pass saw it, the passes in a row that saw
+    /// it unchanged (at most [`BG_QUIET_PASSES`]), and the passes skipped in a row (see
+    /// [`OptOfi::background_progress`]).
+    bg_seen_issued: AtomicU64,
+    bg_quiet: AtomicU32,
+    bg_skips: AtomicU32,
 }
 
 unsafe impl Send for CommGroup {}
@@ -1081,39 +1124,56 @@ impl CommGroup {
 
     /// [`Self::progress`] that returns a CQ error (its text, after `Error reading CQ: `) instead of panicking (T-10).
     /// The failed op's ticket, if it has one, is marked failed either way (see [`Self::decode_cq_error`]).
+    ///
+    /// LF-GET-SMALL1: one call reads up to [`cq_batch`] entries (one `fi_cq_read`), not one. The managed ops' tickets
+    /// are reaped only by the command queue's receive loop (`background_flush`, once per pass over every PE), so with
+    /// one entry per call a PE with many gets in flight completed one get per loop pass, whatever its window.
     fn try_progress(&self) -> Result<(), String> {
-        let mut cq_entry = MaybeUninit::<libfabric_sys::fi_cq_entry>::uninit();
+        let mut cq_entries =
+            [const { MaybeUninit::<libfabric_sys::fi_cq_entry>::uninit() }; CQ_BATCH_MAX];
         let ret = unsafe {
             libfabric_sys::inlined_fi_cq_read(
                 self.cq,
-                cq_entry.as_mut_ptr().cast::<libc::c_void>(),
-                1,
+                cq_entries.as_mut_ptr().cast::<libc::c_void>(),
+                cq_batch(),
             )
         };
 
         if ret >= 0 {
-            lf_diag::CQ_ENTRIES.fetch_add(1, Ordering::Relaxed);
-            let entry = unsafe { cq_entry.assume_init() };
-            if entry.op_context.is_null() {
-                self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
-            } else {
-                let (ticket, coll) = unsafe { TicketCtx::reclaim(entry.op_context) };
-                if coll {
-                    // a ticketed collective (C1) still counts like every other collective, before its own waiter is
-                    // released
-                    self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
-                    // LF-COLLDROP1: the buffers of its dropped future, if any, can go now, but not under `self.lock`
-                    if let Some(parked) = ticket.complete_coll() {
-                        self.defer_drop(parked);
-                    }
-                } else {
-                    ticket.complete();
-                }
+            let ret = ret.cast_unsigned();
+            lf_diag::CQ_ENTRIES.fetch_add(ret as u64, Ordering::Relaxed);
+            lf_diag::CQ_READS.fetch_add(1, Ordering::Relaxed);
+            for cq_entry in &cq_entries[..ret] {
+                // SAFETY: `fi_cq_read` wrote `ret` (<= the requested count) entries at the start of the array.
+                let entry = unsafe { cq_entry.assume_init_read() };
+                self.complete_entry(entry.op_context);
             }
         } else if ret != -(libfabric_sys::FI_EAGAIN as isize) {
             return Err(format!("{} ({})", ret, self.decode_cq_error()));
         }
         Ok(())
+    }
+
+    /// Dispatches one successful CQ entry by its `op_context` (see [`Self::progress`]).
+    fn complete_entry(&self, op_context: *mut std::ffi::c_void) {
+        if op_context.is_null() {
+            self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
+        } else {
+            // SAFETY: every non-null op context is a `TicketCtx` leaked at post and reclaimed exactly once (an op has
+            // one completion, successful or failed).
+            let (ticket, coll) = unsafe { TicketCtx::reclaim(op_context) };
+            if coll {
+                // a ticketed collective (C1) still counts like every other collective, before its own waiter is
+                // released
+                self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
+                // LF-COLLDROP1: the buffers of its dropped future, if any, can go now, but not under `self.lock`
+                if let Some(parked) = ticket.complete_coll() {
+                    self.defer_drop(parked);
+                }
+            } else {
+                ticket.complete();
+            }
+        }
     }
 
     /// LF-COLLDROP1: queue `parked` for [`Self::drain_deferred`]. Called from `progress()`, under `self.lock`.
@@ -2271,6 +2331,9 @@ impl OptOfi {
             deferred: Mutex::new(Vec::new()),
             deferred_len: AtomicUsize::new(0),
             issue_gate: IssueGate::new(),
+            bg_seen_issued: AtomicU64::new(0),
+            bg_quiet: AtomicU32::new(0),
+            bg_skips: AtomicU32::new(0),
             barrier_impl: RwLock::new(BarrierImpl::Pmi(my_pmi.clone())),
         };
 
@@ -3963,6 +4026,45 @@ impl OptOfi {
         self.comm_group.progress()
     }
 
+    /// LF-GET-SMALL1: the background CQ read of the command queue's receive loop (`background_flush`), for when no
+    /// collective is in flight. Every `fi_cq_read` runs rxm's endpoint progress under the rxm endpoint mutex, which
+    /// every post (`fi_readmsg`, `fi_writemsg`, ...) also takes; a receive loop that reads the CQ on every pass while
+    /// another thread posts a burst of operations makes the two contend for that mutex, and each contended
+    /// lock/unlock is a futex system call (eu-stack: 37% of an issuing thread's time in `rxm_ep_rma_common`'s
+    /// lock/unlock at 8 B, window 32). So this pass skips the read until [`BG_QUIET_PASSES`] passes in a row have
+    /// seen no new operation of this PE, at most [`bg_defer_max`] passes in a row, and never waits for the CQ lock (a
+    /// thread holding it is progressing already). The issuer's own waits (`wait_tickets`, counter waits, EAGAIN
+    /// retries) still read the CQ themselves.
+    pub(crate) fn background_progress(&self) {
+        let cg = &self.comm_group;
+        let max = bg_defer_max();
+        if max > 0 {
+            let issued = cg
+                .put_cnt
+                .load(Ordering::Relaxed)
+                .wrapping_add(cg.get_cnt.load(Ordering::Relaxed));
+            // passes in a row that saw no new operation (a pass can be shorter than the gap between two posts of a
+            // burst, so one unchanged sample does not mean the burst is over)
+            let quiet = if cg.bg_seen_issued.swap(issued, Ordering::Relaxed) != issued {
+                cg.bg_quiet.store(0, Ordering::Relaxed);
+                0
+            } else {
+                let q = (cg.bg_quiet.load(Ordering::Relaxed) + 1).min(BG_QUIET_PASSES);
+                cg.bg_quiet.store(q, Ordering::Relaxed);
+                q
+            };
+            if quiet < BG_QUIET_PASSES && cg.bg_skips.fetch_add(1, Ordering::Relaxed) < max {
+                return;
+            }
+            cg.bg_skips.store(0, Ordering::Relaxed);
+            if let Some(_lock) = cg.lock.try_lock() {
+                cg.progress();
+            }
+        } else {
+            self.thread_progress();
+        }
+    }
+
     /// Raw PMIx_Fence teardown sync + fid closes. Runs exactly once regardless
     /// of caller (guarded by `teardown_done`). Called explicitly from
     /// LibfabricComm::drop once it has confirmed it holds the last
@@ -5537,6 +5639,47 @@ impl LibfabricAlloc {
         // Whole dst_addr is one contiguous buffer (staged as a single pool block when
         // staged), so one lookup covers every segment in every batch below.
         let local_desc = self.local_desc(dst_ptr as usize);
+        // LF-GET-SMALL1: one segment (every get up to `max_msg_size`): the iov, rma_iov and desc live on the stack
+        // instead of in three `Vec`s per get. Same message as the loop below builds for one segment. An empty
+        // destination posts nothing, as in the loop.
+        if dst_addr.is_empty() {
+            return Vec::new();
+        }
+        if dst_addr.len() <= max_msg_elems {
+            let byte_len = std::mem::size_of_val(dst_addr);
+            let iov = libfabric_sys::iovec {
+                iov_base: dst_ptr.cast::<std::ffi::c_void>(),
+                iov_len: byte_len,
+            };
+            let rma_iov = libfabric_sys::fi_rma_iov {
+                addr: remote_src_base as u64,
+                len: byte_len,
+                key: remote_key,
+            };
+            let mut desc = local_desc;
+            let ticket = Ticket::new();
+            let ctx = TicketCtx::leak(ticket.clone());
+            let msg = libfabric_sys::fi_msg_rma {
+                msg_iov: &raw const iov,
+                desc: &raw mut desc,
+                iov_count: 1,
+                addr: cg.mapped_addresses[pe],
+                rma_iov: &raw const rma_iov,
+                rma_iov_count: 1,
+                context: ctx,
+                data: 0,
+            };
+            // SAFETY: as for the loop below: `msg` and the iov, rma_iov and desc it points to outlive the call, `dst`
+            // is registered (`local_desc`) and stays valid until the ticket completes (caller's contract).
+            cg.post_ticketed(&cg.get_cnt, || unsafe {
+                libfabric_sys::inlined_fi_readmsg(
+                    cg.ep,
+                    &raw const msg,
+                    libfabric_sys::FI_COMPLETION as u64,
+                )
+            });
+            return vec![ticket];
+        }
         let mut tickets = Vec::new();
         let mut curr_idx = 0;
         while curr_idx < dst_addr.len() {
