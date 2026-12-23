@@ -112,7 +112,10 @@
 //!       two wastes nothing), `WINDOW` pieces in flight per get, each copied into the destination as soon as it lands.
 //!       With `MIN_PIECES` above 1 the piece shrinks (in powers of two, not below 1 MiB) so that a get has at least that
 //!       many pieces. Gets up to `LAMELLAR_RDMA_STAGING_MAX` are never split, so these settings do not affect them.
-//!       Defaults: `PIECE` = `LAMELLAR_RDMA_STAGING_MAX`, `WINDOW` 2, `MIN_PIECES` 1 (off).
+//!       Defaults: `PIECE` = `LAMELLAR_RDMA_STAGING_MAX`, `WINDOW` 2, `MIN_PIECES` 1 (off). The defaults are best for
+//!       one large `get_into_buffer` at a time; a program dominated by many large `get_buffer` calls from few PEs may
+//!       gain with `PIECE=4M` and `WINDOW=4` (measured 6-20% faster at 32-64 MiB per get, but 9% slower for a single
+//!       64 MiB `get_into_buffer`). With many issuing PEs per node every setting runs at line rate.
 //!       `LamellarWorldBuilder::with_rdma_staging_pieces` overrides the first two
 //! - `LAMELLAR_LF_MR_RELAXED_ORDERING` - (libfabric backend) `0`, `1` or `auto`: whether the backend registers its
 //!   memory with PCIe relaxed ordering (`FI_MR_RELAXED_ORDERING`; the verbs provider maps it to
