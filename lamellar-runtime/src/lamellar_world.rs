@@ -1106,6 +1106,36 @@ impl LamellarWorldBuilder {
     }
 
     #[doc(alias = "Collective")]
+    /// Set how the libfabric backend stages a get into an unregistered destination (such as a `Vec`) that is larger
+    /// than `LAMELLAR_RDMA_STAGING_MAX` (default 16 MiB), instead of `LAMELLAR_RDMA_STAGING_PIECE` and
+    /// `LAMELLAR_RDMA_STAGING_WINDOW` (which this overrides): pooled pieces of at most `piece_bytes` bytes (capped at
+    /// `LAMELLAR_RDMA_STAGING_MAX`), `in_flight` of them (at least 1) in flight per get. Gets up to
+    /// `LAMELLAR_RDMA_STAGING_MAX`, gets into registered memory and the other backends are not affected. The defaults
+    /// (16 MiB pieces, 2 in flight) are best for one large `get_into_buffer` at a time; many large `get_buffer` calls
+    /// from few PEs may run faster with 4 MiB pieces and 4 in flight (see the runtime's environment-variable
+    /// documentation).
+    ///
+    /// # Collective Operation
+    /// Need not be the same on every PE, but usually is.
+    ///
+    /// # Examples
+    ///
+    ///```
+    /// use lamellar::LamellarWorldBuilder;
+    ///
+    /// let builder = LamellarWorldBuilder::new()
+    ///                             .with_rdma_staging_pieces(8 << 20, 4);
+    ///```
+    pub fn with_rdma_staging_pieces(
+        mut self,
+        piece_bytes: usize,
+        in_flight: usize,
+    ) -> LamellarWorldBuilder {
+        self.overrides.rdma_staging_pieces = Some((piece_bytes, in_flight));
+        self
+    }
+
+    #[doc(alias = "Collective")]
     /// Instantiate a LamellarWorld object
     ///
     /// # Collective Operation
