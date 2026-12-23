@@ -209,7 +209,9 @@ pub fn run(comm: &mut TeamComm, args: &[String]) -> R<()> {
         .map_err(e2s)?;
     let m = match method {
         "chfsi" => Method::ChFsi(ChFsiOpts::new()),
-        "lobpcg" => Method::Lobpcg(LobpcgOpts::new()),
+        "lobpcg" => Method::Lobpcg(
+            LobpcgOpts::new().with_fused(std::env::var("S1_LOBPCG_FUSED").is_ok_and(|v| v == "1")),
+        ),
         "lanczos" => Method::Lanczos(LanczosOpts::new()),
         m => return Err(format!("method {m}: chfsi, lobpcg or lanczos")),
     };

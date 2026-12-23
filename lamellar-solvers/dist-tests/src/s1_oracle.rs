@@ -61,7 +61,8 @@ fn method_of(name: &str) -> R<Method> {
                 .ok()
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(50);
-            Method::Lobpcg(LobpcgOpts::new().with_ckpt_every(every))
+            let fused = std::env::var("S1_LOBPCG_FUSED").is_ok_and(|v| v == "1");
+            Method::Lobpcg(LobpcgOpts::new().with_ckpt_every(every).with_fused(fused))
         }
         "lanczos" => Method::Lanczos(LanczosOpts::new()),
         m => return Err(format!("method {m}: auto, chfsi, lobpcg or lanczos")),

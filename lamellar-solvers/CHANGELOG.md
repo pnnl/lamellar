@@ -30,6 +30,13 @@ preview. Its API may still change, and it is not published on crates.io until th
   preconditioner's global maximum is computed once per shift `delta` instead of every iteration, and the
   orthonormality check before the Rayleigh-Ritz and the Rayleigh-Ritz projection share one all-reduce of
   `[S^H B S ; S^H A S]` (the A-Gram is recomputed when the check re-orthogonalises).
+- `LobpcgOpts::fused` (experimental, default off; `with_fused`): 11 -> 6 all-reduces per LOBPCG iteration, with
+  different round-off. Each `orth_against` + SVQB pair becomes one all-reduce of `[X^H B Q ; Q^H B Q]` with the Gram
+  corrected to `Q^H B Q - G^H G`, and for `B = I` the second `pre_orth` pass takes its norms by Pythagoras (with an
+  all-reduce fallback on cancellation); the orthonormality check before the Rayleigh-Ritz stays. S1 oracle: all
+  cases pass; eigenvalues within 7e-10 relative of the unfused solver (3.5e-14 or less outside one case with a
+  near-zero kernel cluster), iterations 6,563 -> 6,635 in total. With the node-aware all-reduce: 4.0 -> 3.1 s at
+  512 PEs and 4.9 -> 3.4 s at 1024 PEs on ucx.
 - `comm::profile` (experimental): per-phase all-reduce counters, off unless `LAMELLAR_SOLVERS_COMM_PROFILE=1`.
 
 ### Checkpoint fix
