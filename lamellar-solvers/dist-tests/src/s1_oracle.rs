@@ -27,7 +27,7 @@ use lamellar_solvers::checkpoint::{
 use lamellar_solvers::comm::{Comm, TeamComm};
 use lamellar_solvers::eigen::{
     BlockJacobi, BlockReduction, ChFsiOpts, EigCounts, EigCursor, EigOpts, EigStep, KernelTol,
-    LanczosOpts, LobpcgOpts, Method, Problem, ResidualTol, Route, solve, solve_resumable,
+    LanczosOpts, LobpcgOpts, Method, Problem, ResidualTol, solve, solve_resumable,
 };
 use lamellar_solvers::layout::{DistOperator, Partition};
 use lamellar_solvers::linear::OpProps;
@@ -96,83 +96,23 @@ fn gather<S: Scalar>(
     }
 }
 
-/// The counters as checkpoint state entries (`s1k_*`, floats as bit patterns): [`EigCounts`] has no encoding of its
-/// own, and a cross-process resume needs every field bitwise.
+/// The counters as checkpoint state entries: [`EigCounts::entries`] as `s1k_<name> = <hex>`.
 fn counts_entries(c: &EigCounts) -> Vec<(String, String)> {
-    let u = |k: &str, v: u64| (format!("s1k_{k}"), format!("{v:x}"));
-    let f = |k: &str, v: f64| (format!("s1k_{k}"), format!("{:x}", v.to_bits()));
-    vec![
-        u("iterations", c.iterations),
-        u("restarts", c.restarts),
-        u("products_a", c.products_a),
-        u("products_b", c.products_b),
-        u("precond_applies", c.precond_applies),
-        u("tsqr_calls", c.tsqr_calls),
-        u("svqb_dropped", c.svqb_dropped),
-        u("locked", c.locked),
-        u("block", c.block),
-        u("growths", c.growths),
-        u("degree", u64::from(c.degree)),
-        f("bounds_lo", c.bounds.0),
-        f("bounds_hi", c.bounds.1),
-        u("bound_raises", c.bound_raises),
-        u("reorth", c.reorth),
-        f("delta", c.delta),
-        u("deflation_restarts", c.deflation_restarts),
-        f("max_residual", c.max_residual),
-        ("s1k_route".into(), format!("{:?}", c.route)),
-        f("ker_b_ratio", c.ker_b_ratio),
-    ]
+    c.entries()
+        .into_iter()
+        .map(|(k, v)| (format!("s1k_{k}"), format!("{v:x}")))
+        .collect()
 }
 
-/// The inverse of [`counts_entries`].
+/// The inverse of [`counts_entries`] ([`EigCounts::from_entries`] over the `s1k_` entries).
 fn counts_from(e: &[(String, String)]) -> R<EigCounts> {
-    let get = |k: &str| -> R<&str> {
-        let key = format!("s1k_{k}");
-        e.iter()
-            .find(|(a, _)| *a == key)
-            .map(|(_, v)| v.as_str())
-            .ok_or(format!("checkpoint: no {key}"))
-    };
-    let u = |k: &str| -> R<u64> { u64::from_str_radix(get(k)?, 16).map_err(e2s) };
-    let f = |k: &str| -> R<f64> { u(k).map(f64::from_bits) };
-    let mut c = EigCounts::default();
-    c.iterations = u("iterations")?;
-    c.restarts = u("restarts")?;
-    c.products_a = u("products_a")?;
-    c.products_b = u("products_b")?;
-    c.precond_applies = u("precond_applies")?;
-    c.tsqr_calls = u("tsqr_calls")?;
-    c.svqb_dropped = u("svqb_dropped")?;
-    c.locked = u("locked")?;
-    c.block = u("block")?;
-    c.growths = u("growths")?;
-    c.degree = u32::try_from(u("degree")?).map_err(e2s)?;
-    c.bounds = (f("bounds_lo")?, f("bounds_hi")?);
-    c.bound_raises = u("bound_raises")?;
-    c.reorth = u("reorth")?;
-    c.delta = f("delta")?;
-    c.deflation_restarts = u("deflation_restarts")?;
-    c.max_residual = f("max_residual")?;
-    let r = get("route")?;
-    let routes = [
-        Route::ChFsi,
-        Route::ChFsiReduced,
-        Route::Lobpcg,
-        Route::Lanczos,
-    ];
-    c.route = if r == "None" {
-        None
-    } else {
-        Some(
-            routes
-                .into_iter()
-                .find(|x| format!("{:?}", Some(*x)) == r)
-                .ok_or(format!("checkpoint: route {r}"))?,
-        )
-    };
-    c.ker_b_ratio = f("ker_b_ratio")?;
-    Ok(c)
+    let mut kv = Vec::new();
+    for (k, v) in e {
+        if let Some(name) = k.strip_prefix("s1k_") {
+            kv.push((name, u64::from_str_radix(v, 16).map_err(e2s)?));
+        }
+    }
+    EigCounts::from_entries(kv).map_err(str::to_string)
 }
 
 /// The checkpointing settings of the run (environment).
@@ -574,6 +514,7 @@ impl Driver {
             ("iterations", Json::i(ct.iterations as i64)),
             ("block", Json::i(ct.block as i64)),
             ("growths", Json::i(ct.growths as i64)),
+            ("eigh_retries", Json::i(ct.eigh_retries as i64)),
             ("bound_raises", Json::i(ct.bound_raises as i64)),
             ("tsqr_calls", Json::i(ct.tsqr_calls as i64)),
             (

@@ -15,10 +15,12 @@ pub(crate) const CLUSTER: f64 = 10.0;
 
 /// `eigh` of a replicated Hermitian `d x d` matrix (row-major): ascending values and the eigenvectors as the columns
 /// of a row-major `d x d` matrix. A non-finite input is `NonFinite` (every PE alike: the input is replicated).
+/// `retries` counts the `H + sigma I` retries (`EigCounts::eigh_retries` inside a solve).
 pub(crate) fn eigh_rep<S: Scalar, E>(
     h: &[S],
     d: usize,
     what: &'static str,
+    retries: &mut u64,
 ) -> Result<(Vec<f64>, Vec<S>), SolverError<E, EigenFailure>> {
     if !h.iter().all(|v| v.is_finite()) {
         return Err(SolverError::Method(EigenFailure::NonFinite { what }));
@@ -35,6 +37,7 @@ pub(crate) fn eigh_rep<S: Scalar, E>(
         // the values move by O(u sigma), the accuracy `eigh` gives anyway. Deterministic: every PE has the same `H`,
         // so every PE takes this path. A second failure is returned.
         Err(DenseError::Tridiag(_)) => {
+            *retries += 1;
             let sigma = (0..d)
                 .map(|r| h[r * d..(r + 1) * d].iter().map(|x| x.abs()).sum::<f64>())
                 .fold(0.0f64, f64::max);
@@ -65,7 +68,12 @@ pub(crate) fn rayleigh_ritz<S: Scalar, C: Comm + ?Sized, E>(
     let mut h = block::gram_lower(run.n, x, ax, b, run.par);
     run.allreduce_s(&mut h)?;
     let full = block::unpack_lower(&h, b);
-    let (theta, z) = eigh_rep(&full, b, "Rayleigh-Ritz matrix")?;
+    let (theta, z) = eigh_rep(
+        &full,
+        b,
+        "Rayleigh-Ritz matrix",
+        &mut run.counts.eigh_retries,
+    )?;
     block::rotate(x, b, &z, b, run.par);
     block::rotate(ax, b, &z, b, run.par);
     run.tm.rr += t.elapsed().as_secs_f64();

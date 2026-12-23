@@ -896,3 +896,52 @@ fn backward_and_absolute_tolerances_agree() {
         assert!(oa.result.residuals.iter().all(|&r| r <= 8e-10));
     }
 }
+
+/// `EigCounts::entries` / `from_entries` round-trip bitwise (floats by bits, every route); a missing name reads as 0,
+/// an unknown or repeated name is an error.
+#[test]
+fn eig_counts_entries_round_trip() {
+    use lamellar_solvers::eigen::Route;
+    for route in [
+        None,
+        Some(Route::ChFsi),
+        Some(Route::ChFsiReduced),
+        Some(Route::Lobpcg),
+        Some(Route::Lanczos),
+    ] {
+        let mut c = EigCounts::default();
+        c.iterations = 451;
+        c.restarts = 9;
+        c.products_a = 27_517;
+        c.products_b = 3;
+        c.precond_applies = 11;
+        c.tsqr_calls = 4;
+        c.svqb_dropped = 2;
+        c.locked = 16;
+        c.block = 60;
+        c.growths = 1;
+        c.degree = u32::MAX;
+        c.bounds = (-0.0, f64::MAX);
+        c.bound_raises = 5;
+        c.reorth = 6;
+        c.delta = f64::from_bits(1); // subnormal
+        c.deflation_restarts = 7;
+        c.max_residual = 1.0e-9;
+        c.route = route;
+        c.ker_b_ratio = f64::NAN;
+        c.eigh_retries = 361;
+        let e = c.entries();
+        let back = EigCounts::from_entries(e.iter().copied()).unwrap();
+        assert!(back.bitwise_eq(&c), "{route:?}");
+        assert_eq!(back.entries(), e);
+    }
+    // a checkpoint written before a counter existed: the missing names read as 0
+    let old = EigCounts::from_entries([("iterations", 3u64), ("block", 24)]).unwrap();
+    assert_eq!((old.iterations, old.block, old.eigh_retries), (3, 24, 0));
+    assert!(old.route.is_none());
+    assert!(EigCounts::from_entries([("no_such_counter", 1u64)]).is_err());
+    assert!(EigCounts::from_entries([("locked", 1u64), ("locked", 2)]).is_err());
+    assert!(EigCounts::from_entries([("degree", u64::from(u32::MAX) + 1)]).is_err());
+    assert!(EigCounts::from_entries([("route", 99u64)]).is_err());
+    assert!(EigCounts::default().bitwise_eq(&EigCounts::from_entries([]).unwrap()));
+}

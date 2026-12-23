@@ -264,7 +264,12 @@ where
                 hm[j * m + i] = v.conj();
             }
         }
-        let (theta, s) = eigh_rep::<S, _>(&hm, m, "Lanczos projected matrix")?;
+        let (theta, s) = eigh_rep::<S, _>(
+            &hm,
+            m,
+            "Lanczos projected matrix",
+            &mut run.counts.eigh_retries,
+        )?;
         st.amax = theta.iter().fold(st.amax, |a, t| a.max(t.abs()));
         let ne = NormEst { a: st.amax, b: 1.0 };
         let rho: Vec<f64> = (0..m).map(|i| beta * s[(m - 1) * m + i].abs()).collect();

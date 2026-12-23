@@ -166,7 +166,7 @@ fn svqb<S: Scalar, C: Comm + ?Sized, E>(
             g[i * c + j] = g[i * c + j].mul_real(d[i] * d[j]);
         }
     }
-    let (lam, u) = eigh_rep::<S, E>(&g, c, "LOBPCG: SVQB Gram")?;
+    let (lam, u) = eigh_rep::<S, E>(&g, c, "LOBPCG: SVQB Gram", &mut run.counts.eigh_retries)?;
     let lmax = lam.iter().fold(0.0f64, |m, &l| m.max(l));
     let keep: Vec<usize> = (0..c)
         .filter(|&i| lmax > 0.0 && lam[i] > drop * lmax)
@@ -251,7 +251,7 @@ fn rayleigh_ritz_trio<S: Scalar, C: Comm + ?Sized, E>(
     let c = x.c;
     let mut h = gram_full(run, &x.v, &x.av, c)?;
     herm(&mut h, c);
-    let (lam, z) = eigh_rep::<S, E>(&h, c, "LOBPCG: Rayleigh-Ritz")?;
+    let (lam, z) = eigh_rep::<S, E>(&h, c, "LOBPCG: Rayleigh-Ritz", &mut run.counts.eigh_retries)?;
     x.apply(run.n, &z, c, run.par);
     run.tm.rr += t.elapsed().as_secs_f64();
     Ok(lam)
@@ -264,8 +264,15 @@ fn rayleigh_ritz_trio<S: Scalar, C: Comm + ?Sized, E>(
 /// orthogonal to `Zb` by construction, computed without the squared Gram of the complement, so a converging column
 /// (a small update `s_i`) keeps an accurate direction. Then projected against all of `Zb` twice and normalised.
 /// Directions with `s_i^2 <= max(64 u max s^2, 1e-20)` (noise) are left out, so `kp <= act.len()`. The implicit
-/// products of `P = S C` carry no amplified error: `C` is orthonormal and `S` is `B`-orthonormal.
-fn p_coefficients<S: Scalar>(zb: &[S], cs: usize, b: usize, act: &[usize]) -> (Vec<S>, usize) {
+/// products of `P = S C` carry no amplified error: `C` is orthonormal and `S` is `B`-orthonormal. `retries` counts
+/// the eigh retries.
+fn p_coefficients<S: Scalar>(
+    zb: &[S],
+    cs: usize,
+    b: usize,
+    act: &[usize],
+    retries: &mut u64,
+) -> (Vec<S>, usize) {
     let na = act.len();
     let qn = cs.saturating_sub(b);
     if na == 0 || qn == 0 {
@@ -282,7 +289,8 @@ fn p_coefficients<S: Scalar>(zb: &[S], cs: usize, b: usize, act: &[usize]) -> (V
         }
     }
     herm(&mut gq, na);
-    let Ok((s2, v)) = eigh_rep::<S, std::convert::Infallible>(&gq, na, "LOBPCG: P basis") else {
+    let Ok((s2, v)) = eigh_rep::<S, std::convert::Infallible>(&gq, na, "LOBPCG: P basis", retries)
+    else {
         return (Vec::new(), 0);
     };
     let smax2 = s2.iter().copied().fold(0.0f64, f64::max);
@@ -681,7 +689,12 @@ where
         let cs = s.c;
         let mut h = gram_full(run, &s.v, &s.av, cs)?;
         herm(&mut h, cs);
-        let (lam, z) = eigh_rep::<S, _>(&h, cs, "LOBPCG: Rayleigh-Ritz")?;
+        let (lam, z) = eigh_rep::<S, _>(
+            &h,
+            cs,
+            "LOBPCG: Rayleigh-Ritz",
+            &mut run.counts.eigh_retries,
+        )?;
         // X <- S Z[:, :b]; P <- S C_P with C_P an orthonormal basis of span{[Z_X; 0], [0; Z_Q]} orthogonal to
         // Z[:, :b] (Hetmaniuk and Lehoucq 2006): P is B-orthonormal and B-orthogonal to the new X by construction,
         // so the next orthogonalisation removes only round-off from the implicit AP, BP.
@@ -690,7 +703,7 @@ where
             zb[r * b..(r + 1) * b].copy_from_slice(&z[r * cs..r * cs + b]);
         }
         let (cp, kp) = if split {
-            p_coefficients(&zb, cs, b, &active)
+            p_coefficients(&zb, cs, b, &active, &mut run.counts.eigh_retries)
         } else {
             (Vec::new(), 0)
         };

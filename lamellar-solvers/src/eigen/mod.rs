@@ -821,9 +821,116 @@ pub struct EigCounts {
     pub route: Option<Route>,
     /// on the reduced route: `||T^H A N||_F / (u ||A||_inf ||T||_2^2 sqrt(dI))` (the `A(ker B) ⊆ ker B` check)
     pub ker_b_ratio: f64,
+    /// retries of a replicated dense `eigh` on `H + sigma I` after a `Tridiag` failure, in every method of the
+    /// solve (Rayleigh-Ritz, SVQB and the `P` basis of LOBPCG, the Lanczos projected matrix, the bound
+    /// tridiagonal); setup objects (`BlockReduction`, `BlockJacobi`) are not counted
+    pub eigh_retries: u64,
 }
 
+/// The names of [`EigCounts::entries`], in order.
+const COUNT_NAMES: [&str; 21] = [
+    "iterations",
+    "restarts",
+    "products_a",
+    "products_b",
+    "precond_applies",
+    "tsqr_calls",
+    "svqb_dropped",
+    "locked",
+    "block",
+    "growths",
+    "degree",
+    "bounds_lo",
+    "bounds_hi",
+    "bound_raises",
+    "reorth",
+    "delta",
+    "deflation_restarts",
+    "max_residual",
+    "route",
+    "ker_b_ratio",
+    "eigh_retries",
+];
+
 impl EigCounts {
+    /// Every counter as a stable `(name, value)` pair, for a checkpoint: integers as they are, floats as their bit
+    /// patterns (`f64::to_bits`), `bounds` as `bounds_lo` and `bounds_hi`, `route` as 0 (none) or 1 + its code
+    /// (`ChFsi` 1, `ChFsiReduced` 2, `Lobpcg` 3, `Lanczos` 4). Names are only ever added.
+    pub fn entries(&self) -> Vec<(&'static str, u64)> {
+        let vals = [
+            self.iterations,
+            self.restarts,
+            self.products_a,
+            self.products_b,
+            self.precond_applies,
+            self.tsqr_calls,
+            self.svqb_dropped,
+            self.locked,
+            self.block,
+            self.growths,
+            u64::from(self.degree),
+            self.bounds.0.to_bits(),
+            self.bounds.1.to_bits(),
+            self.bound_raises,
+            self.reorth,
+            self.delta.to_bits(),
+            self.deflation_restarts,
+            self.max_residual.to_bits(),
+            self.route.map_or(0, |r| r.code() + 1),
+            self.ker_b_ratio.to_bits(),
+            self.eigh_retries,
+        ];
+        COUNT_NAMES.iter().copied().zip(vals).collect()
+    }
+
+    /// The inverse of [`Self::entries`], bitwise. A missing name reads as 0 (so a checkpoint written before a counter
+    /// was added still loads); an unknown name, a repeated name, a `degree` above `u32::MAX` or an unknown route code
+    /// is an error.
+    pub fn from_entries<'a, I>(entries: I) -> Result<Self, &'static str>
+    where
+        I: IntoIterator<Item = (&'a str, u64)>,
+    {
+        let mut v = [0u64; COUNT_NAMES.len()];
+        let mut seen = [false; COUNT_NAMES.len()];
+        for (k, x) in entries {
+            let i = COUNT_NAMES
+                .iter()
+                .position(|&n| n == k)
+                .ok_or("EigCounts: unknown entry")?;
+            if seen[i] {
+                return Err("EigCounts: repeated entry");
+            }
+            seen[i] = true;
+            v[i] = x;
+        }
+        let f = f64::from_bits;
+        Ok(Self {
+            iterations: v[0],
+            restarts: v[1],
+            products_a: v[2],
+            products_b: v[3],
+            precond_applies: v[4],
+            tsqr_calls: v[5],
+            svqb_dropped: v[6],
+            locked: v[7],
+            block: v[8],
+            growths: v[9],
+            degree: u32::try_from(v[10]).map_err(|_| "EigCounts: degree out of range")?,
+            bounds: (f(v[11]), f(v[12])),
+            bound_raises: v[13],
+            reorth: v[14],
+            delta: f(v[15]),
+            deflation_restarts: v[16],
+            max_residual: f(v[17]),
+            route: match v[18] {
+                0 => None,
+                c => Some(Route::from_code(c - 1).ok_or("EigCounts: bad route")?),
+            },
+            ker_b_ratio: f(v[19]),
+            eigh_retries: v[20],
+        })
+    }
+
     /// Field-by-field equality, floats by bits.
     pub fn bitwise_eq(&self, o: &Self) -> bool {
         let f = |a: f64, b: f64| a.to_bits() == b.to_bits();
@@ -847,6 +954,7 @@ impl EigCounts {
             && f(self.max_residual, o.max_residual)
             && self.route == o.route
             && f(self.ker_b_ratio, o.ker_b_ratio)
+            && self.eigh_retries == o.eigh_retries
     }
 }
 

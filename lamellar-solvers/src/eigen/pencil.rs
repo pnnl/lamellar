@@ -346,7 +346,8 @@ impl<S: Scalar> BlockReduction<S> {
                     dense[pi * d + pj] = S::from_words(&gv[e * S::WORDS..(e + 1) * S::WORDS]);
                 }
             }
-            let (lam, z) = eigh_rep::<S, Infallible>(&dense, d, "BlockReduction: a block of B")?;
+            let (lam, z) =
+                eigh_rep::<S, Infallible>(&dense, d, "BlockReduction: a block of B", &mut 0)?;
             let lmax = lam.iter().fold(0.0f64, |m, &l| m.max(l.abs()));
             let thr = C_EIG * d as f64 * UNIT_ROUNDOFF * lmax;
             if lam.first().is_some_and(|&l| l < -thr) {
@@ -906,7 +907,7 @@ impl<S: Scalar> BlockJacobi<S> {
                         }
                     }
                 }
-                let (lam, w) = eigh_rep::<S, Infallible>(&m, d, "BlockJacobi: a block")?;
+                let (lam, w) = eigh_rep::<S, Infallible>(&m, d, "BlockJacobi: a block", &mut 0)?;
                 let lmax = lam.iter().fold(0.0f64, |x, &l| x.max(l.abs()));
                 let thr = C_EIG * d as f64 * UNIT_ROUNDOFF * lmax;
                 let mut sing = false;

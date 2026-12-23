@@ -110,7 +110,12 @@ pub(crate) fn lanczos_bound<S: Scalar, A: LinearOperator<S>, C: Comm + ?Sized, E
             t[(i + 1) * d + i] = beta[i];
         }
     }
-    let (th, z) = super::rr::eigh_rep(&t, d, "Lanczos bound tridiagonal")?;
+    let (th, z) = super::rr::eigh_rep(
+        &t,
+        d,
+        "Lanczos bound tridiagonal",
+        &mut run.counts.eigh_retries,
+    )?;
     let tmax = th[d - 1];
     let last = beta[d - 1] * z[(d - 1) * d + (d - 1)];
     Ok(tmax + last.abs() + 1e-12 * tmax.abs())
