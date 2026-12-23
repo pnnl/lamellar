@@ -668,6 +668,14 @@ impl Drop for LamellarWorld {
             debug!("LamellarWorld dropped while unwinding: collective teardown skipped");
         } else if cnt == 1 {
             debug!("Dropping LamellarWorld");
+            // TEAM-DROP-WARN1: a team handle still alive here keeps the world team's Darc, which the teardown below
+            // waits for (`into_inner`); say so before any collective step, which may then never finish.
+            if self.team.panic.load(Ordering::SeqCst) == 0 {
+                let teams = self.live_teams();
+                if !teams.is_empty() {
+                    RuntimeWarning::LiveTeamsAtWorldDrop(&teams).print();
+                }
+            }
             if self.team.panic.load(Ordering::SeqCst) < 2 {
                 self.team.barrier();
                 self.team.wait_all();
@@ -681,6 +689,12 @@ impl Drop for LamellarWorld {
             // SAFETY: `drop` runs once, and `self.team_rt` is not touched again after this take (a ManuallyDrop field is
             // not dropped automatically), so the Darc is moved out exactly once.
             let team_rt = unsafe { ManuallyDrop::take(&mut self.team_rt) };
+            // TEAM-DROP-WARN1: `into_inner` waits (without a message) until this is the only handle to the world team's
+            // Darc on this PE; wait for that here first, with a warning after LAMELLAR_DEADLOCK_WARNING_TIMEOUT seconds.
+            // Same condition and the same polling as `into_inner`'s own wait, so the teardown itself is unchanged.
+            if team_rt.local_handles() > 1 {
+                scheduler.block_on(wait_for_world_team_handles(&team_rt));
+            }
             let team = scheduler.block_on(team_rt.into_inner());
             team.destroy();
             // let self.team_rt.destroy();
@@ -707,6 +721,42 @@ impl Drop for LamellarWorld {
         // #[cfg(feature = "enable-prof")]
         // lamellar_prof::fini_prof!();
         trace!(target: "drop", "end drop LamellarWorld");
+    }
+}
+
+impl LamellarWorld {
+    /// TEAM-DROP-WARN1: the team handles alive on this PE besides the world's own (called by the last world handle).
+    fn live_teams(&self) -> crate::warnings::LiveTeams {
+        let mut sub_teams = Vec::new();
+        self.team_rt.live_sub_teams(&mut sub_teams);
+        // each live sub-team handle holds one clone of the world's `Arc<LamellarTeam>` (`LamellarTeam::world`)
+        let world_team_handles = Arc::strong_count(&self.team)
+            .saturating_sub(1)
+            .saturating_sub(sub_teams.len());
+        crate::warnings::LiveTeams {
+            my_pe: self.my_pe,
+            world_team_handles,
+            sub_teams,
+        }
+    }
+}
+
+/// TEAM-DROP-WARN1: wait until `team_rt` is the only handle to the world team's Darc on this PE, as `Darc::into_inner`
+/// does, printing [`RuntimeWarning::WorldDropWaiting`] once the wait passes LAMELLAR_DEADLOCK_WARNING_TIMEOUT.
+async fn wait_for_world_team_handles(team_rt: &Darc<LamellarTeamRT>) {
+    let start = std::time::Instant::now();
+    let mut warned = false;
+    while team_rt.local_handles() > 1 {
+        if !warned {
+            let elapsed = start.elapsed().as_secs_f64();
+            if config().deadlock_warning_timeout > 0.0
+                && elapsed > config().deadlock_warning_timeout
+            {
+                warned = true;
+                RuntimeWarning::WorldDropWaiting(elapsed, team_rt.local_handles() - 1).print();
+            }
+        }
+        crate::utils::yield_now().await;
     }
 }
 

@@ -1628,6 +1628,11 @@ impl<T> Darc<T> {
             .fetch_add(cnt, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// The number of handles to this Darc on this PE (TEAM-DROP-WARN1: what the world's drop waits on).
+    pub(crate) fn local_handles(&self) -> usize {
+        self.inner().local_cnt.load(Ordering::SeqCst)
+    }
+
     //#[tracing::instrument(skip_all, level = "debug")]
     #[lamellar_prof::prof]
     pub(crate) fn inc_local_cnt(&self, cnt: usize) -> usize {
