@@ -50,6 +50,11 @@ pub(crate) struct State {
     /// symmetric heap (a static/global buffer, e.g. the reduction operands of Conveyor's mpp2shmem) are staged here so they can
     /// still take the runtime's allreduce/broadcast/gather instead of the O(PEs) pull-based fold.
     pub red_off: usize,
+    /// Whether the runtime's memory-region collectives (allreduce, broadcast, gather) may be used on `region`. They may not
+    /// on rofi_c (its allocations have none), nor when the symmetric heap is the canonical one (`SHMEM_SYMMETRIC_VA`) on the
+    /// single-node backends (`shmem`, `shmem-dist-emu`): there it is an external registration, on which the runtime offers
+    /// no collectives (it would panic, and across `extern "C"` that aborts). Those cases take the shim's pull-based paths.
+    pub runtime_coll: bool,
     /// Serializes collectives and holds the per-peer message counters they synchronize with.
     pub coll: Mutex<CollState>,
     /// Optional background progress thread (`SHMEM_PROGRESS_THREAD=1`), stopped in `shmem_finalize`.
@@ -256,6 +261,10 @@ fn init_inner(requested: c_int) -> c_int {
             region
         }
     };
+    let runtime_coll = {
+        let b = lamellar::config().backend.as_str();
+        !(b == "rofi_c" || (canonical && (b == "shmem" || b == "shmem-dist-emu")))
+    };
     let base = unsafe { region.as_mut_ptr().expect("local symmetric region") } as usize;
     // Peers only write into this after the barrier below, so zeroing it here is race free.
     unsafe { std::ptr::write_bytes((base + meta_off) as *mut u8, 0, meta_len) };
@@ -277,6 +286,7 @@ fn init_inner(requested: c_int) -> c_int {
         data_len,
         meta_off,
         red_off,
+        runtime_coll,
         progress_thread: Mutex::new(progress_thread),
         coll: Mutex::new(CollState {
             sent: vec![0; num_pes],

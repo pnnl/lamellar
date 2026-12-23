@@ -21,8 +21,9 @@ use crate::sync::{ActiveSet, barrier_locked};
 /// whole team in PE order and the data is in the symmetric heap. Every PE must reach the same answer; that
 /// holds for conforming programs, where `source` is a symmetric object (same location class on all PEs).
 fn runtime_path(set: &ActiveSet, source: *const c_void) -> Option<usize> {
-    // rofi_c's allocations have no memory-region collectives (broadcast, gather_all, allreduce): take the pull-based paths below.
-    if lamellar::config().backend == "rofi_c" {
+    // No runtime memory-region collectives on this region (rofi_c, or the canonical heap on a single-node backend; see
+    // `State::runtime_coll`): take the pull-based paths below.
+    if !state().runtime_coll {
         return None;
     }
     let world = set.size == state().num_pes && set.pe(0) == 0 && (set.size == 1 || set.pe(1) == 1);
@@ -43,7 +44,7 @@ static STAGE_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 /// scratch (same offset on every PE) and hand that to the runtime. `None` means: not eligible, use the existing paths.
 /// Callers must hold `STAGE_LOCK` until the runtime call has returned.
 unsafe fn stage(set: &ActiveSet, source: *const c_void, nbytes: usize) -> Option<usize> {
-    if nbytes == 0 || nbytes > RED_LEN || lamellar::config().backend == "rofi_c" {
+    if nbytes == 0 || nbytes > RED_LEN || !state().runtime_coll {
         return None;
     }
     let world = set.size == state().num_pes && set.pe(0) == 0 && (set.size == 1 || set.pe(1) == 1);
