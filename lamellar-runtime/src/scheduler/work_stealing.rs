@@ -2,6 +2,7 @@ use crate::LAMELLAR_THREAD_ID;
 use crate::active_messaging::batching::simple_batcher::io_task_stats;
 use crate::env_var::config;
 use crate::scheduler::block_on::block_on_local;
+use crate::scheduler::idle_park::{BACKGROUND_TASK, IdleParking, Parked};
 use crate::scheduler::{
     Executor, LamellarExecutor, LamellarTask, LamellarTaskInner, ProgressHook, SchedulerStatus,
 };
@@ -9,7 +10,7 @@ use crate::stats;
 
 //use tracing::*;
 
-use async_task::{Builder, Runnable};
+use async_task::{Builder, Runnable, ScheduleInfo, WithInfo};
 use core_affinity::CoreId;
 use crossbeam_deque::Worker;
 use rand::prelude::*;
@@ -145,9 +146,83 @@ pub(crate) struct WorkStealingThread {
     status: Arc<AtomicU8>,
     panic: Arc<AtomicU8>,
     progress_hook: Arc<HookCell>,
+    /// this worker's index in `parking` (worker 0 never parks)
+    index: usize,
+    parking: Arc<IdleParking>,
+}
+
+/// The schedule function of a foreground task: queue it on `inj` and wake a parked worker (IDLE-PARK1). No wake when
+/// the task rescheduled itself on a worker of this pool, which goes back to the queues right after (see `idle_park`).
+fn fg_schedule(
+    inj: Arc<crossbeam_deque::Injector<Runnable<usize>>>,
+    parking: Arc<IdleParking>,
+) -> WithInfo<impl Fn(Runnable<usize>, ScheduleInfo) + Send + Sync + 'static> {
+    WithInfo(move |runnable, info: ScheduleInfo| {
+        inj.push(runnable);
+        if !(info.woken_while_running && on_pool_worker(&parking)) {
+            parking.notify();
+        }
+    })
+}
+
+thread_local! {
+    /// The parking lot of the pool this thread is a worker of (its address), 0 on any other thread.
+    static POOL_WORKER_OF: Cell<usize> = const { Cell::new(0) };
+}
+
+fn on_pool_worker(parking: &Arc<IdleParking>) -> bool {
+    POOL_WORKER_OF.with(|p| p.get()) == Arc::as_ptr(parking) as usize
 }
 
 impl WorkStealingThread {
+    /// IDLE-PARK1, called when this worker has run no foreground task for the spin budget: empty the local queue,
+    /// announce, re-check the shared queues (running what it takes from them) and park if nothing there was foreground
+    /// work. Returns `None` if it found work (stay awake), or how the park ended. See `idle_park` for the race argument.
+    fn idle_park(&self) -> Option<Parked> {
+        // tasks in the local queue are found only by this worker (others steal from it only while one holds the
+        // injector flag), so run them all first; a foreground one means there is work
+        let mut fg = false;
+        while let Some(r) = self.work_q.pop() {
+            fg |= (r.metadata() & BACKGROUND_TASK) == 0;
+            r.run();
+        }
+        if fg {
+            return None;
+        }
+        self.parking.announce(self.index);
+        // after the fence in announce: a task pushed before a producer's fence is visible here, or that producer sees
+        // this worker counted as a sleeper and wakes it
+        let mut found = self.status.load(Ordering::SeqCst) != SchedulerStatus::Active as u8
+            || self.panic.load(Ordering::SeqCst) != 0
+            || !self.imm_inj.is_empty()
+            || !self.thread_only_inj.is_empty();
+        if !found {
+            // the shared injector holds the background tasks too and cannot be peeked: take what was in it at the
+            // fence, one at a time, and run it; tasks rescheduled meanwhile go behind those and are background ones
+            let mut n = self.work_inj.len();
+            while n > 0 {
+                match self.work_inj.steal() {
+                    crossbeam_deque::Steal::Success(r) => {
+                        n -= 1;
+                        let is_fg = (r.metadata() & BACKGROUND_TASK) == 0;
+                        r.run();
+                        if is_fg {
+                            found = true;
+                            break;
+                        }
+                    }
+                    crossbeam_deque::Steal::Empty => break,
+                    crossbeam_deque::Steal::Retry => {}
+                }
+            }
+        }
+        if found || !self.work_q.is_empty() {
+            self.parking.cancel(self.index);
+            return None;
+        }
+        Some(self.parking.park(self.index))
+    }
+
     //#[tracing::instrument(skip_all, level = "debug")]
     fn run(
         worker: WorkStealingThread,
@@ -176,6 +251,12 @@ impl WorkStealingThread {
                 if let Some(id) = id {
                     core_affinity::set_for_current(id);
                 }
+                POOL_WORKER_OF.with(|p| p.set(Arc::as_ptr(&worker.parking) as usize));
+                worker.parking.register(worker.index);
+                let may_park = worker.parking.may_park(worker.index);
+                let spin = worker.parking.spin().unwrap_or_default();
+                // IDLE-PARK1: when this worker last ran a foreground task (or woke); `None` while it has work
+                let mut idle_since: Option<std::time::Instant> = None;
                 active_cnt.fetch_add(1, Ordering::SeqCst);
                 let mut rng = rand::rng();
                 let t = rand::distr::Uniform::try_from(0..worker.work_stealers.len()).expect("error getting uniform distribution");
@@ -238,6 +319,9 @@ impl WorkStealingThread {
                             );
                             timer = std::time::Instant::now();
                         }
+                        if may_park && (runnable.metadata() & BACKGROUND_TASK) == 0 {
+                            idle_since = None;
+                        }
                         runnable.run();
                     } else if let Some(hook) = worker.progress_hook.0.get() {
                         // D5 follow-up: this per-thread steal loop is a separate, hand-rolled
@@ -253,6 +337,27 @@ impl WorkStealingThread {
                         if !IN_PROGRESS_HOOK.replace(true) {
                             hook();
                             IN_PROGRESS_HOOK.set(false);
+                        }
+                    }
+                    if may_park && idle_since.is_none_or(|t| t.elapsed() >= spin) {
+                        let now = std::time::Instant::now();
+                        match idle_since {
+                            None => idle_since = Some(now),
+                            Some(_) if worker.status.load(Ordering::SeqCst) == SchedulerStatus::Active as u8 => {
+                                idle_since = match worker.idle_park() {
+                                    // found work: start counting again
+                                    None => Some(now),
+                                    // a producer queued a task: spin for the full budget again
+                                    Some(Parked::Woken) => Some(std::time::Instant::now()),
+                                    // timed out: one pass over the queues (this loop), then park again at once
+                                    Some(Parked::TimedOut) => {
+                                        let t = std::time::Instant::now();
+                                        Some(t.checked_sub(spin).unwrap_or(t))
+                                    }
+                                };
+                                continue;
+                            }
+                            Some(_) => {}
                         }
                     }
                     if worker.status.load(Ordering::SeqCst) == SchedulerStatus::Finished as u8
@@ -295,6 +400,7 @@ pub(crate) struct WorkStealing {
     active_cnt: Arc<AtomicUsize>,
     panic: Arc<AtomicU8>,
     progress_hook: Arc<HookCell>,
+    parking: Arc<IdleParking>,
 }
 
 #[derive(Default)]
@@ -324,8 +430,7 @@ impl LamellarExecutor for WorkStealing {
         let task_id = TASK_ID.fetch_add(1, Ordering::Relaxed);
         trace!(target: "collective", "executor spawn task id: {:?}", task_id);
         // trace_span!("spawn_task").in_scope(|| {
-        let work_inj = self.work_inj.clone();
-        let schedule = move |runnable| work_inj.push(runnable);
+        let schedule = fg_schedule(self.work_inj.clone(), self.parking.clone());
         let (runnable, task) = Builder::new().metadata(task_id).spawn(
             move |_task_id| {
                 async move {
@@ -367,9 +472,10 @@ impl LamellarExecutor for WorkStealing {
         let task_id = TASK_ID.fetch_add(1, Ordering::Relaxed);
         // trace!("submit long task id: {:?}", task_id);
         // trace_span!("submit_task").in_scope(|| {
+        // a background task (IDLE-PARK1): it polls and yields for good, so it does not count as work and wakes no one
         let work_inj = self.work_inj.clone();
         let schedule = move |runnable| work_inj.push(runnable);
-        let (runnable, task) = Builder::new().metadata(task_id).spawn(
+        let (runnable, task) = Builder::new().metadata(task_id | BACKGROUND_TASK).spawn(
             move |_task_id| {
                 async move {
                     // trace!("starting long submit task id: {:?} ", task_id);
@@ -405,8 +511,7 @@ impl LamellarExecutor for WorkStealing {
         let task_id = TASK_ID.fetch_add(1, Ordering::Relaxed);
         trace!(target: "collective", " submit task id: {:?}", task_id);
         // trace_span!("submit_task").in_scope(|| {
-        let work_inj = self.work_inj.clone();
-        let schedule = move |runnable| work_inj.push(runnable);
+        let schedule = fg_schedule(self.work_inj.clone(), self.parking.clone());
         let (runnable, task) = Builder::new().metadata(task_id).spawn(
             move |_task_id| {
                 async move {
@@ -444,8 +549,15 @@ impl LamellarExecutor for WorkStealing {
         let task_id = TASK_ID.fetch_add(1, Ordering::Relaxed);
         trace!(target: "collective", "submit task thread id: {:?} task id: {:?}", tid, task_id);
         // trace_span!("submit_task_thread").in_scope(|| {
+        // queue 0 is the main thread's, queue `w + 1` worker `w`'s: wake that worker if it is parked
         let work_inj = self.thread_injs[tid].clone();
-        let schedule = move |runnable| work_inj.push(runnable);
+        let parking = self.parking.clone();
+        let schedule = WithInfo(move |runnable, info: ScheduleInfo| {
+            work_inj.push(runnable);
+            if tid > 0 && !(info.woken_while_running && on_pool_worker(&parking)) {
+                parking.notify_worker(tid - 1);
+            }
+        });
         let (runnable, task) =
             Builder::new().metadata(task_id).spawn(
                 move |_task_id| {
@@ -483,8 +595,7 @@ impl LamellarExecutor for WorkStealing {
         trace!("submitting IO task id: {:?}", task_id);
         // trace!("submit IO task id: {:?}", task_id);
         // trace_span!("submit_io_task:").in_scope(|| {
-        let work_inj = self.work_inj.clone();
-        let schedule = move |runnable| work_inj.push(runnable);
+        let schedule = fg_schedule(self.work_inj.clone(), self.parking.clone());
         let (runnable, task) = Builder::new().metadata(task_id).spawn(
             move |_task_id| {
                 async move {
@@ -522,8 +633,7 @@ impl LamellarExecutor for WorkStealing {
         let task_id = TASK_ID.fetch_add(1, Ordering::Relaxed);
         // trace!("submit immediate task id: {:?}", task_id);
         // trace_span!("submit_immediate_task").in_scope(|| {
-        let imm_inj = self.imm_inj.clone();
-        let schedule = move |runnable| imm_inj.push(runnable);
+        let schedule = fg_schedule(self.imm_inj.clone(), self.parking.clone());
         let (runnable, task) = Builder::new().metadata(task_id).spawn(
             move |_task_id| {
                 async move {
@@ -581,6 +691,7 @@ impl LamellarExecutor for WorkStealing {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn shutdown(&self) {
         trace!(target: "drop", "entering shutdown");
+        self.parking.wake_all();
         while self.panic.load(Ordering::SeqCst) == 0 && self.active_cnt.load(Ordering::Relaxed) > 0
         {
             //num active threads
@@ -593,6 +704,7 @@ impl LamellarExecutor for WorkStealing {
     //#[tracing::instrument(skip_all, level = "debug")]
     fn force_shutdown(&self) {
         trace!(target: "drop", "entering force_shutdown");
+        self.parking.wake_all();
 
         // trace!("work stealing shutting down {:?}",self.status());
         let my_id = std::thread::current().id();
@@ -653,6 +765,10 @@ impl LamellarExecutor for WorkStealing {
         let _ = self.progress_hook.0.set(hook);
     }
 
+    fn wake_idle(&self) {
+        self.parking.wake_all();
+    }
+
     fn num_workers(&self) -> usize {
         self.orig_num_threads
     }
@@ -683,9 +799,11 @@ impl WorkStealing {
             tid
         );
         // trace!("new work stealing queue");
+        let max_num_threads = std::cmp::max(1, num_workers - 1); // the main thread does work during blocking_ons and wait_alls
+        let (spin, park_max) = crate::env_var::idle_policy();
         let mut ws = WorkStealing {
             orig_num_threads: num_workers,
-            max_num_threads: std::cmp::max(1, num_workers - 1), // the main thread does work during blocking_ons and wait_alls
+            max_num_threads,
             threads: Vec::new(),
             thread_injs: Vec::new(),
             imm_inj: Arc::new(crossbeam_deque::Injector::new()),
@@ -696,6 +814,7 @@ impl WorkStealing {
             active_cnt: Arc::new(AtomicUsize::new(0)),
             panic,
             progress_hook: Arc::new(HookCell::default()),
+            parking: Arc::new(IdleParking::new(max_num_threads, spin, park_max)),
         };
         ws.init(Arc::new(core_ids), my_pe);
         ws
@@ -735,6 +854,8 @@ impl WorkStealing {
                 status: self.status.clone(),
                 panic: self.panic.clone(),
                 progress_hook: self.progress_hook.clone(),
+                index: i,
+                parking: self.parking.clone(),
             };
             self.threads.push(WorkStealingThread::run(
                 worker,

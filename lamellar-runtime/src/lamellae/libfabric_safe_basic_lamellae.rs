@@ -68,16 +68,16 @@ impl LamellaeInit for LibfabricSafeBasicBuilder {
         let libfabric = Arc::new(Lamellae::LibfabricSafeBasic(libfabric));
         let libfabric_safe_basic_clone = libfabric.clone();
         let cq_clone = cq.clone();
-        scheduler.submit_task(async move {
+        scheduler.submit_long_task(async move {
             cq_clone.recv_data(libfabric_safe_basic_clone.clone()).await;
         });
 
         let cq_clone = cq.clone();
-        scheduler.submit_task(async move {
+        scheduler.submit_long_task(async move {
             cq_clone.alloc_task().await;
         });
         let cq_clone = cq.clone();
-        scheduler.submit_task(async move {
+        scheduler.submit_long_task(async move {
             cq_clone.panic_task().await;
         });
         libfabric

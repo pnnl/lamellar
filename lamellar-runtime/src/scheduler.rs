@@ -48,6 +48,7 @@ thread_local! {
 pub(crate) mod block_on;
 #[cfg(test)]
 mod block_on_tests;
+pub(crate) mod idle_park;
 pub(crate) mod placement;
 pub(crate) mod work_stealing;
 use work_stealing::WorkStealing;
@@ -307,6 +308,9 @@ pub(crate) trait LamellarExecutor {
     /// Install a progress hook (executors without a spin-wait loop ignore it)
     // only the shmem backend installs a hook, but the work-stealing executor's spin-wait loop always has the cell
     fn set_progress_hook(&self, _hook: ProgressHook) {}
+
+    /// Wake worker threads that sleep while idle (IDLE-PARK1), e.g. at shutdown; a no-op for executors that never park
+    fn wake_idle(&self) {}
 
     fn block_in_place<F, R>(&self, f: F) -> R
     where
@@ -820,6 +824,8 @@ impl Scheduler {
         trace!(target: "drop", "entering begin_shutdown");
         self.status
             .store(SchedulerStatus::Finished as u8, Ordering::SeqCst);
+        // parked workers re-check the status before they sleep; wake those already asleep
+        self.executor.wake_idle();
         trace!(target: "drop", "leaving begin_shutdown");
     }
     pub(crate) fn shutdown(&self) {

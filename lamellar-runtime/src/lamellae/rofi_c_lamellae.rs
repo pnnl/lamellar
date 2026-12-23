@@ -55,16 +55,16 @@ impl LamellaeInit for RofiCBuilder {
         let rofi_c = Arc::new(Lamellae::RofiC(rofi_c));
         let rofi_c_clone = rofi_c.clone();
         let cq_clone = cq.clone();
-        scheduler.submit_task(async move {
+        scheduler.submit_long_task(async move {
             cq_clone.recv_data(rofi_c_clone.clone()).await;
         });
 
         let cq_clone = cq.clone();
-        scheduler.submit_task(async move {
+        scheduler.submit_long_task(async move {
             cq_clone.alloc_task().await;
         });
         let cq_clone = cq.clone();
-        scheduler.submit_task(async move {
+        scheduler.submit_long_task(async move {
             cq_clone.panic_task().await;
         });
         rofi_c

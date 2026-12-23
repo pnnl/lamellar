@@ -95,7 +95,7 @@ impl LamellaeInit for ShmemBuilder {
         };
         // not the immediate queue: that re-queues ahead of AM work on every yield, and prompt
         // draining defeats batcher aggregation (measured worse on am_bw small sizes)
-        scheduler.submit_task(task);
+        scheduler.submit_long_task(task);
         shmem
     }
 }
