@@ -357,13 +357,19 @@ impl StartupClock {
         }
     }
 
-    /// Collective (every PE calls it when timing is on): one PMI put and exchange, then PE 0 reads every PE's times and
-    /// prints the lines.
+    /// Collective (every PE calls it when timing is on): the node count (a PMI collective under PMI-1/PMI-2), one PMI put
+    /// and exchange, then PE 0 reads every PE's times and prints the lines. Every PMI call that can fence must be made
+    /// by every PE, in the same order.
     fn report(&self, pmi: &Arc<dyn Pmi>, workers: usize, warmup: bool) {
         use crate::lamellae::comm::ucx_setup::{
             phase_stats, startup_config_line, startup_phase_line,
         };
         const KEY: &str = "lamellar_ucx_startup_times";
+        // `num_nodes` is a collective under PMI-1 and PMI-2 (a put and a fence over every PE's node id; PMIx answers it
+        // locally), so every PE calls it here, not just PE 0 below: a PE-0-only call left PE 0 two fences behind the
+        // others, which then completed the next fences without it (`UcxComm::new`'s barrier, the heap's key exchange)
+        // while the PEs on PE 0's node waited for its heap segment, and start-up hung under srun/PMI-2 (EP-START1).
+        let num_nodes = pmi.num_nodes();
         let bytes = self
             .phases
             .iter()
@@ -397,7 +403,7 @@ impl StartupClock {
         let tls = std::env::var("UCX_TLS").ok();
         let mut out = startup_config_line(
             num_pes,
-            pmi.num_nodes(),
+            num_nodes,
             workers,
             warmup,
             self.epoch_start,
