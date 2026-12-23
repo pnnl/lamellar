@@ -23,7 +23,7 @@ for np in 2 4; do
   grep -E '^(PASS|FAIL) ' "$log"
   grep '^DIGEST' "$log" | sort > "$WORK/digests-$BE-np$np.txt"
   passes=$(grep -c '^PASS ' "$log")
-  if [ $rc -ne 0 ] || [ "$passes" -ne 14 ]; then echo "FAIL all np=$np rc=$rc passes=$passes"; fail=1; fi
+  if [ $rc -ne 0 ] || [ "$passes" -ne 15 ]; then echo "FAIL all np=$np rc=$rc passes=$passes"; fail=1; fi
 done
 # kill and resume across processes: an uninterrupted run, a run that exits right after checkpoint 3, a resumed run
 ck="$WORK/ck-$BE-kill"

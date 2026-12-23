@@ -6,7 +6,8 @@
 //! solvers-dist [all | fold | tree | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
 //!               | ckpt DIR full|die:K|resume | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR | modp-kill DIR full|run|resume
 //!               | s1-oracle ROOT OUT auto|chfsi|lobpcg|lanczos [standard|pencil|all|IDS] | s1-bench chfsi|lobpcg|lanczos NX NY NZ K [REPS] [TOL]
-//!               | s4-oracle ROOT OUT case|even [GROUPS] [tsqr|tall_svd] | s4-bench weak|strong ROWS N r|c REPS [factors|inplace]]
+//!               | s4-oracle ROOT OUT case|even [GROUPS] [tsqr|tall_svd] | s4-bench weak|strong ROWS N r|c REPS [factors|inplace]
+//!               | s2 [DIR] | s2-ckpt-rate DIR GB | s2-oracle CASES OUT]
 //!               -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
@@ -38,6 +39,7 @@ mod modp_tests;
 mod s1_bench;
 mod s1_io;
 mod s1_oracle;
+mod s2;
 mod s4_bench;
 mod s4_io;
 mod s4_oracle;
@@ -773,6 +775,14 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "s1-oracle" => s1_oracle::run(&mut cx.comm, rest),
         "s1-bench" => s1_bench::run(&mut cx.comm, rest),
         "s4-oracle" => s4_oracle::run(&mut cx.comm, rest),
+        "s2" => {
+            for (name, d) in s2::run(&mut cx.comm, rest)? {
+                cx.digest(&name, d);
+            }
+            Ok(())
+        }
+        "s2-ckpt-rate" => s2::ckpt_rate(&mut cx.comm, rest),
+        "s2-oracle" => s2::oracle(&mut cx.comm, rest),
         "s4-bench" => s4_bench::run(&mut cx.comm, rest),
         "modp-ckpt" => {
             let r = modp_tests::ckpt(&mut cx.comm, &dir()?)?;
@@ -814,6 +824,7 @@ fn main() {
                 "modp-wiedemann",
                 "modp-fail",
                 "modp-ckpt",
+                "s2",
             ]
             .map(String::from)
             .to_vec(),

@@ -108,6 +108,31 @@ pub trait Comm {
         let _ = (buf, op);
         Err(CommError::Unsupported("allreduce_u64"))
     }
+    /// **Collective** over this communicator (every PE calls it, with the same `members`): a communicator over the
+    /// PEs `members` (ranks of this communicator, strictly increasing), with rank `i` for `members[i]`. Returns
+    /// `Some` on the members and `None` on every other PE. The new communicator's collectives involve only the
+    /// members; it must be dropped before this one's team.
+    ///
+    /// [`check_members`] states the argument rules (`InvalidArgument` on every PE otherwise, before any collective
+    /// call). `TeamComm` implements it with a Lamellar sub-team; the default returns [`CommError::Unsupported`] on
+    /// every PE without any collective call.
+    fn split(&mut self, members: &[u32]) -> Result<Option<Box<dyn Comm + Send>>, CommError> {
+        let _ = members;
+        Err(CommError::Unsupported("split"))
+    }
+}
+
+/// The argument rules of [`Comm::split`]: `members` non-empty, strictly increasing, every entry below `size`.
+pub fn check_members(members: &[u32], size: usize) -> Result<(), CommError> {
+    if members.is_empty()
+        || members.windows(2).any(|w| w[0] >= w[1])
+        || members.last().is_some_and(|&l| l as usize >= size)
+    {
+        return Err(CommError::InvalidArgument(
+            "split members must be non-empty, strictly increasing ranks of the communicator",
+        ));
+    }
+    Ok(())
 }
 
 /// The one-process communicator: the whole vector is local, the all-reduce is the identity, the barrier a no-op.
@@ -130,6 +155,10 @@ impl Comm for SerialComm {
     fn allreduce_u64(&mut self, _buf: &mut [u64], _op: ReduceOp) -> Result<(), CommError> {
         Ok(())
     }
+    fn split(&mut self, members: &[u32]) -> Result<Option<Box<dyn Comm + Send>>, CommError> {
+        check_members(members, 1)?;
+        Ok(Some(Box::new(SerialComm)))
+    }
 }
 
 impl<C: Comm + ?Sized> Comm for &mut C {
@@ -147,6 +176,9 @@ impl<C: Comm + ?Sized> Comm for &mut C {
     }
     fn allreduce_u64(&mut self, buf: &mut [u64], op: ReduceOp) -> Result<(), CommError> {
         (**self).allreduce_u64(buf, op)
+    }
+    fn split(&mut self, members: &[u32]) -> Result<Option<Box<dyn Comm + Send>>, CommError> {
+        (**self).split(members)
     }
 }
 
@@ -377,5 +409,9 @@ mod tests {
         );
         check_agreement(&mut c, &[1, 2, 3]).unwrap();
         assert_eq!(any_of(&mut c, &[true, false]).unwrap(), vec![true, false]);
+        let sub = c.split(&[0]).unwrap().unwrap();
+        assert_eq!((sub.rank(), sub.size()), (0, 1));
+        assert!(c.split(&[]).is_err() && c.split(&[1]).is_err());
+        assert!(check_members(&[0, 2, 1], 4).is_err() && check_members(&[0, 2, 3], 4).is_ok());
     }
 }

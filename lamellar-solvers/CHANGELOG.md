@@ -87,6 +87,18 @@ First release.
   truncated on resume). The D&C products split their columns into blocks under a memory budget
   (`WiedemannOpts::bm_memory`, `with_bm_memory`; 0 = three quarters of the root's available memory) and fail
   collectively with `Shape` before a large allocation if even one column cannot fit; results never depend on it.
+- `optim`: Riemannian L-BFGS on products of Stiefel manifolds over `f64` / `c64` (`StiefelProduct`, `Factor`,
+  `minimize`, `minimize_resumable`, `LbfgsOpts`): per-factor metric weights, pieces split at `SLOT_ROWS` with an owner
+  map, exact-slot reductions (results bitwise independent of the PE count, owner map, backend, threads and `par` on one
+  machine type), `Polar` / `Qr` retractions with exact curve derivatives, Armijo (halving, interpolation) and weak
+  Wolfe searches, nonmonotone reference, approximate-Wolfe noise regime (`Stop::NoiseFloor`), gradient floor
+  (`Stop::GradientFloor`), Newton-Schulz re-orthonormalisation, `Projected` / `Embedded` pairs, an f32 history, and
+  `LbfgsCheckpoint` (x only with a recorded warm restart, or full for a bitwise resume). GEMM by `matrixmultiply`
+  0.3.11 (pinned).
+- `comm`: `Comm::split` (provided; default `Unsupported`), implemented for `TeamComm` and `SerialComm`;
+  `check_members`.
+- `checkpoint`: `write_blocks_multi` / `load_blocks_multi` (several slices per block) and
+  `CheckpointConfig::with_verify` (re-read before the previous slot is removed).
 
 ### API normalization (breaking, relative to the pre-release snapshots)
 

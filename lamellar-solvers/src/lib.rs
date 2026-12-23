@@ -39,6 +39,8 @@
 //! - [`time`]: fixed-step integrators (the θ-method, Crank-Nicolson, RK4; leapfrog and Newmark for `u'' = -K u + f`), and
 //!   [`time::compare`] (Crank-Nicolson against the Lanczos propagator on one operator).
 //! - [`seed`]: a counter-based generator (SplitMix64 of `(seed, stream, index)`).
+//! - [`optim`]: Riemannian L-BFGS on products of Stiefel manifolds (weighted metric, Polar or QR retraction, Armijo
+//!   or Wolfe line searches, exact-slot reductions: bitwise across PE counts and owner maps).
 //!
 //! and dense linear algebra, generic over the [`Scalar`] `f64` / [`c64`]:
 //!
@@ -185,6 +187,7 @@ pub mod linear;
 #[cfg(feature = "modp")]
 pub mod modp;
 pub mod nonlinear;
+pub mod optim;
 pub mod outcome;
 pub mod scalar;
 pub mod seed;

@@ -120,6 +120,10 @@ pub struct CheckpointConfig {
     pub sync: bool,
     /// Testing hook, see [`CrashPoint`] (default none).
     pub crash_at: Option<CrashPoint>,
+    /// Read every block file back (length, header and CRC-32C) and re-parse the manifest before the new checkpoint is
+    /// published, so that with [`Slots::Two`] the previous checkpoint is removed only after the new one is verified
+    /// complete (default false).
+    pub verify: bool,
 }
 
 impl CheckpointConfig {
@@ -131,6 +135,7 @@ impl CheckpointConfig {
             ident,
             sync: true,
             crash_at: None,
+            verify: false,
         }
     }
     /// Set [`Self::slots`].
@@ -141,6 +146,11 @@ impl CheckpointConfig {
     /// Set [`Self::sync`].
     pub fn with_sync(mut self, s: bool) -> Self {
         self.sync = s;
+        self
+    }
+    /// Set [`Self::verify`].
+    pub fn with_verify(mut self, v: bool) -> Self {
+        self.verify = v;
         self
     }
     /// Set [`Self::crash_at`] (testing only).
@@ -1367,7 +1377,22 @@ impl Checkpointer {
         state: &[(String, String)],
         app_state: Option<&[u8]>,
     ) -> Result<(), CkptError> {
+        self.write_blocks_multi(comm, &[block], state, app_state)
+    }
+
+    /// **Collective** (every PE calls it or none): [`Self::write_blocks`] of a block given as several slices, written
+    /// in order into this PE's one block file (no gather copy). The file is the same as for their concatenation, so
+    /// [`Self::load_blocks`] and [`Self::load_blocks_multi`] read it either way. The total length must be this PE's
+    /// `len`.
+    pub fn write_blocks_multi<T: BlockElem, C: Comm + ?Sized>(
+        &mut self,
+        comm: &mut C,
+        parts: &[&[T]],
+        state: &[(String, String)],
+        app_state: Option<&[u8]>,
+    ) -> Result<(), CkptError> {
         let t0 = Instant::now();
+        let total: usize = parts.iter().map(|p| p.len()).sum();
         let n = self.next;
         let root = self.me == 0;
         let dir = self.cfg.dir.clone();
@@ -1375,7 +1400,7 @@ impl Checkpointer {
         let tmp = dir.join(tmp_name(n));
         let name = step_name(n);
         let local = check_entries(state.iter().map(|(k, v)| (k.as_str(), v.as_str()))).and(
-            if block.len() == self.len {
+            if total == self.len {
                 Ok(())
             } else {
                 Err(CkptError::InvalidArgument(
@@ -1425,7 +1450,10 @@ impl Checkpointer {
         };
         agree(comm, r)?;
         // 2. every block, and the root's manifest and blob
-        let mut r = self.write_block(&tmp, block, sync);
+        let mut r = self.write_block(&tmp, parts, sync);
+        if self.cfg.verify && r.is_ok() {
+            r = self.verify_block::<T>(&tmp, self.me, self.id.np);
+        }
         if root && r.is_ok() {
             let app = app_state.unwrap_or(&[]);
             let text = manifest_text(&self.id, &self.regions, n, T::TAG, state, app);
@@ -1433,6 +1461,18 @@ impl Checkpointer {
                 .and_then(|_| write_file(&tmp.join("manifest"), text.as_bytes(), sync))
                 .and_then(|_| sync_dir(&tmp, sync))
                 .map_err(CkptError::from);
+            if self.cfg.verify && r.is_ok() {
+                r = (|| -> Result<(), CkptError> {
+                    let back = fs::read_to_string(tmp.join("manifest"))?;
+                    let man = Entries::parse_manifest(&back)?;
+                    man.check(&self.id, T::TAG)?;
+                    let app_back = fs::read(tmp.join("app.bin"))?;
+                    if app_back != app {
+                        return Err(CkptError::Checksum);
+                    }
+                    Ok(())
+                })();
+            }
         }
         agree(comm, r)?;
         // 3. publish (root)
@@ -1479,7 +1519,7 @@ impl Checkpointer {
     fn write_block<T: BlockElem>(
         &self,
         tmp: &Path,
-        block: &[T],
+        parts: &[&[T]],
         sync: bool,
     ) -> Result<(), CkptError> {
         let f = File::create(tmp.join(pe_name(self.me)))?;
@@ -1499,10 +1539,12 @@ impl Checkpointer {
             w.write_all(&x.to_le_bytes())?;
         }
         let mut bytes = Vec::with_capacity(T::SIZE * 4096);
-        for chunk in block.chunks(4096) {
-            bytes.clear();
-            chunk.iter().for_each(|x| x.put(&mut bytes));
-            w.write_all(&bytes)?;
+        for block in parts {
+            for chunk in block.chunks(4096) {
+                bytes.clear();
+                chunk.iter().for_each(|x| x.put(&mut bytes));
+                w.write_all(&bytes)?;
+            }
         }
         let crc = w.crc.value();
         let mut bw = w.inner;
@@ -1514,7 +1556,7 @@ impl Checkpointer {
         Ok(())
     }
 
-    fn read_block<T: BlockElem>(&self, d: &Path, out: &mut [T]) -> Result<(), CkptError> {
+    fn read_block<T: BlockElem>(&self, d: &Path, out: &mut [&mut [T]]) -> Result<(), CkptError> {
         let path = d.join(pe_name(self.me));
         let f = File::open(&path)?;
         let flen = f.metadata()?.len();
@@ -1545,12 +1587,14 @@ impl Checkpointer {
             return Err(CkptError::Checksum);
         }
         let mut buf = vec![0u8; T::SIZE * 4096];
-        for chunk in out.chunks_mut(4096) {
-            let b = &mut buf[..T::SIZE * chunk.len()];
-            r.read_exact(b)?;
-            crc.update(b);
-            for (z, e) in chunk.iter_mut().zip(b.chunks_exact(T::SIZE)) {
-                *z = T::get(e);
+        for part in out.iter_mut() {
+            for chunk in part.chunks_mut(4096) {
+                let b = &mut buf[..T::SIZE * chunk.len()];
+                r.read_exact(b)?;
+                crc.update(b);
+                for (z, e) in chunk.iter_mut().zip(b.chunks_exact(T::SIZE)) {
+                    *z = T::get(e);
+                }
             }
         }
         let mut tail = [0u8; 4];
@@ -1666,7 +1710,7 @@ impl Checkpointer {
             let app_len = man.u64("app_len")?;
             let app_crc = u32::from_str_radix(man.get("app_crc32c")?, 16)
                 .map_err(|_| CkptError::Format("manifest hex"))?;
-            self.read_block(&d, out)?;
+            self.read_block(&d, &mut [out])?;
             Ok((man.state(&self.id), app_len, app_crc))
         })();
         let (state, app_len, app_crc) = agree(comm, r)?;
@@ -1751,9 +1795,22 @@ impl Checkpointer {
         map: &dyn RegionMap,
         out: &mut [T],
     ) -> Result<BlockResume, CkptError> {
+        self.load_blocks_multi(comm, map, &mut [out])
+    }
+
+    /// **Collective** (every PE calls it or none): [`Self::load_blocks_remap`] into a block given as several slices
+    /// (their concatenation is this PE's block, in order), as written by [`Self::write_blocks_multi`] or
+    /// [`Self::write_blocks`].
+    pub fn load_blocks_multi<T: BlockElem, C: Comm + ?Sized>(
+        &mut self,
+        comm: &mut C,
+        map: &dyn RegionMap,
+        out: &mut [&mut [T]],
+    ) -> Result<BlockResume, CkptError> {
+        let total: usize = out.iter().map(|p| p.len()).sum();
         agree(
             comm,
-            if out.len() == self.len {
+            if total == self.len {
                 Ok(())
             } else {
                 Err(CkptError::InvalidArgument(
@@ -1842,7 +1899,7 @@ impl Checkpointer {
                     }
                     at += p.len;
                 }
-                if at != out.len() as u64 {
+                if at != total as u64 {
                     return Err(CkptError::InvalidArgument(
                         "the region plan does not cover this PE's block exactly once",
                     ));
@@ -1922,8 +1979,15 @@ impl Checkpointer {
         d: &Path,
         old_np: usize,
         plan: &[Piece],
-        out: &mut [T],
+        out: &mut [&mut [T]],
     ) -> Result<(), CkptError> {
+        let mut starts = Vec::with_capacity(out.len() + 1);
+        let mut at = 0usize;
+        for p in out.iter() {
+            starts.push(at);
+            at += p.len();
+        }
+        starts.push(at);
         use std::io::{Seek, SeekFrom};
         let mut buf = vec![0u8; T::SIZE * 4096];
         let mut i = 0;
@@ -1941,13 +2005,29 @@ impl Checkpointer {
                     ));
                 }
                 r.seek(SeekFrom::Start(PE_HEADER + p.old_offset * T::SIZE as u64))?;
-                let dst = &mut out[p.new_offset as usize..(p.new_offset + p.len) as usize];
-                for chunk in dst.chunks_mut(4096) {
-                    let b = &mut buf[..T::SIZE * chunk.len()];
-                    r.read_exact(b)?;
-                    for (z, e) in chunk.iter_mut().zip(b.chunks_exact(T::SIZE)) {
-                        *z = T::get(e);
+                // the run [new_offset, new_offset + len) of the concatenated block, part by part
+                let (lo, hi) = (p.new_offset as usize, (p.new_offset + p.len) as usize);
+                let mut k = starts.partition_point(|&s| s <= lo).saturating_sub(1);
+                let mut pos = lo;
+                while pos < hi {
+                    while k + 1 < starts.len() && starts[k + 1] <= pos {
+                        k += 1;
                     }
+                    if k >= out.len() {
+                        return Err(CkptError::InvalidArgument(
+                            "a region piece outside this PE's block",
+                        ));
+                    }
+                    let end = hi.min(starts[k + 1]);
+                    let dst = &mut out[k][pos - starts[k]..end - starts[k]];
+                    for chunk in dst.chunks_mut(4096) {
+                        let b = &mut buf[..T::SIZE * chunk.len()];
+                        r.read_exact(b)?;
+                        for (z, e) in chunk.iter_mut().zip(b.chunks_exact(T::SIZE)) {
+                            *z = T::get(e);
+                        }
+                    }
+                    pos = end;
                 }
                 i += 1;
             }
