@@ -1,6 +1,8 @@
 **/target
 **/Cargo.lock
 !lamellar-runtime/Cargo.lock
+!verification/darc-model/Cargo.lock
+!verification/darc-loom/Cargo.lock
 !tutorials/April_2025/Cargo.lock
 !tutorials/July_2026/part1_rust_basics/Cargo.lock
 !tutorials/July_2026/part2_lamellar_intro/Cargo.lock
@@ -26,3 +28,6 @@ TODO
 **/output*
 !process_management/prrte-src/prrte/src/tools/prte_info/output.c
 lamellar_env.sh
+verification/darc-model/traces/
+!verification/darc-model/run.sh
+!verification/darc-loom/run.sh
