@@ -3384,6 +3384,22 @@ impl Drop for UcxAlloc {
                 // }
             }
         }
+        // UCX-TEARDOWN-MR1: the last handle of an allocation releases the same-node segments in the order my_pe+1, ...,
+        // n-1, 0, ..., my_pe (its own last) instead of 0..n. The pages of an (unlinked) segment are freed by the last
+        // process to close it, at about 0.2-0.3 s per 4 GiB; when every PE of a node released in the same order, the PE
+        // that freed the first segment fell behind and was then the last closer of every other one too, so one PE per
+        // node freed all of them in turn (about 3 s at 16 PEs per node with a 4 GiB heap) while the others waited for it
+        // in the next barrier. Rotated, each owner is normally the last to close its own segment, so the nodes' segments
+        // are freed in parallel. Only the order within this one drop changes; `mem` (the UCX registration) is still
+        // dropped before any segment. This runs at the end of `drop`: the
+        // `retain`s above drop the world's copies of this allocation, so only then can this be the last handle.
+        #[cfg(feature = "enable-on-node-shmem")]
+        if Arc::strong_count(&self.same_node_segments) == 1
+            && let Some(segments) = Arc::get_mut(&mut self.same_node_segments)
+            && self.my_pe < segments.len()
+        {
+            segments.rotate_left(self.my_pe + 1);
+        }
         trace!(target: "drop", "end drop UcxAlloc");
     }
 }
