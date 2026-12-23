@@ -728,7 +728,9 @@ impl IssueGate {
             }
             std::thread::yield_now();
         }
-        lf_diag::GATE_WAIT_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        // A u64 of nanoseconds is 584 years: saturate rather than truncate.
+        let waited = u64::try_from(t0.elapsed().as_nanos()).unwrap_or(u64::MAX);
+        lf_diag::GATE_WAIT_NS.fetch_add(waited, Ordering::Relaxed);
     }
 
     fn close(&self) -> GateHold<'_> {
@@ -2765,8 +2767,10 @@ impl OptOfi {
 
     /// Decodes a record of `build_local_mr_info_bytes` (token already split off): the strict-order key is its last word.
     fn decode_remote_mem_info_strict(&self, chunk: &[u8]) -> RemoteMemAddressInfo {
-        let (info, strict) = chunk.split_at(chunk.len() - std::mem::size_of::<u64>());
-        let strict = u64::from_ne_bytes(strict.try_into().unwrap());
+        let (info, strict) = chunk
+            .split_last_chunk::<{ std::mem::size_of::<u64>() }>()
+            .expect("MR info record ends with its 8-byte strict-order key");
+        let strict = u64::from_ne_bytes(*strict);
         let mut info = self.decode_remote_mem_info(info);
         if strict != NO_STRICT_KEY {
             info.strict_key = strict;
@@ -3211,7 +3215,9 @@ impl OptOfi {
         let flags = mr_reg_flags();
         let mr = reg(flags, mr_key)?;
         // SAFETY: `info_entry` and its `domain_attr` are valid for the lifetime of the comm group.
-        let mr_mode = unsafe { (*(*self.comm_group.info_entry).domain_attr).mr_mode } as u32;
+        // `mr_mode` is a C int bit mask: reinterpret the bits, as the FI_MR_* constants are u32.
+        let mr_mode =
+            unsafe { (*(*self.comm_group.info_entry).domain_attr).mr_mode }.cast_unsigned();
         let alias = flags & FI_MR_RELAXED_ORDERING != 0
             && mr_mode & (libfabric_sys::FI_MR_PROV_KEY | libfabric_sys::compat::FI_MR_BASIC) != 0
             && mr_mode & libfabric_sys::FI_MR_RAW == 0;
@@ -3246,7 +3252,9 @@ impl OptOfi {
         mr: *mut libfabric_sys::fid_mr,
     ) -> AllocResult<()> {
         // SAFETY: `info_entry` and its `domain_attr` are valid for the lifetime of the comm group (set up by libfabric at start-up).
-        let mr_mode = unsafe { (*(*self.comm_group.info_entry).domain_attr).mr_mode } as u32;
+        // `mr_mode` is a C int bit mask: reinterpret the bits, as the FI_MR_* constants are u32.
+        let mr_mode =
+            unsafe { (*(*self.comm_group.info_entry).domain_attr).mr_mode }.cast_unsigned();
         if mr_mode & libfabric_sys::FI_MR_ENDPOINT == 0 {
             return Ok(());
         }

@@ -981,7 +981,7 @@ impl CommAllocRdma for LibfabricAlloc {
     }
     unsafe fn put_flag_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         // SAFETY: this method's `CommAllocRdma` contract, forwarded unchanged; `src` lives across the call.
-        unsafe { LibfabricAlloc::inner_put_flag(&self, pe, offset, &src) };
+        unsafe { LibfabricAlloc::inner_put_flag(self, pe, offset, &src) };
     }
     unsafe fn put_buffer<T: Remote>(
         &self,
