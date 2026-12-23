@@ -1226,6 +1226,10 @@ name = "lock_array_op_latency"
 path = "examples/array_examples/lock_array_op_latency.rs"
 
 [[example]]
+name = "atomic_op_latency"
+path = "examples/array_examples/atomic_op_latency.rs"
+
+[[example]]
 name = "array_ops"
 path = "examples/array_examples/array_ops.rs"
 
