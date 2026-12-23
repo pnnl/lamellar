@@ -3,7 +3,7 @@
 # wrappers), then build and run programs through every entry point (wrapper C/C++, static link, pkg-config, CMake).
 #
 #   bash tests/toolchain.sh                        the default (shmem-dist-emu) backend
-#   SHIM_FEATURES=shmem bash tests/toolchain.sh     another backend's cargo features (the run-time backend follows)
+#   SHIM_FEATURES=ucx bash tests/toolchain.sh       another backend's cargo features (the run-time backend follows)
 #
 # Needs cargo-c (`cargo install cargo-c`). Installing and compiling need no allocation; the stages that run programs are
 # skipped unless the script runs inside a Slurm allocation or SHIM_TOOLCHAIN_RUN=1 is set.

@@ -5,11 +5,12 @@
 #
 #   backend             run-time backend   cargo features
 #   shmem-dist-emu         shmem-dist-emu        (none)
-#   shmem                  shmem                 shmem
-#   ucx-basic              ucx-basic             ucx-basic
+#   shmem                  shmem                 (none)
+#   ucx-basic              ucx-basic             ucx
 #   ucx                    ucx                   ucx
 #   ucx-shared             ucx-basic             ucx-shared        (UCX as shared libraries, copied next to libshmem.so)
-#   libfabric-safe-basic   libfabric-safe-basic  libfabric-safe-basic-shared  (libfabric.so copied next to libshmem.so)
+#   libfabric-safe-basic   libfabric-safe-basic  libfabric-shared  (libfabric.so copied next to libshmem.so)
+#   libfabric-basic        libfabric-basic       libfabric-shared
 #   libfabric              libfabric             libfabric-shared
 #
 # Result: the library, header, pkg-config file, CMake package and the wrappers (shmemcc, oshrun, ...) in
