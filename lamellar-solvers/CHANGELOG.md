@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Checkpoint fix
+
+- **A resumed run no longer reuses the number of an interrupted write.** After a crash between creating
+  `.step-N.tmp` and publishing `LATEST`, `load` / `load_blocks` (and `load_blocks_multi`, `load_remap` and the
+  `load_time*` loads, which go through them) set the next number back to the loaded checkpoint's plus one, so the
+  first write after the resume used `N` again: with `step-N` left by a crash between the two renames
+  the publish failed on every file system ("File exists"); with `.step-N.tmp` left on a shared NFS directory, the
+  root removed and re-created it and another node could still resolve the name to the removed directory
+  ("No such file or directory" on that PE; the intermittent modp kill/resume failure of the two-node checks). The
+  next number is now after every name present as well. The other PEs also open `dir` before they use names the root
+  has just created, and every PE before a load (close-to-open revalidation of cached lookups on NFS).
+
 ### S4: TSQR, tall SVD, small dense kernels, entropy
 
 - `tsqr`: deterministic distributed TSQR over `Comm`. Householder leaves, a canonical binary tree (per PE, then over

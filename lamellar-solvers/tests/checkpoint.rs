@@ -253,6 +253,65 @@ fn crash_points_one_slot() {
     assert!(ok);
 }
 
+/// A crash at every point of a write, then a resumed run that writes again (the case the resume helper above does
+/// not reach: it continues without checkpoints). The resumed write must succeed, must not reuse the crashed write's
+/// number (a crash between the two renames leaves `step-N` without `LATEST`; another client may still resolve
+/// `.step-N.tmp` to the removed directory), and must be what the next load returns.
+#[test]
+fn resumed_run_writes_after_every_crash_point() {
+    let points = |slots| match slots {
+        Slots::Two => vec![
+            CrashPoint::AfterBlocks,
+            CrashPoint::AfterDirRename,
+            CrashPoint::AfterLatestTmp,
+            CrashPoint::AfterLatestRename,
+        ],
+        Slots::One => vec![
+            CrashPoint::OneAfterLatestRemoved,
+            CrashPoint::OneAfterOldRemoved,
+            CrashPoint::AfterBlocks,
+            CrashPoint::AfterDirRename,
+            CrashPoint::AfterLatestTmp,
+            CrashPoint::AfterLatestRename,
+        ],
+    };
+    for slots in [Slots::Two, Slots::One] {
+        for at in points(slots) {
+            let d = tmpdir(&format!("rewrite-{slots:?}-{at:?}"));
+            let mk = |c: CheckpointConfig| {
+                Checkpointer::with_identity(&mut SerialComm, c, 0, 4, 4, Vec::new()).unwrap()
+            };
+            let mut out = [0u64; 4];
+            mk(cfg(&d, slots))
+                .write_blocks(&mut SerialComm, &[1u64; 4], &[], None)
+                .unwrap();
+            let mut k = mk(cfg(&d, slots).with_crash_point(at));
+            let crashed = k.next_step();
+            assert!(matches!(
+                k.write_blocks(&mut SerialComm, &[2u64; 4], &[], None),
+                Err(CkptError::InjectedCrash)
+            ));
+            let mut k = mk(cfg(&d, slots));
+            k.load_blocks(&mut SerialComm, &mut out).unwrap();
+            // (Slots::One may legitimately find nothing and start again from 1)
+            if slots == Slots::Two {
+                assert!(
+                    k.next_step() > crashed,
+                    "{slots:?} {at:?}: resumed write reuses {crashed}"
+                );
+            }
+            k.write_blocks(&mut SerialComm, &[3u64; 4], &[], None)
+                .unwrap_or_else(|e| panic!("{slots:?} {at:?}: resumed write: {e}"));
+            let r = mk(cfg(&d, slots))
+                .load_blocks(&mut SerialComm, &mut out)
+                .unwrap();
+            assert!(matches!(r, BlockResume::Resumed { .. }), "{slots:?} {at:?}");
+            assert_eq!(out, [3u64; 4], "{slots:?} {at:?}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+}
+
 #[test]
 fn stale_tmp_is_cleaned_and_numbering_continues() {
     let d = tmpdir("stale");
