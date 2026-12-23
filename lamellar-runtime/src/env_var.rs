@@ -639,6 +639,11 @@ pub(crate) fn blocking_call_warning() -> Option<bool> {
 /// `LAMELLAR_RDMA_STAGING_PIECE` and `LAMELLAR_RDMA_STAGING_WINDOW`, or the values set with
 /// `LamellarWorldBuilder::with_rdma_staging_pieces` (LI14-PIECE1): (piece bytes, pieces in flight), each `None` for
 /// the backend's default.
+#[cfg(any(
+    feature = "enable-libfabric-safe-basic",
+    feature = "enable-libfabric-basic",
+    feature = "enable-libfabric"
+))]
 pub(crate) fn rdma_staging_pieces() -> (Option<usize>, Option<usize>) {
     match OVERRIDES.get().and_then(|o| o.rdma_staging_pieces) {
         Some((piece, window)) => (Some(piece), Some(window)),
