@@ -142,6 +142,8 @@ pub fn bucket(n: usize) -> usize {
 }
 
 /// Record one all-reduce of `n` elements on this thread's current phase.
+// Called only by the lamellar TeamComm.
+#[cfg_attr(not(feature = "lamellar"), allow(dead_code))]
 pub(crate) fn record_allreduce(n: usize, total: f64, barrier: f64, fetch: f64) {
     if !enabled() {
         return;
@@ -159,6 +161,8 @@ pub(crate) fn record_allreduce(n: usize, total: f64, barrier: f64, fetch: f64) {
 }
 
 /// Record one `Comm::barrier` on this thread's current phase.
+// Called only by the lamellar TeamComm.
+#[cfg_attr(not(feature = "lamellar"), allow(dead_code))]
 pub(crate) fn record_barrier(t: f64) {
     if !enabled() {
         return;
