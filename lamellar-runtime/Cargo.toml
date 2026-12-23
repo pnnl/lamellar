@@ -1050,6 +1050,10 @@ path = "examples/stress_tests/unmanaged_atomic_drop_stress.rs"
 [[example]]
 name = "startup_teardown_probe"
 path = "examples/misc/startup_teardown_probe.rs"
+
+[[example]]
+name = "rss_probe"
+path = "examples/misc/rss_probe.rs"
 [[example]]
 name = "pmi_leak_check"
 path = "examples/misc/pmi_leak_check.rs"

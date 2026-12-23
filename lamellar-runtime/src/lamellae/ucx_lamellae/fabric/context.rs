@@ -39,7 +39,72 @@ impl Default for Config {
             }
         }
 
+        // UCX-THREAD-MEM1: smaller per-worker receive queues and send-buffer pools (`LAMELLAR_UCX_LOW_MEMORY`). The keys are
+        // UCT interface settings, which `ucp_config_modify` keeps and applies when each worker opens its interfaces; it
+        // would override the environment, so a key the user set as `UCX_<key>` is left alone.
+        if crate::env_var::ucx_low_memory() {
+            for (key, value) in
+                low_memory_settings(|k| std::env::var_os(format!("UCX_{k}")).is_some())
+            {
+                let (Ok(k), Ok(v)) = (
+                    std::ffi::CString::new(key.as_str()),
+                    std::ffi::CString::new(value),
+                ) else {
+                    continue;
+                };
+                // SAFETY: `handle` is the live configuration `ucp_config_read` returned above; both strings are
+                // NUL-terminated and outlive the call, which copies them.
+                let status = unsafe { ucp_config_modify(handle, k.as_ptr(), v.as_ptr()) };
+                match Error::from_status(status) {
+                    Ok(()) => debug!("LAMELLAR_UCX_LOW_MEMORY: UCX {key}={value}"),
+                    Err(e) => debug!(
+                        "LAMELLAR_UCX_LOW_MEMORY: could not set UCX {key}={value}: {:?}",
+                        e
+                    ),
+                }
+            }
+        }
+
         Config { handle }
+    }
+}
+
+/// UCX-THREAD-MEM1: the receive queue length and the buffer-pool growth `LAMELLAR_UCX_LOW_MEMORY` gives each transport.
+/// UCX's defaults are 4095 (rc, dc) / 4096 (ud) receive entries of 8 KiB each and pools grown 1024 (send) / 512
+/// (shared-memory receive) buffers at a time, about 130 MB per worker on mlx5 InfiniBand.
+const LOW_MEMORY_RX_QUEUE_LEN: &str = "256";
+const LOW_MEMORY_BUFS_GROW: &str = "64";
+
+/// The UCX settings of `LAMELLAR_UCX_LOW_MEMORY` (key without the `UCX_` prefix, value), leaving out the keys for which
+/// `user_set(key)` says the environment already has a `UCX_<key>` value.
+pub(crate) fn low_memory_settings(user_set: impl Fn(&str) -> bool) -> Vec<(String, &'static str)> {
+    let mut out = Vec::new();
+    for tl in ["RC_MLX5", "DC_MLX5", "UD_MLX5", "RC_VERBS", "UD_VERBS"] {
+        out.push((format!("{tl}_RX_QUEUE_LEN"), LOW_MEMORY_RX_QUEUE_LEN));
+        out.push((format!("{tl}_TX_BUFS_GROW"), LOW_MEMORY_BUFS_GROW));
+    }
+    for tl in ["POSIX", "SYSV"] {
+        out.push((format!("{tl}_RX_BUFS_GROW"), LOW_MEMORY_BUFS_GROW));
+    }
+    out.retain(|(k, _)| !user_set(k));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// UCX-THREAD-MEM1: every transport gets the small queue and growth, and a key set by the user is left out.
+    #[test]
+    fn low_memory_settings_respect_the_environment() {
+        let all = low_memory_settings(|_| false);
+        assert_eq!(all.len(), 12);
+        assert!(all.contains(&("RC_MLX5_RX_QUEUE_LEN".to_string(), "256")));
+        assert!(all.contains(&("DC_MLX5_TX_BUFS_GROW".to_string(), "64")));
+        assert!(all.contains(&("SYSV_RX_BUFS_GROW".to_string(), "64")));
+        let some = low_memory_settings(|k| k == "UD_MLX5_RX_QUEUE_LEN");
+        assert_eq!(some.len(), 11);
+        assert!(!some.iter().any(|(k, _)| k == "UD_MLX5_RX_QUEUE_LEN"));
     }
 }
 
