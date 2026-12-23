@@ -393,19 +393,22 @@ pub(crate) mod lf_diag {
     pub(crate) static CQ_ENTRIES: AtomicU64 = AtomicU64::new(0);
     /// LF-GET-SMALL1: `fi_cq_read` calls that returned at least one entry.
     pub(crate) static CQ_READS: AtomicU64 = AtomicU64::new(0);
+    /// LF-GET-SMALL1 round 2: per-operation registrations (`OptOfi::op_mr`).
+    pub(crate) static OP_MRS: AtomicU64 = AtomicU64::new(0);
     pub(crate) fn report(pe: usize) {
         if std::env::var_os("LAMELLAR_LF_DIAG").is_none() {
             return;
         }
         let r = |c: &AtomicU64| c.load(Ordering::Relaxed);
         eprintln!(
-            "LF_DIAG pe={pe} post_retries={} gate_closes={} gate_waits={} gate_wait_us={} cq_entries={} cq_reads={}",
+            "LF_DIAG pe={pe} post_retries={} gate_closes={} gate_waits={} gate_wait_us={} cq_entries={} cq_reads={} op_mrs={}",
             r(&EAGAIN),
             r(&GATE_CLOSES),
             r(&GATE_WAITS),
             r(&GATE_WAIT_NS) / 1000,
             r(&CQ_ENTRIES),
-            r(&CQ_READS)
+            r(&CQ_READS),
+            r(&OP_MRS)
         );
     }
 }
@@ -1710,6 +1713,36 @@ impl CommGroup {
             }
         }
     }
+}
+
+/// LF-GET-SMALL1 round 2: a registration made for one operation ([`OptOfi::op_mr`]), closed on drop. Must be dropped
+/// only once the operation using `desc` has completed, or leaked with `mem::forget` when it may still be in flight.
+pub(crate) struct OpMr {
+    mr: *mut libfabric_sys::fid_mr,
+    pub(crate) desc: *mut std::ffi::c_void,
+}
+
+// SAFETY: the MR handle is only closed (once, in `drop`, through `fab`), and `desc` is only passed to libfabric.
+unsafe impl Send for OpMr {}
+
+impl Drop for OpMr {
+    fn drop(&mut self) {
+        // SAFETY: `mr` is the live registration made in `op_mr`, not closed before this drop.
+        let fid = unsafe { &raw mut (*self.mr).fid };
+        // SAFETY: `fid` is that registration's fid; it is closed only here.
+        unsafe { close_fid("memory region", fid) };
+    }
+}
+
+/// LF-GET-SMALL1 round 2: `LAMELLAR_LF_OPREG_MIN` (see [`OptOfi::op_mr`]). Read once per process.
+fn opreg_min() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LAMELLAR_LF_OPREG_MIN")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1 << 20)
+    })
 }
 
 /// Memory owned by the program (e.g. its `.data`/`.bss`) that we only register with the fabric;
@@ -3315,6 +3348,65 @@ impl OptOfi {
             }
         }
         Err(AllocError::OutOfMemoryError(size))
+    }
+
+    /// LF-GET-SMALL1 round 2: registers `len` bytes at `ptr` for local access, for one operation whose unregistered
+    /// destination is at least `LAMELLAR_LF_OPREG_MIN` bytes (default 1 MiB, as the ucx backend's staging limit; 0
+    /// turns it off and every unregistered destination is staged). The get then lands in the caller's buffer instead of
+    /// a staging block, so there is no copy-out. `None` (below the limit, off, a provider without provider-assigned
+    /// keys, or a failed registration) means "stage as before". The registration is closed when the [`OpMr`] drops,
+    /// which the futures do only after the operation has completed, so pinned memory is bounded by the operations in
+    /// flight.
+    ///
+    /// # Safety
+    /// `ptr` must be valid for `len` bytes until the returned [`OpMr`] is dropped.
+    pub(crate) unsafe fn op_mr(&self, ptr: *mut u8, len: usize) -> Option<OpMr> {
+        let min = opreg_min();
+        if min == 0 || len < min {
+            return None;
+        }
+        // SAFETY: `info_entry` is valid for the lifetime of the comm group.
+        let attr = unsafe { (*self.comm_group.info_entry).domain_attr };
+        // SAFETY: its `domain_attr` is valid for the same lifetime.
+        let mr_mode = unsafe { (*attr).mr_mode }.cast_unsigned();
+        if mr_mode & libfabric_sys::FI_MR_PROV_KEY == 0 {
+            return None;
+        }
+        let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
+        // SAFETY: `domain` is this backend's live domain; `ptr`/`len` are valid (fn contract); `mr` is written on
+        // success.
+        let ret = unsafe {
+            fab(|| {
+                libfabric_sys::inlined_fi_mr_reg(
+                    self.domain,
+                    ptr.cast::<libc::c_void>(),
+                    len,
+                    (libfabric_sys::FI_READ | libfabric_sys::FI_WRITE) as u64,
+                    0,
+                    0,
+                    // the destination of RDMA reads: the same PCIe relaxed ordering as the heap (LF-BW1: without it,
+                    // concurrent reads into many processes of a node land at about a fifth of line rate)
+                    mr_reg_flags(),
+                    mr.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            })
+        };
+        if ret != 0 {
+            return None;
+        }
+        // SAFETY: `fi_mr_reg` succeeded, so it wrote `mr`.
+        let mr = unsafe { mr.assume_init() };
+        // SAFETY: `mr` was just registered on this domain.
+        if unsafe { self.bind_and_enable_mr_if_required(mr) }.is_err() {
+            return None;
+        }
+        lf_diag::OP_MRS.fetch_add(1, Ordering::Relaxed);
+        Some(OpMr {
+            mr,
+            // SAFETY: `mr` is live.
+            desc: unsafe { libfabric_sys::inlined_fi_mr_desc(mr) },
+        })
     }
 
     /// Registered scratch memory for an RDMA op whose local buffer would
@@ -5764,6 +5856,23 @@ impl LibfabricAlloc {
         offset: usize,
         dst_addr: &mut [T],
     ) -> Vec<Arc<Ticket>> {
+        // SAFETY: the caller's contract, passed on unchanged.
+        unsafe { self.inner_get_ticketed_desc(pe, offset, dst_addr, None) }
+    }
+
+    /// [`Self::inner_get_ticketed`] with the local descriptor given (LF-GET-SMALL1 round 2: a destination registered
+    /// for this one operation, see [`OpMr`]); `None` looks it up as `inner_get_ticketed` does.
+    ///
+    /// # Safety
+    /// As [`Self::inner_get_ticketed`]; a given `desc` must be the descriptor of a live registration that covers
+    /// `dst_addr` until the returned tickets complete.
+    pub(crate) unsafe fn inner_get_ticketed_desc<T: Copy>(
+        &self,
+        pe: usize,
+        offset: usize,
+        dst_addr: &mut [T],
+        desc: Option<*mut std::ffi::c_void>,
+    ) -> Vec<Arc<Ticket>> {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of_val(dst_addr) <= self.num_bytes());
         if pe == self.ofi.my_pe {
@@ -5810,7 +5919,7 @@ impl LibfabricAlloc {
         let dst_ptr = dst_addr.as_mut_ptr();
         // Whole dst_addr is one contiguous buffer (staged as a single pool block when
         // staged), so one lookup covers every segment in every batch below.
-        let local_desc = self.local_desc(dst_ptr as usize);
+        let local_desc = desc.unwrap_or_else(|| self.local_desc(dst_ptr as usize));
         // LF-GET-SMALL1: one segment (every get up to `max_msg_size`): the iov, rma_iov and desc live on the stack
         // instead of in three `Vec`s per get. Same message as the loop below builds for one segment. An empty
         // destination posts nothing, as in the loop.
