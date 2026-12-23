@@ -48,3 +48,4 @@ lamellar-libfabric-sys = { path = "../communication_frameworks/libfabric-sys" }
 lamellar-ucx-sys = { path = "../communication_frameworks/lamellar-ucx-sys" }
 lamellar-libfabric-src = { path = "../communication_frameworks/libfabric-src" }
 lamellar-libfabric = { path = "../communication_frameworks/libfabric" }
+pmi = { path = "../process_management/pmi" }

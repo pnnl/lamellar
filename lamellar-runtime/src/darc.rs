@@ -693,13 +693,13 @@ fn darc_stall_warning(
     )
 }
 
-/// The current values of a Darc counter array (`ref_cnt_slice` and the like), read atomically: other threads of this PE
-/// update them atomically, and peers put into some of them (DARC-REVIEW1 C6; a plain read is a data race).
-// Whether any PE's count in `slice` is nonzero (atomic loads, no allocation).
+/// Whether any PE's count in `slice` is nonzero (atomic loads, no allocation).
 fn has_nonzero_count(slice: &CommSlice<usize>) -> bool {
     (0..slice.len()).any(|pe| slice.atomic_load_usize(pe, Ordering::SeqCst) != 0)
 }
 
+/// The current values of a Darc counter array (`ref_cnt_slice` and the like), read atomically: other threads of this PE
+/// update them atomically, and peers put into some of them (DARC-REVIEW1 C6; a plain read is a data race).
 fn load_counts(slice: &CommSlice<usize>) -> Vec<usize> {
     (0..slice.len())
         .map(|pe| slice.atomic_load_usize(pe, Ordering::SeqCst))
