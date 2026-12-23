@@ -79,6 +79,62 @@ pub(crate) enum RuntimeWarning<'a> {
         allow(dead_code)
     )]
     DeprecatedBackend(&'a str),
+    /// TEAM-DROP-WARN1: the last `LamellarWorld` handle is being dropped while team handles are alive on this PE.
+    LiveTeamsAtWorldDrop(&'a LiveTeams),
+    /// TEAM-DROP-WARN1: the world's drop has waited this many seconds for the given number of other handles to the world
+    /// team (teams, arrays, Darcs, memory regions) to be dropped on this PE.
+    WorldDropWaiting(f64, usize),
+}
+
+/// TEAM-DROP-WARN1: the team handles alive on a PE when its last `LamellarWorld` handle is dropped.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct LiveTeams {
+    /// This PE's world PE id.
+    pub(crate) my_pe: usize,
+    /// Handles to the world team other than the world's own: `world.team()` and its clones, and anything else that keeps
+    /// the world's `Arc<LamellarTeam>` (sub-teams are counted in `sub_teams`, not here).
+    pub(crate) world_team_handles: usize,
+    /// Sub-teams whose handle is still alive: (team id, number of PEs, the team's world PEs).
+    pub(crate) sub_teams: Vec<(usize, usize, Vec<usize>)>,
+}
+
+impl LiveTeams {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.world_team_handles == 0 && self.sub_teams.is_empty()
+    }
+}
+
+/// The text of [`RuntimeWarning::LiveTeamsAtWorldDrop`].
+#[cfg_attr(feature = "disable-runtime-warnings", allow(dead_code))]
+pub(crate) fn live_teams_text(t: &LiveTeams) -> String {
+    let mut what = Vec::new();
+    if t.world_team_handles > 0 {
+        let n = t.world_team_handles;
+        what.push(format!(
+            "{n} handle{} to the world team (from `world.team()`)",
+            if n == 1 { "" } else { "s" }
+        ));
+    }
+    for (id, n, pes) in &t.sub_teams {
+        let mut list = pes
+            .iter()
+            .take(8)
+            .map(|p| p.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        if pes.len() > 8 {
+            list.push_str(",...");
+        }
+        what.push(format!("sub-team {id} ({n} PEs: {list})"));
+    }
+    format!(
+        "[LAMELLAR WARNING][PE {}] The last LamellarWorld handle is being dropped while team handles are still alive on this PE: {}.
+                    Dropping the world waits until every team handle is dropped; a handle that is dropped later on this same thread (e.g. at the end of `main`) is never reached, and the program hangs at exit.
+                    Drop teams (and arrays, Darcs and memory regions created from them) before the world, e.g. `drop(team); drop(world);`.
+                    Set LAMELLAR_TEAM_DROP_WARNING=0 to disable this warning.",
+        t.my_pe,
+        what.join(", ")
+    )
 }
 
 /// `LAMELLAR_LAYOUT_WARNING=0` silences the layout warnings (`Oversubscribed`, `LauncherBinding`), for a layout chosen on purpose.
@@ -91,6 +147,12 @@ pub(crate) fn layout_warning_enabled() -> bool {
         Ok(v) => crate::env_var::parse_flag(&v).unwrap_or(true),
         Err(_) => true,
     }
+}
+
+/// `LAMELLAR_TEAM_DROP_WARNING` (default on), for the TEAM-DROP-WARN1 warnings.
+#[cfg_attr(feature = "disable-runtime-warnings", allow(dead_code))]
+fn team_drop_warning_enabled() -> bool {
+    config().team_drop_warning.unwrap_or(true)
 }
 
 /// The text of [`RuntimeWarning::LauncherBinding`].
@@ -164,6 +226,12 @@ impl<'a> RuntimeWarning<'a> {
                 RuntimeWarning::BarrierTimeout(elapsed) => {
                     elapsed > &config().deadlock_warning_timeout
                 }
+                RuntimeWarning::LiveTeamsAtWorldDrop(_) => team_drop_warning_enabled(),
+                RuntimeWarning::WorldDropWaiting(elapsed, _) => {
+                    team_drop_warning_enabled()
+                        && config().deadlock_warning_timeout > 0.0
+                        && elapsed > &config().deadlock_warning_timeout
+                }
                 // `LAMELLAR_LAYOUT_WARNING=0` silences it, for a layout that oversubscribes on purpose
                 RuntimeWarning::Oversubscribed(_, _) | RuntimeWarning::LauncherBinding(_) => {
                     layout_warning_enabled()
@@ -185,6 +253,8 @@ impl<'a> RuntimeWarning<'a> {
             // like the oversubscription warning: a slow layout, not an error
             | RuntimeWarning::LauncherBinding(_)
             | RuntimeWarning::FiProviderWithoutOffColl(_)
+            // a wait that may still end (a handle dropped on another thread), like the barrier timeout
+            | RuntimeWarning::WorldDropWaiting(_, _)
             // a deprecated backend still works as before in 0.9.x: `runtime-warnings-panic` must not stop it
             | RuntimeWarning::DeprecatedBackend(_) => {}
             _ => panic!("{msg}
@@ -238,6 +308,13 @@ impl<'a> RuntimeWarning<'a> {
                     format!("[LAMELLAR WARNING] The `{name}` backend is deprecated since 0.9.2 and will be removed in 0.10: it is slower than `libfabric` on every measured workload. It still works as before for now.
                     Please use the `libfabric` backend instead: LAMELLAR_BACKEND=libfabric (or --lamellae libfabric), built with the `enable-libfabric` feature.")
                 }
+                RuntimeWarning::LiveTeamsAtWorldDrop(teams) => live_teams_text(teams),
+                RuntimeWarning::WorldDropWaiting(elapsed, refs) => {
+                    format!("[LAMELLAR WARNING] Dropping the LamellarWorld has waited {elapsed:.0} s for {refs} other handle{} to the world team on this PE: a team (`world.team()`, a sub-team), an array, a Darc or a memory region created from the world is still alive.
+                    The world's drop waits until it is dropped. Drop it before the world, or end the thread that holds it.
+                    The timeout is LAMELLAR_DEADLOCK_WARNING_TIMEOUT ({} s); set LAMELLAR_TEAM_DROP_WARNING=0 to disable this warning.",
+                        if refs == 1 { "" } else { "s" }, config().deadlock_warning_timeout)
+                }
                 RuntimeWarning::BarrierTimeout(_) => {
                     format!("[LAMELLAR WARNING][{:?}] You have encountered a barrier timeout. Potential deadlock detected.
                     Barrier is a collective operation requiring all PEs associated with the distributed object to enter the barrier call. 
@@ -268,6 +345,40 @@ impl<'a> RuntimeWarning<'a> {
 #[cfg(all(test, not(feature = "disable-runtime-warnings")))]
 mod tests {
     use super::*;
+
+    /// TEAM-DROP-WARN1: the live-team warning names the world team handles and each sub-team with its PEs.
+    #[test]
+    fn live_teams_text_names_the_handles() {
+        let none = LiveTeams::default();
+        assert!(none.is_empty());
+        let t = LiveTeams {
+            my_pe: 3,
+            world_team_handles: 2,
+            sub_teams: vec![(1, 2, vec![0, 2]), (4, 10, (0..10).collect())],
+        };
+        assert!(!t.is_empty());
+        let text = live_teams_text(&t);
+        assert!(
+            text.starts_with("[LAMELLAR WARNING][PE 3] The last LamellarWorld handle"),
+            "{text}"
+        );
+        assert!(
+            text.contains("2 handles to the world team (from `world.team()`)"),
+            "{text}"
+        );
+        assert!(text.contains("sub-team 1 (2 PEs: 0,2)"), "{text}");
+        assert!(
+            text.contains("sub-team 4 (10 PEs: 0,1,2,3,4,5,6,7,...)"),
+            "{text}"
+        );
+        assert!(text.contains("LAMELLAR_TEAM_DROP_WARNING=0"), "{text}");
+        let one = LiveTeams {
+            my_pe: 0,
+            world_team_handles: 1,
+            sub_teams: Vec::new(),
+        };
+        assert!(live_teams_text(&one).contains(": 1 handle to the world team"));
+    }
 
     /// SCHED-WARN1: a program's own thread is not an async context; a worker thread, and a thread inside a wait that
     /// runs tasks, are.

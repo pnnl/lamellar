@@ -1295,6 +1295,19 @@ impl LamellarTeamRT {
         self.arch.team_iter().collect::<Vec<usize>>()
     }
 
+    /// TEAM-DROP-WARN1: the sub-teams of this team (and theirs, depth first) whose user handle is still alive, as
+    /// (team id, number of PEs, world PEs). A sub-team leaves its parent's `sub_teams` when its handle is dropped.
+    pub(crate) fn live_sub_teams(&self, out: &mut Vec<(usize, usize, Vec<usize>)>) {
+        let subs = self.sub_teams.read();
+        let mut ids = subs.keys().copied().collect::<Vec<_>>();
+        ids.sort_unstable();
+        for id in ids {
+            let t = &subs[&id];
+            out.push((t.id, t.num_pes, t.get_pes()));
+            t.live_sub_teams(out);
+        }
+    }
+
     pub(crate) fn team_pe_id(&self) -> Result<usize, IdError> {
         self.arch.team_pe(self.world_pe)
     }

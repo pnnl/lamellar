@@ -561,6 +561,10 @@ name = "darc_drop_inflight_test"
 path = "tests/darc/darc_drop_inflight_test.rs"
 
 [[example]]
+name = "team_drop_warn_test"
+path = "tests/team/team_drop_warn_test.rs"
+
+[[example]]
 name = "darc_am_return_test"
 path = "tests/darc/darc_am_return_test.rs"
 
