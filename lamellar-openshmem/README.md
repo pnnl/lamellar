@@ -1,11 +1,18 @@
 # lamellar-openshmem
 
-An OpenSHMEM 1.4 C API on top of the [Lamellar](https://crates.io/crates/lamellar) runtime. Unmodified C/C++ OpenSHMEM programs
-build against a generated `shmem.h` and run on any Lamellar backend (libfabric, UCX, shared memory), including
-programs that use global/static data as remote targets.
+An OpenSHMEM 1.4 subset as a C API on top of the [Lamellar](https://crates.io/crates/lamellar) runtime (what is not
+implemented is listed under [API coverage](#current-limitations)). C/C++ OpenSHMEM programs that stay within the subset
+build unmodified against a generated `shmem.h` and run on any Lamellar backend (libfabric, UCX, shared memory),
+including programs that use global/static data as remote targets.
+
+Tested: on Lamellar 0.9.x (the in-tree runtime), the backends `libfabric` (the primary one; 2 nodes, 16 PEs per node,
+`LAMELLAR_THREADS=4`), `ucx` (the same layout), and `shmem` and `shmem-dist-emu` (1 node). The CTest suite and every
+test program pass on all four; see [Testing and benchmarking](#testing-and-benchmarking).
 
 This crate is versioned on its own (not with `lamellar`): version 0.2.1 builds against `lamellar` 0.9.1, the version in
-`Cargo.toml`.
+`Cargo.toml`. Inside this repository it builds against the in-tree `lamellar-runtime` (a path dependency, with the
+runtime's own `[patch.crates-io]` lines), so its tests exercise the runtime it is checked out with; `ci/local-checks.sh`
+runs them.
 
 The design rule for this crate is that **the shim stays thin**: it maps SHMEM calls onto runtime operations
 (RMA, atomics, collectives, progress) and holds as little logic of its own as possible. Where the runtime is slow
@@ -55,7 +62,10 @@ Pick the backend with the Cargo features at install time and `LAMELLAR_BACKEND` 
 
 ## Building and installing
 
-Prerequisites: Rust 1.95 or newer (`rustup update`; `lamellar-openshmem-install` checks this first), a C compiler, Python 3 (it generates `include/shmem.h`, which is also checked in), and for
+Prerequisites: Rust 1.95 or newer for the published crate, which builds against `lamellar` 0.9.1 from crates.io
+(`rustup update`; `lamellar-openshmem-install` checks this first). A build inside this repository uses the in-tree
+runtime, which needs Rust 1.100 (its `rust-version`; Cargo enforces it); the checkout pins 1.100.0 in
+`rust-toolchain.toml`, and that is the toolchain the tests use. Also: a C compiler, Python 3 (it generates `include/shmem.h`, which is also checked in), and for
 the network backends the vendored libfabric/UCX/PMIx build dependencies already used by the Lamellar workspace (see
 [`NATIVE_DEPENDENCIES.md`](https://github.com/pnnl/lamellar/blob/master/NATIVE_DEPENDENCIES.md)). For installing and for the tests you also need [cargo-c](https://github.com/lu-zero/cargo-c)
 and CMake 3.20 or newer. The libfabric and ROFI backends also need libclang (your distribution's package, or `LIBCLANG_PATH`
@@ -171,7 +181,8 @@ oshrun [-np N] [-N|--nodes M] [--pes-per-node P] prog [args...]
 * **Inside a Slurm allocation** the processes are placed on the allocated nodes with `srun`: the single-node backends
   (`shmem-dist-emu`, `shmem`) directly, the network backends with `srun --mpi=pmix` where Slurm has PMIx, otherwise `prterun`.
 * The single-node backends (`shmem-dist-emu`, `shmem`) take their rank, size and job id from PMIx when the library was built with a PMIx
-  client (the `shmem` feature, and so every prefix from `tools/build-static.sh`, enables it) and `LAMELLAR_NUM_PES` is not set, so
+  client (any network feature, `ucx`, `libfabric` or `rofi`, enables it, and so do the `ucx`, `libfabric` and `rofi`
+  prefixes from `tools/build-static.sh`) and `LAMELLAR_NUM_PES` is not set, so
   `prterun` works. Otherwise, or when `LAMELLAR_NUM_PES` is set, they read `LAMELLAR_PE_ID`, `LAMELLAR_NUM_PES` and `LAMELLAR_JOB_ID`,
   which `oshrun` sets (or set them yourself under `srun`). A launcher that provides neither makes every process PE 0 of a 1-PE job;
   they then fight over the same `/dev/shm/lamellar_<job>_*` names (`shm_open ... File exists`).
@@ -193,7 +204,7 @@ PE's own address.
 
 | Backend (`LAMELLAR_BACKEND`) | Scope | Globals as remote targets | Notes |
 |---|---|---|---|
-| `libfabric` | multi-node | yes | Raw libfabric calls. Collectives come from libfabric's collective provider and are slow (see limitations). |
+| `libfabric` | multi-node | yes | Raw libfabric calls. Collectives come from the vendored libfabric's collective provider and are slow (see limitations). |
 | `ucx` | multi-node | yes | UCX with ticketed completion and UCC collectives. Best collective performance of the network backends. |
 | `shmem` | single node | yes | POSIX shared memory. Remaps the program's `.data/.bss` onto a shared file; see caveats below. |
 | `libfabric-safe-basic` | multi-node | yes | Original libfabric lamellae. **Deprecated** (lamellar 0.9.2, removed in 0.10); use `libfabric`. |
@@ -201,7 +212,7 @@ PE's own address.
 | `shmem-dist-emu` | single node | **no** | Original shared-memory lamellae. |
 | `rofi` | multi-node | not tested | The feature exists; it is not exercised by the tests. |
 
-The optimized lamellae (`*-opt`) are the ones the tests and tuning use. The original lamellae still build but are treated as
+The optimized lamellae (`libfabric`, `ucx`, `shmem`) are the ones the tests and tuning use. The original lamellae still build but are treated as
 legacy.
 
 ## Configuration
@@ -216,7 +227,7 @@ legacy.
 | `SHMEM_PROGRESS_THREAD` | off | `1` starts a background progress thread (costs a core per PE). |
 | `SHMEM_PROGRESS_INTERVAL_US` | 0 | Sleep between progress passes. |
 | `SHMEM_WARN_DATA` | off | Print why the data segment could not be registered. |
-| `SHMEM_SYMMETRIC_VA` | off | `1` (or a hex address) maps the symmetric heap at one virtual address that is the same on every PE (default `0x300000000000`) and registers it with the runtime, so raw pointer values can be compared or shipped between PEs. Works on `ucx-basic`, `ucx`, `libfabric`, `shmem` and (through the same registration code) `shmem-dist-emu`. The runtime pool shrinks to its own headroom in this mode. |
+| `SHMEM_SYMMETRIC_VA` | off | `1` (or a hex address) maps the symmetric heap at one virtual address that is the same on every PE (default `0x300000000000`) and registers it with the runtime, so raw pointer values can be compared or shipped between PEs. Works on `ucx-basic`, `ucx`, `libfabric`, `shmem` and (through the same registration code) `shmem-dist-emu`. The runtime pool shrinks to its own headroom in this mode. On `shmem` and `shmem-dist-emu` the runtime has no collectives on such an external registration, so the whole-team collectives take the shim's pull-based paths there. |
 | `LAMELLAR_SHMEM_EXTERNAL` | set to `1` by the shim for `shmem`, and for `shmem-dist-emu` when `SHMEM_SYMMETRIC_VA` is set | Enables the runtime's registration of caller memory on the single-node lamellae (the `.data/.bss` remap, the canonical heap). |
 | `SHMEM_REQUIRE_ALLOCATION` | off | `oshrun` refuses to run outside a Slurm allocation. |
 | `OSHRUN_LAUNCHER`, `OSHRUN_BIND` | | Launcher controls for the `srun-pmix` / `prterun` paths (see `lamellar-openshmem-tools/src/launch.rs`). |
@@ -276,7 +287,11 @@ in `include/shmem.h` is exported. By area:
   shares the range with its parent, (c) writes to a global between the copy and the remap can be lost, (d) a failed
   remap destroys the mapping and aborts, (e) statically linking `libshmem.a` puts runtime statics inside the range,
   (f) the registered start must be page aligned, and (g) `/dev/shm` usage grows by the segment size per PE.
-* `libfabric` collectives depend on libfabric 1.22's collective provider, which has two known bugs (below).
+* `libfabric` collectives use the collective provider (`coll` over RxM) of the vendored libfabric 2.8.0. Upstream
+  2.8.0 has two problems there, both handled in this tree: RxM completes collective transfers through the provider's
+  callback only on the eager path, so collective messages above the 16 KiB eager limit hang (the vendored copy carries
+  a patch, see [Runtime changes](#runtime-changes)); and `fi_broadcast` writes `ceil(count/ranks)*ranks` elements into
+  the caller's buffer (the runtime pads, see below).
 * **Static linking** needs a prefix made by `tools/build-static.sh` for the UCX and libfabric backends (see
   [A static libshmem.a](#a-static-libshmema)); the prefix from `cargo cinstall` with the `*-shared` features has no
   self-contained archive. The result still depends on the system's verbs, rdmacm and similar shared libraries, so it is
@@ -345,6 +360,12 @@ Other checks: `tests/check_header.sh` (every declared function is exported), `te
 temporary prefix and builds and runs programs through the wrappers, static link, pkg-config and CMake;
 `SHIM_FEATURES=<backend features>` selects the backend), and `make check` runs both.
 
+Pre-release checks against the in-tree runtime: `ci/local-checks.sh` (format, that every Lamellar crate resolves to this
+checkout, the build with every transport feature, the tools' unit tests, the header check, and the single-node CTest
+suite on `shmem`; also reachable as `lamellar-runtime/ci/local-checks.sh --only openshmem`), and, inside a 2-node
+allocation after staging a network backend, `ci/two-node.sh <backend> [PEs per node] [threads per PE]` (the backend's
+whole CTest suite, then the test programs at 2 x 16 PEs with `LAMELLAR_THREADS=4` by default).
+
 `tests/bench/shmem_bench.c` is a micro-benchmark that uses only the public API, so the same source builds against other
 OpenSHMEM implementations (for example Open MPI's OSHMEM) for comparison:
 
@@ -393,20 +414,21 @@ The shim depends on the following changes in `lamellar-runtime` (branch `openshm
   other PEs' data in place and fold it with `local_reduce` (shared with `shmem`) instead of applying atomic fetch-ops
   into PE 0's data, so float reductions work and every PE gets the same bits.
 
-**In the vendored libfabric** (`communication_frameworks/libfabric-src/libfabric`)
+**In the vendored libfabric** (`communication_frameworks/libfabric-src/libfabric`, release 2.8.0)
 
-* `prov/rxm/src/rxm_cq.c`: RxM only completed collective-provider (`FI_PEER_TRANSFER`) transfers through the provider's
-  callback on the eager path, so any collective message above the 16 KiB eager limit hung. The patch routes SAR and
-  rendezvous sends and receives through the callback. It carries a prototype switch, `RXM_COLL_PEER_PATCH=0`, that
-  restores the original behaviour; remove it before anything permanent. The same two gaps are present in upstream main
-  (checked 2026-10-01), so this is also an upstream report.
+* `prov/rxm/src/rxm_cq.c`: upstream RxM completes collective-provider (peer-transfer) messages through the provider's
+  callback only on the eager path, so any collective message above the 16 KiB eager limit hung. The carried patch
+  completes SAR and rendezvous sends and receives through the callback as well, including when `FI_COMPLETION` was not
+  requested. Upstream 2.8.0 still has the gap, so this is also an upstream report. The provenance and the validation
+  of the patch on 2.8.0 are in `communication_frameworks/libfabric-src/README.md`.
 
 **Needed or proposed (not done)**
 
 1. **Collectives implemented in the runtime on one-sided primitives**, with algorithm choice by rank count, node layout
    and message size, taken from UCC and Open MPI's tuned/han components: dissemination or hierarchical barrier,
    k-nomial broadcast, recursive-doubling/Bruck allgather, k-nomial and SRA allreduce, with libfabric's own collectives
-   kept only for large messages. Motivation: libfabric's provider scales linearly in PE count and has the two bugs above.
+   kept only for large messages. Motivation: libfabric's provider scales linearly in PE count and has the two problems
+   described under [Current limitations](#current-limitations).
 2. **A faster runtime barrier**: node-leader hierarchy with a shared-memory node barrier.
 3. **A true all-to-all collective.** The runtime's `alltoall` is an all-gather on at least `ucx` and `shmem`
    (every PE contributes the same `len` elements) and the libfabric version was not verified (documented on
@@ -422,7 +444,7 @@ The shim depends on the following changes in `lamellar-runtime` (branch `openshm
 7. **Error reporting for collective failures** instead of silent spins: the libfabric wait loops should surface
    a failed collective with a message and a timeout.
 8. **Strided RMA (`iput`/`iget`) as a native runtime operation** instead of per-element transfers.
-9. Upstream the two libfabric fixes.
+9. Upstream the two libfabric fixes (the RxM completion patch, and a fix for the broadcast overrun).
 10. **Feature-gate the LamellarArray code.** The shim uses only memory regions, but the runtime always
     compiles the array module (about 85k lines), which adds build time and code the shim never reaches. Gating it behind a
     Cargo feature (off for the shim) would shrink the build. The main coupling is that the memory-region code imports a few
@@ -458,5 +480,6 @@ lamellar-openshmem-tools/   a separate small crate: shmemcc, oshcc, shmemcxx, os
 tests/      CMakeLists.txt and c/, cxx/ programs; stage.sh (install a backend and build the tests); bench/ micro-benchmark
 tools/      build-static.sh (self-contained static libshmem.a), helpers that copy libfabric.so / UCX libraries next to
             libshmem.so, and one that builds the vendored PRRTE
+ci/         local-checks.sh (pre-release checks against the in-tree runtime), two-node.sh (network backends, 2 nodes)
 Makefile    wrappers, header, prrte and check targets
 ```

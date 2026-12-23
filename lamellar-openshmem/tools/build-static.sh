@@ -5,10 +5,10 @@
 #   tools/build-static.sh <backend> [prefix]       prefix defaults to target/stage/<backend>-static
 #
 #   backend    cargo features                           LAMELLAR_BACKEND values the library offers
-#   shmem      shmem                                    shmem, shmem-dist-emu
-#   ucx        ucx-basic ucx shmem                      ucx-basic, ucx, shmem, shmem-dist-emu
-#   libfabric  libfabric-safe-basic libfabric shmem     libfabric-safe-basic, libfabric, shmem, shmem-dist-emu
-#   rofi       rofi shmem                               rofi_c, shmem, shmem-dist-emu
+#   shmem      (none)                                   shmem, shmem-dist-emu
+#   ucx        ucx                                      ucx-basic, ucx, shmem, shmem-dist-emu
+#   libfabric  libfabric                                libfabric-safe-basic, libfabric-basic, libfabric, shmem, shmem-dist-emu
+#   rofi       rofi                                     rofi_c, shmem, shmem-dist-emu
 #
 # A backend names a family: the optimized lamellae and their -basic versions are always built together, and so is shmem
 # (shmem-dist-emu is part of lamellar itself), so one library serves every choice of LAMELLAR_BACKEND at run time
@@ -32,10 +32,10 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 name="${1:?usage: tools/build-static.sh <backend> [prefix]}"
 prefix="${2:-$root/target/stage/$name-static}"
 case "$name" in
-  shmem)                            family=shmem;     features="shmem" ;;
+  shmem)                            family=shmem;     features="" ;;
   ucx)                              family=ucx;       features="ucx" ;;
   libfabric)                        family=libfabric; features="libfabric" ;;
-  rofi|rofi_c)                      family=rofi;      features="rofi shmem" ;;
+  rofi|rofi_c)                      family=rofi;      features="rofi" ;;
   *) echo "tools/build-static.sh: unknown backend '$name' (see the header of this script)" >&2; exit 2 ;;
 esac
 cargo cinstall --help >/dev/null 2>&1 || { echo "tools/build-static.sh needs cargo-c: cargo install cargo-c" >&2; exit 2; }
