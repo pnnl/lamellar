@@ -27,7 +27,7 @@ impl CommMem for UcxComm {
         align: usize,
     ) -> AllocResult<CommAlloc> {
         trace!("alloc: size {} align {} type {:?}", size, align, alloc_type);
-        let inner_alloc = self.ucx.alloc(size, align, alloc_type);
+        let inner_alloc = self.ucx.alloc(size, align, alloc_type)?;
         // unsafe {
         //     inner_alloc.zeroize_bytes();
         // }

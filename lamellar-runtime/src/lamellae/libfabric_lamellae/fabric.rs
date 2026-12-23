@@ -137,6 +137,25 @@ pub(crate) fn fab<R>(f: impl FnOnce() -> R) -> R {
     LOCK.get_or_init(FabLock::from_env).with(f)
 }
 
+/// REG-ERR1: an allocation's memory (`M`), its base address, its MR and its strict-order alias (or null).
+type Registered<M> = (
+    M,
+    *mut u8,
+    *mut libfabric_sys::fid_mr,
+    *mut libfabric_sys::fid_mr,
+);
+/// What the MR exchange needs of one PE's registration: the memory range, the MR and the strict-order alias.
+type MrView = (
+    *const [u8],
+    *mut libfabric_sys::fid_mr,
+    *mut libfabric_sys::fid_mr,
+);
+/// REG-ERR1: a registration that every PE agreed on: the memory, its MR and strict-order alias, and the exchange's
+/// result.
+type Agreed<M, K> = (M, *mut libfabric_sys::fid_mr, *mut libfabric_sys::fid_mr, K);
+/// The MR exchange's result: every PE's remote address info and token.
+type MrInfos = (HashMap<usize, RemoteMemAddressInfo>, HashMap<usize, u64>);
+
 /// # Safety
 /// `fid` must be null or point to a live libfabric object that is not used after this call.
 unsafe fn close_fid(name: &str, fid: *mut libfabric_sys::fid) {
@@ -3042,6 +3061,40 @@ impl OptOfi {
         key_bytes
     }
 
+    /// REG-ERR1: the failed-entry marker, sent by a PE that could not allocate or register its memory for a collective
+    /// allocation: a record of the same length as `build_local_mr_info_bytes` builds, all zero, so its length word
+    /// (the last word before the strict-order key) is 0. No registration is 0 bytes long, so it cannot be mistaken for
+    /// a real record.
+    fn failed_mr_info_bytes(&self) -> Vec<u8> {
+        // SAFETY: `info_entry` and its `domain_attr` are valid for the lifetime of the comm group.
+        let (key_size, mr_mode) = unsafe {
+            let attr = &*(*self.comm_group.info_entry).domain_attr;
+            (attr.mr_key_size, attr.mr_mode)
+        };
+        // `mr_mode` is a C int bit mask: reinterpret the bits, as the FI_MR_* constants are u32
+        let key_part = if mr_mode.cast_unsigned() & libfabric_sys::FI_MR_RAW != 0 {
+            key_size + std::mem::size_of::<u64>()
+        } else {
+            std::mem::size_of::<u64>() + std::mem::size_of::<usize>()
+        };
+        let token = if cfg!(feature = "enable-on-node-shmem") {
+            std::mem::size_of::<u64>()
+        } else {
+            0
+        };
+        // key part, length, strict-order key, token
+        vec![0u8; key_part + std::mem::size_of::<usize>() + std::mem::size_of::<u64>() + token]
+    }
+
+    /// Whether a received record (token already split off) is the failed-entry marker (`failed_mr_info_bytes`).
+    fn is_failed_mr_info(info: &[u8]) -> bool {
+        let words = std::mem::size_of::<usize>() + std::mem::size_of::<u64>();
+        info.len() >= words
+            && info[info.len() - words..info.len() - std::mem::size_of::<u64>()]
+                .iter()
+                .all(|&b| b == 0)
+    }
+
     /// Splits the token off a received slot (see `build_local_mr_info_bytes`).
     fn split_mr_token(chunk: &[u8]) -> (&[u8], u64) {
         #[cfg(feature = "enable-on-node-shmem")]
@@ -3130,39 +3183,60 @@ impl OptOfi {
 
     /// Dispatches to the OFI collective (`FI_ALLGATHER`) path when the provider
     /// supports it, else the PMI fallback. Mirrors `libfabric_basic_lamellae::Ofi::exchange_mr_info`.
+    ///
+    /// `local` is this PE's registration `(memory, mr, strict-order alias)`, or `None` when this PE could not allocate
+    /// or register its memory. That PE still takes part, sending the failed-entry marker (REG-ERR1), and every PE gets
+    /// `Err` with the lowest PE that failed, so none waits forever. `mr_key_id` must be the same on every PE (it names the
+    /// PMI key of the fallback path), so callers draw it before anything can fail.
     fn exchange_mr_info(
         &self,
         pes: &[usize],
-        mem: *const [u8],
-        mr: *mut libfabric_sys::fid_mr,
-        strict_mr: *mut libfabric_sys::fid_mr,
+        local: Option<MrView>,
         mr_key_id: u64,
         token: u64,
-    ) -> (HashMap<usize, RemoteMemAddressInfo>, HashMap<usize, u64>) {
+    ) -> Result<MrInfos, usize> {
+        let local_bytes = match local {
+            Some((mem, mr, strict_mr)) => self.build_local_mr_info_bytes(mem, mr, strict_mr, token),
+            None => self.failed_mr_info_bytes(),
+        };
+        let mut tokens = HashMap::new();
+        let mut infos = HashMap::new();
+        let mut failed: Option<usize> = None;
+        let each = |pe: usize, record: &[u8]| {
+            let (info, tok) = Self::split_mr_token(record);
+            if Self::is_failed_mr_info(info) {
+                failed = Some(failed.map_or(pe, |f| f.min(pe)));
+            } else if failed.is_none() {
+                tokens.insert(pe, tok);
+                infos.insert(pe, self.decode_remote_mem_info_strict(info));
+            }
+        };
         if self.mr_exchange_via_collective {
-            self.collective_exchange_mr_info(pes, mem, mr, strict_mr, token)
+            self.collective_exchange_mr_info(pes, &local_bytes, each);
         } else {
-            self.manual_exchange_mr_info(pes, mem, mr, strict_mr, mr_key_id, token)
+            self.manual_exchange_mr_info(pes, &local_bytes, mr_key_id, each);
+        }
+        match (local, failed) {
+            (None, _) => Err(self.my_pe),
+            (Some(_), Some(pe)) => Err(pe),
+            (Some(_), None) => Ok((infos, tokens)),
         }
     }
 
     /// `FI_ALLGATHER`-based MR-info exchange: no PMI KVS growth, no per-call
     /// fence -- just one multicast-group allgather. Preferred whenever the
     /// provider supports it (see `mr_exchange_via_collective`).
+    /// Calls `each` with every PE's record, in `pes` order.
     fn collective_exchange_mr_info(
         &self,
         pes: &[usize],
-        mem: *const [u8],
-        mr: *mut libfabric_sys::fid_mr,
-        strict_mr: *mut libfabric_sys::fid_mr,
-        token: u64,
-    ) -> (HashMap<usize, RemoteMemAddressInfo>, HashMap<usize, u64>) {
+        key_bytes: &[u8],
+        mut each: impl FnMut(usize, &[u8]),
+    ) {
         // Held across a first-use join: every member reaches its first exchange over `pes`
         // at the same point in the (already collectively ordered) alloc sequence.
         let mcast_group = self.cached_mc_group(pes);
         let cg = &self.comm_group;
-
-        let key_bytes = self.build_local_mr_info_bytes(mem, mr, strict_mr, token);
 
         let mut all_mem_info_bytes = vec![0u8; key_bytes.len() * pes.len()];
         cg.post_collective(true, || unsafe {
@@ -3180,17 +3254,9 @@ impl OptOfi {
             )
         });
 
-        let mut tokens = HashMap::new();
-        let infos = all_mem_info_bytes
-            .chunks_exact(key_bytes.len())
-            .enumerate()
-            .map(|(pe, chunk)| {
-                let (info, tok) = Self::split_mr_token(chunk);
-                tokens.insert(pes[pe], tok);
-                (pes[pe], self.decode_remote_mem_info_strict(info))
-            })
-            .collect();
-        (infos, tokens)
+        for (pe, chunk) in all_mem_info_bytes.chunks_exact(key_bytes.len()).enumerate() {
+            each(pes[pe], chunk);
+        }
     }
 
     /// PMI-based fallback for exchanging MR info when the provider doesn't
@@ -3209,39 +3275,31 @@ impl OptOfi {
     /// this one -- the root cause of the iteration-to-iteration slowdown seen
     /// on this backend. `barrier(false)` only synchronizes; each PE still
     /// lazily fetches exactly the keys it needs via the `get()` calls below.
+    ///
+    /// Calls `each` with every PE's record, in `pes` order.
     fn manual_exchange_mr_info(
         &self,
         pes: &[usize],
-        mem: *const [u8],
-        mr: *mut libfabric_sys::fid_mr,
-        strict_mr: *mut libfabric_sys::fid_mr,
+        local_bytes: &[u8],
         mr_key_id: u64,
-        token: u64,
-    ) -> (HashMap<usize, RemoteMemAddressInfo>, HashMap<usize, u64>) {
-        let local_bytes = self.build_local_mr_info_bytes(mem, mr, strict_mr, token);
+        mut each: impl FnMut(usize, &[u8]),
+    ) {
         let key = format!("mr_info_{}", mr_key_id);
 
         self._my_pmi
-            .put(&key, &local_bytes)
+            .put(&key, local_bytes)
             .expect("PMI put failed during MR-info exchange");
         self._my_pmi
             .barrier(false)
             .expect("PMI barrier failed during MR-info exchange");
 
-        let mut tokens = HashMap::new();
-        let infos = pes
-            .iter()
-            .map(|&pe| {
-                let bytes = self
-                    ._my_pmi
-                    .get(&key, &pe)
-                    .expect("PMI get failed during MR-info exchange");
-                let (info, tok) = Self::split_mr_token(&bytes);
-                tokens.insert(pe, tok);
-                (pe, self.decode_remote_mem_info_strict(info))
-            })
-            .collect();
-        (infos, tokens)
+        for &pe in pes {
+            let bytes = self
+                ._my_pmi
+                .get(&key, &pe)
+                .expect("PMI get failed during MR-info exchange");
+            each(pe, &bytes);
+        }
     }
 
     pub(crate) fn init_barrier(self: &Arc<OptOfi>) -> FabricResult<()> {
@@ -3660,21 +3718,17 @@ impl OptOfi {
         ptr: *mut u8,
         len: usize,
     ) -> AllocResult<LibfabricAlloc> {
-        // Only the address and length are used (MR-info exchange): a raw slice pointer, so no `&mut` claims memory
-        // that the caller owns and peers may write as soon as they have the key.
-        let mem_slice = std::ptr::slice_from_raw_parts(ptr.cast_const(), len);
         let mr_key = self.alloc_manager.next_key() as u64;
-        // SAFETY: `ptr` is valid for `len` bytes and outlives the registrations (closed in `LibfabricAlloc`'s drop).
-        let (mr, strict_mr) = unsafe { self.reg_mr(ptr, len, mr_key)? };
-
-        let (remote_alloc_infos, _) = self.exchange_mr_info(
+        // REG-ERR1: a failed registration still takes part in the MR exchange (failed-entry marker), so that every PE
+        // returns the error. `ptr` is valid for `len` bytes and outlives the registrations (this fn's contract).
+        let registered = self.register_mem(Ok(((), ptr)), len, mr_key);
+        let exchanged = self.exchange_mr_info(
             &(0..self.num_pes).collect::<Vec<_>>(),
-            mem_slice,
-            mr,
-            strict_mr,
+            Self::exchange_view(&registered, len),
             mr_key,
             0,
         );
+        let ((), mr, strict_mr, (remote_alloc_infos, _)) = self.agree(registered, exchanged)?;
         let mem = LibfabricMem::External(Arc::new(ExternalMem {
             ptr: ptr as usize,
             len,
@@ -3702,6 +3756,80 @@ impl OptOfi {
         Ok(alloc)
     }
 
+    /// Anonymous, zero-filled memory for an allocation, with its base address.
+    fn map_anon(len: usize) -> AllocResult<(LibfabricMem, *mut u8)> {
+        let mmap = memmap2::MmapOptions::new()
+            .len(len)
+            .map_anon()
+            .map_err(|_| AllocError::OutOfMemoryError(len))?;
+        // anonymous mmap pages are already zero-filled by the kernel
+        let mem_base_ptr = mmap.as_ptr().cast::<u8>().cast_mut();
+        Ok((LibfabricMem::Mmap(Arc::new(mmap)), mem_base_ptr))
+    }
+
+    /// Registers an allocation's memory (`reg_mr`, behind the test-only fault-injection hook). Passes an earlier failure
+    /// through. On success: the memory, its base address, the MR and the strict-order alias.
+    fn register_mem<M>(
+        &self,
+        mem: AllocResult<(M, *mut u8)>,
+        len: usize,
+        mr_key: u64,
+    ) -> AllocResult<Registered<M>> {
+        let (mem, base) = mem?;
+        if crate::lamellae::comm::fault::registration_fails(self.my_pe) {
+            return Err(AllocError::RegistrationFailed(
+                "injected registration failure (test-fault-injection)".into(),
+            ));
+        }
+        // SAFETY: `base` is valid for `len` bytes (it is `mem`'s mapping, or memory the caller owns) and outlives the
+        // registrations: they are closed in `LibfabricAlloc`'s drop, or by `agree` when the collective fails.
+        let (mr, strict_mr) = unsafe { self.reg_mr(base, len, mr_key)? };
+        Ok((mem, base, mr, strict_mr))
+    }
+
+    /// What the MR exchange needs of a registration: `None` for a PE that failed (it sends the failed-entry marker).
+    /// Only the address and length of the memory are used: a raw slice pointer, so no `&mut` claims memory that peers
+    /// may write as soon as they have the key.
+    fn exchange_view<M>(registered: &AllocResult<Registered<M>>, len: usize) -> Option<MrView> {
+        registered.as_ref().ok().map(|&(_, base, mr, strict_mr)| {
+            (
+                std::ptr::slice_from_raw_parts(base.cast_const(), len),
+                mr,
+                strict_mr,
+            )
+        })
+    }
+
+    /// REG-ERR1: the outcome of a collective allocation or registration on this PE, from its own result and the MR
+    /// exchange's. A PE that failed returns its own error; the others close their MRs and return
+    /// `PeerRegistrationFailed` with the lowest failed PE (their memory is released when it drops). So every PE of the
+    /// collective returns an error, and none is left waiting.
+    fn agree<M, K>(
+        &self,
+        registered: AllocResult<Registered<M>>,
+        exchanged: Result<K, usize>,
+    ) -> AllocResult<Agreed<M, K>> {
+        match (registered, exchanged) {
+            (Err(e), _) => {
+                tracing::warn!(target: "libfabric-sys", "PE {}: collective memory registration failed: {e}", self.my_pe);
+                Err(e)
+            }
+            (Ok((mem, _, mr, strict_mr)), Err(pe)) => {
+                // Both MRs were registered by `register_mem` for this allocation and nothing else holds them: no
+                // allocation was built, and the peers drop the keys of a failed collective unused. They are closed before
+                // `mem` unmaps the memory. A `fid_mr` starts with its `fid` (libfabric's C layout), so the casts give the
+                // fid that `close_fid` takes.
+                // SAFETY: `mr` is a live MR (above), not used after this.
+                unsafe { close_fid("memory region", mr.cast::<libfabric_sys::fid>()) };
+                // SAFETY: as for `mr`; `close_fid` ignores a null `strict_mr` (no alias).
+                unsafe { close_fid("memory region", strict_mr.cast::<libfabric_sys::fid>()) };
+                drop(mem);
+                Err(AllocError::PeerRegistrationFailed(pe))
+            }
+            (Ok((mem, _, mr, strict_mr)), Ok(keys)) => Ok((mem, mr, strict_mr, keys)),
+        }
+    }
+
     fn full_alloc(
         self: &Arc<OptOfi>,
         data_size: usize,
@@ -3718,29 +3846,16 @@ impl OptOfi {
         };
 
         trace!(target: "libfabric-sys", "Full Allocating aligned size: {} aligned", aligned_size);
+        // REG-ERR1: allocation and registration failures are not returned before the MR exchange: this PE still takes
+        // part in it (with the failed-entry marker), so that every PE returns the error together
         #[cfg(not(feature = "enable-on-node-shmem"))]
-        let (mem, mem_base_ptr) = {
-            let mmap = memmap2::MmapOptions::new()
-                .len(aligned_size)
-                .map_anon()
-                .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
-            // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr().cast::<u8>().cast_mut();
-            (LibfabricMem::Mmap(Arc::new(mmap)), mem_base_ptr)
-        };
+        let mem = Self::map_anon(aligned_size);
 
         #[cfg(feature = "enable-on-node-shmem")]
-        let (mem, mem_base_ptr, mut same_node_bases, mut same_node_segments, token) =
+        let (mem, mut same_node_bases, mut same_node_segments, token) =
             if self.disable_on_node_shmem {
-                let mmap = memmap2::MmapOptions::new()
-                    .len(aligned_size)
-                    .map_anon()
-                    .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
-                // anonymous mmap pages are already zero-filled by the kernel
-                let mem_base_ptr = mmap.as_ptr().cast_mut();
                 (
-                    LibfabricMem::Mmap(Arc::new(mmap)),
-                    mem_base_ptr,
+                    Self::map_anon(aligned_size),
                     vec![None; self.num_pes],
                     vec![None; self.num_pes],
                     0u64,
@@ -3756,8 +3871,7 @@ impl OptOfi {
                 same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
                 same_node_segments[self.my_pe] = Some(local_segment.clone());
                 (
-                    LibfabricMem::Shmem(local_segment),
-                    mem_base_ptr,
+                    Ok((LibfabricMem::Shmem(local_segment), mem_base_ptr)),
                     same_node_bases,
                     same_node_segments,
                     token,
@@ -3790,8 +3904,7 @@ impl OptOfi {
                 same_node_bases[self.my_pe] = Some(mem_base_ptr as usize);
                 same_node_segments[self.my_pe] = Some(local_segment.clone());
                 (
-                    LibfabricMem::Shmem(local_segment),
-                    mem_base_ptr,
+                    Ok((LibfabricMem::Shmem(local_segment), mem_base_ptr)),
                     same_node_bases,
                     same_node_segments,
                     0u64,
@@ -3799,22 +3912,23 @@ impl OptOfi {
             };
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let token = 0u64;
-        // Only the address and length are used (MR-info exchange): a raw slice pointer, so no `&mut` claims memory
-        // that peers may write as soon as they have the key.
-        let mem_slice = std::ptr::slice_from_raw_parts(mem_base_ptr.cast_const(), aligned_size);
-
         let mr_key = self.alloc_manager.next_key() as u64;
-        // SAFETY: `mem_base_ptr` is valid for `aligned_size` bytes and outlives the registrations (closed in `LibfabricAlloc`'s drop).
-        let (mr, strict_mr) = unsafe { self.reg_mr(mem_base_ptr, aligned_size, mr_key)? };
-
-        let (remote_alloc_infos, tokens) = self.exchange_mr_info(
+        let registered = self.register_mem(mem, aligned_size, mr_key);
+        let exchanged = self.exchange_mr_info(
             &(0..self.num_pes).collect::<Vec<_>>(),
-            mem_slice,
-            mr,
-            strict_mr,
+            Self::exchange_view(&registered, aligned_size),
             mr_key,
             token,
         );
+        // every same-node PE attached this PE's segment before it entered the exchange: drop the name now, so a job that
+        // is killed later leaves nothing in /dev/shm (a no-op for xpmem, which has no name). Done on the failure path
+        // too, before the segments are dropped.
+        #[cfg(feature = "enable-on-node-shmem")]
+        if let Some(segment) = same_node_segments[self.my_pe].as_ref() {
+            segment.unlink_name();
+        }
+        let (mem, mr, strict_mr, (remote_alloc_infos, tokens)) =
+            self.agree(registered, exchanged)?;
         #[cfg(feature = "enable-on-node-shmem")]
         if !self.disable_on_node_shmem && use_xpmem() {
             let tokens: Vec<u64> = (0..self.num_pes)
@@ -3828,12 +3942,6 @@ impl OptOfi {
                 aligned_size,
                 self.my_pe,
             );
-        }
-        // every same-node PE attached this PE's segment before it entered the exchange: drop the name now, so a job that
-        // is killed later leaves nothing in /dev/shm (a no-op for xpmem, which has no name)
-        #[cfg(feature = "enable-on-node-shmem")]
-        if let Some(segment) = same_node_segments[self.my_pe].as_ref() {
-            segment.unlink_name();
         }
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let _ = tokens;
@@ -3877,45 +3985,28 @@ impl OptOfi {
 
         trace!(target: "libfabric-sys", "Sub Allocating aligned size: {} aligned pes: {:?}", aligned_size, pes);
 
+        // REG-ERR1: failures are not returned before the MR exchange (see `full_alloc`)
         #[cfg(not(feature = "enable-on-node-shmem"))]
-        let (mem, mem_base_ptr) = {
-            let mmap = memmap2::MmapOptions::new()
-                .len(aligned_size)
-                .map_anon()
-                .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
-            // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr().cast::<u8>().cast_mut();
-            (LibfabricMem::Mmap(Arc::new(mmap)), mem_base_ptr)
-        };
+        let mem = Self::map_anon(aligned_size);
         #[cfg(feature = "enable-on-node-shmem")]
         // A sub-allocation is collective over `pes` only, so PEs outside the group do not advance the
         // per-process shared-memory allocation id. Naming a segment after that id would let the ids drift
         // apart between PEs and hang the next world-wide allocation, so sub-allocations never use shared
         // memory: no same-node peers, and every access goes through the fabric.
-        let (mem, mem_base_ptr, same_node_bases, same_node_segments) = {
-            let mmap = memmap2::MmapOptions::new()
-                .len(aligned_size)
-                .map_anon()
-                .map_err(|_| AllocError::OutOfMemoryError(aligned_size))?;
-            // anonymous mmap pages are already zero-filled by the kernel
-            let mem_base_ptr = mmap.as_ptr().cast_mut();
-            (
-                LibfabricMem::Mmap(Arc::new(mmap)),
-                mem_base_ptr,
-                vec![None; self.num_pes],
-                vec![None; self.num_pes],
-            )
-        };
-        // Only the address and length are used (MR-info exchange): a raw slice pointer, so no `&mut` claims memory
-        // that peers may write as soon as they have the key.
-        let mem_slice = std::ptr::slice_from_raw_parts(mem_base_ptr.cast_const(), aligned_size);
-
+        let (mem, same_node_bases, same_node_segments) = (
+            Self::map_anon(aligned_size),
+            vec![None; self.num_pes],
+            vec![None; self.num_pes],
+        );
         let mr_key = self.alloc_manager.next_key() as u64;
-        // SAFETY: `mem_base_ptr` is valid for `aligned_size` bytes and outlives the registrations (closed in `LibfabricAlloc`'s drop).
-        let (mr, strict_mr) = unsafe { self.reg_mr(mem_base_ptr, aligned_size, mr_key)? };
-
-        let (remote_alloc_infos, _) =
-            self.exchange_mr_info(pes, mem_slice, mr, strict_mr, mr_key, 0);
+        let registered = self.register_mem(mem, aligned_size, mr_key);
+        let exchanged = self.exchange_mr_info(
+            pes,
+            Self::exchange_view(&registered, aligned_size),
+            mr_key,
+            0,
+        );
+        let (mem, mr, strict_mr, (remote_alloc_infos, _)) = self.agree(registered, exchanged)?;
 
         let mcast_group = self.alloc_mc_group(pes);
 

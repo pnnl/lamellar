@@ -1331,8 +1331,16 @@ static void rofi_transport_set_self_iov(rofi_transport_t *rofi, rofi_mr_desc *mr
     rofi_rwlock_unlock(&rofi->mr_lock);
 }
 
+/* REG-ERR1: the MR exchanges below take a NULL `mr` from a PE whose allocation or registration failed. That PE sends the
+ * failed-entry marker (an entry with address 0; no region starts at 0) and every PE of the exchange then returns
+ * ROFI_EXCHANGE_PEER_FAILED instead of the other PEs waiting forever or using a half-made region. */
+#define ROFI_EXCHANGE_PEER_FAILED (-FI_ECANCELED)
+
 int rofi_transport_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr) {
     if (rofi->desc.nodes == 1) {
+        if (mr == NULL) { // REG-ERR1
+            return ROFI_EXCHANGE_PEER_FAILED;
+        }
         rofi_transport_set_self_iov(rofi, mr); // ROFI-B3
         return 0;
     }
@@ -1409,8 +1417,8 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
     rofi_mutex_lock(&rofi->sub_alloc_lock);
 
     struct fi_rma_iov *sub_alloc_buf = rofi->sub_alloc_buf;
-    sub_alloc_buf[global_me].addr = (uint64_t)mr->start;
-    sub_alloc_buf[global_me].key = fi_mr_key(mr->fid);
+    sub_alloc_buf[global_me].addr = mr ? (uint64_t)mr->start : 0; // REG-ERR1: 0 is the failed-entry marker
+    sub_alloc_buf[global_me].key = mr ? fi_mr_key(mr->fid) : 0;
     DEBUG_MSG("Placing mr info (key: 0x%lx, addr: 0x%lx)... at local address: %p", sub_alloc_buf[global_me].key, sub_alloc_buf[global_me].addr, &sub_alloc_buf[global_me]);
     // ROFI-R7: per-peer barrier tokens (see rofi_transport_dissemination_barrier); sub_alloc_barrier_id is no longer used
     int ret = rofi_transport_dissemination_barrier(rofi, NULL, rofi->sub_alloc_barrier_buf, pes, team_me, num_pes,
@@ -1452,17 +1460,27 @@ int rofi_transport_sub_exchange_mr_info_manual(rofi_transport_t *rofi, rofi_mr_d
      * iov[] under mr_lock's read side, so the copy takes the write side: the lookups see the whole set of entries or
      * none of it, never a torn or half-written one. The order sub_alloc_lock -> mr_lock is not new (the gets above look
      * up rofi->mr under it), and rofi->lock is not held here. */
-    rofi_rwlock_wrlock(&rofi->mr_lock);
-    for (uint64_t pe = 0; pe < num_pes; pe++) {
+    int failed = mr == NULL; // REG-ERR1: did any PE (this one included) send the failed-entry marker?
+    for (uint64_t pe = 0; pe < num_pes && !failed; pe++) {
         uint64_t global_pe = pes == NULL ? pe : pes[pe];
-        mr->iov[global_pe] = sub_alloc_buf[global_pe];
-        DEBUG_MSG("i: %" PRIu64 "(pe: %" PRIu64 "), addr: 0x%" PRIx64 ", key: 0x%" PRIx64, pe, global_pe, (uint64_t)sub_alloc_buf[global_pe].addr, (uint64_t)sub_alloc_buf[global_pe].key); // ROFI-H1: format matches the argument type
+        if (sub_alloc_buf[global_pe].addr == 0) {
+            ERR_MSG("PE %" PRIu64 " could not allocate or register its memory region", global_pe);
+            failed = 1;
+        }
     }
-    rofi_rwlock_unlock(&rofi->mr_lock);
+    if (!failed) {
+        rofi_rwlock_wrlock(&rofi->mr_lock);
+        for (uint64_t pe = 0; pe < num_pes; pe++) {
+            uint64_t global_pe = pes == NULL ? pe : pes[pe];
+            mr->iov[global_pe] = sub_alloc_buf[global_pe];
+            DEBUG_MSG("i: %" PRIu64 "(pe: %" PRIu64 "), addr: 0x%" PRIx64 ", key: 0x%" PRIx64, pe, global_pe, (uint64_t)sub_alloc_buf[global_pe].addr, (uint64_t)sub_alloc_buf[global_pe].key); // ROFI-H1: format matches the argument type
+        }
+        rofi_rwlock_unlock(&rofi->mr_lock);
+    }
     ret = rofi_transport_dissemination_barrier(rofi, NULL, rofi->sub_alloc_barrier_buf, pes, team_me, num_pes,
                                                rofi->sub_alloc_seq_sent, rofi->sub_alloc_seq_recvd); // ROFI-R7
     rofi_mutex_unlock(&rofi->sub_alloc_lock);
-    return ret;
+    return ret ? ret : (failed ? ROFI_EXCHANGE_PEER_FAILED : 0);
 }
 
 // libfabric's coll provider has 256 group ids per endpoint (see rofi_coll_group) and never gives one back, so past that a new
@@ -1590,6 +1608,9 @@ static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi
 
 int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) {
     if (rofi->desc.nodes == 1) {
+        if (mr == NULL) { // REG-ERR1
+            return ROFI_EXCHANGE_PEER_FAILED;
+        }
         rofi_transport_set_self_iov(rofi, mr); // ROFI-B3
         return 0;
     }
@@ -1639,7 +1660,9 @@ int rofi_transport_sub_exchange_mr_info(rofi_transport_t *rofi, rofi_mr_desc *mr
 }
 
 static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi_mr_desc *mr, uint64_t *pes, uint64_t num_pes) {
-    DEBUG_MSG("Broadcasting MR Info (key: 0x%" PRIx64 ", 0x%" PRIx64 ", addr: %p) to %" PRIu64 " PEs....", mr->mr_key, (uint64_t)fi_mr_key(mr->fid), mr->start, num_pes); // ROFI-H1: format matches the argument type
+    if (mr != NULL) {
+        DEBUG_MSG("Broadcasting MR Info (key: 0x%" PRIx64 ", 0x%" PRIx64 ", addr: %p) to %" PRIu64 " PEs....", mr->mr_key, (uint64_t)fi_mr_key(mr->fid), mr->start, num_pes); // ROFI-H1: format matches the argument type
+    }
     rofi_mutex_lock(&rofi->lock);
     struct fid_mc *mc;
     int ret = rofi_transport_get_coll_group(rofi, pes, num_pes, &mc);
@@ -1652,8 +1675,8 @@ static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi
     // NOTE: Currently CXI does not provide allgather as an OFI collective, so this code path is not followed
     // However, if it were, it would error because addresses are still virtual and need to be converted to offsets
     struct fi_rma_iov rma_iov;
-    rma_iov.addr = (uint64_t)mr->start;
-    rma_iov.key = fi_mr_key(mr->fid);
+    rma_iov.addr = mr ? (uint64_t)mr->start : 0; // REG-ERR1: 0 is the failed-entry marker
+    rma_iov.key = mr ? fi_mr_key(mr->fid) : 0;
 
     struct fi_rma_iov *results = malloc(num_pes * sizeof(struct fi_rma_iov));
     if (results == NULL) {
@@ -1684,6 +1707,17 @@ static int rofi_transport_sub_exchange_mr_info_coll(rofi_transport_t *rofi, rofi
 
     /* ROFI-H24: copied under mr_lock's write side (see rofi_transport_sub_exchange_mr_info_manual), after rofi->lock is
      * dropped, so that mr_lock is never taken inside rofi->lock. */
+    int failed = mr == NULL; // REG-ERR1, as in rofi_transport_sub_exchange_mr_info_manual
+    for (uint64_t i = 0; i < num_pes && !failed; i++) {
+        if (results[i].addr == 0) {
+            ERR_MSG("PE %" PRIu64 " could not allocate or register its memory region", pes[i]);
+            failed = 1;
+        }
+    }
+    if (failed) {
+        free(results);
+        return ROFI_EXCHANGE_PEER_FAILED;
+    }
     rofi_rwlock_wrlock(&rofi->mr_lock);
     for (uint64_t i = 0; i < num_pes; i++) { // ROFI-H5
         mr->iov[pes[i]] = results[i];
