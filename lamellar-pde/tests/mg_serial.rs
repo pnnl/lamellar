@@ -5,11 +5,13 @@
 //!   and 3D (n = 15, 31), flat in `h` (within 0.05);
 //! - PCG with the damped-Jacobi cycle (declared HPD) converges to `rtol = 1e-10` in at most 12 iterations at every
 //!   size (the levels declared SPD with `GmgOpts::spd`);
+//! - the Chebyshev smoother (degree 2, Lanczos bounds) gives a V(2,2) factor `< 0.2`, flat in `h`, and its HPD
+//!   cycle preconditions CG to `rtol = 1e-10` in at most 12 iterations;
 //! - `coarsen`: n -> (n - 1) / 2, the coarse boxes follow the fine ones; even n, periodic or too-small grids stop.
 
 use lamellar_pde::bc::Homogeneous;
 use lamellar_pde::grid::{Boundary, BoxDecomp, Grid};
-use lamellar_pde::mg::{GmgOpts, LevelOp, Smoother, coarsen, serial_hierarchy};
+use lamellar_pde::mg::{Chebyshev, GmgOpts, LevelOp, Smoother, coarsen, serial_hierarchy};
 use lamellar_pde::stencil::{Laplacian, StencilOperator};
 use lamellar_solvers::comm::SerialComm;
 use lamellar_solvers::linear::mg::{MgOpts, Multigrid};
@@ -96,6 +98,39 @@ fn pcg_with_jacobi_cycle_is_flat_in_h() {
 }
 
 #[test]
+fn chebyshev_v_cycle_factor_and_pcg() {
+    let c = Smoother::Chebyshev(Chebyshev::default());
+    let f2 = [31, 63, 127].map(|n| factor::<2>(n, c));
+    let f3 = [15, 31].map(|n| factor::<3>(n, c));
+    eprintln!("chebyshev V(2,2) factors 2d {f2:?} 3d {f3:?}");
+    flat(&f2);
+    flat(&f3);
+    for n in [31u64, 63, 127] {
+        let g = Grid::<2>::cube(n, 0.0, 1.0, Boundary::Dirichlet).unwrap();
+        let opts = GmgOpts::default().with_spd(true).with_smoother(c);
+        let h = serial_hierarchy(&g, &opts, build::<2>).unwrap();
+        let mut mg = Multigrid::new(h, MgOpts::default().with_hpd(true)).unwrap();
+        let mut a = minus_lap(&g);
+        let b = rhs(g.len() as usize);
+        let mut x = vec![0.0; b.len()];
+        let o = cg(
+            &mut a,
+            &mut mg,
+            &mut SerialComm,
+            &b,
+            &mut x,
+            &LinearOpts::new(1e-10, 100),
+        )
+        .unwrap();
+        assert!(
+            o.stats.counts.iters <= 12,
+            "n = {n}: {} iterations",
+            o.stats.counts.iters
+        );
+    }
+}
+
+#[test]
 fn coarsening_rules() {
     let g = Grid::<2>::cube(31, 0.0, 1.0, Boundary::Dirichlet).unwrap();
     let (c, dc) = coarsen(&g, &BoxDecomp::new([2, 3])).unwrap();
@@ -131,4 +166,38 @@ fn coarsening_rules() {
         )
         .is_none()
     );
+}
+
+/// `GmgOpts::coarse_direct`: a one-level hierarchy whose only level is solved directly is an exact solve (residual
+/// at rounding), and a full hierarchy with the direct coarsest solve keeps the red-black factor below 0.2.
+#[test]
+fn direct_coarsest_solve() {
+    let g = Grid::<3>::cube(7, 0.0, 1.0, Boundary::Dirichlet).unwrap();
+    let opts = GmgOpts::default()
+        .with_max_levels(1)
+        .with_coarse_direct(512);
+    let h = serial_hierarchy(&g, &opts, build::<3>).unwrap();
+    let mut mg = Multigrid::new(h, MgOpts::default()).unwrap();
+    let len = g.len() as usize;
+    let b = rhs(len);
+    let mut x = vec![0.0; len];
+    mg.apply_inv(&b, &mut x).unwrap();
+    let mut r = vec![0.0; len];
+    minus_lap(&g).apply(&x, &mut r).unwrap();
+    r.iter_mut().zip(&b).for_each(|(r, b)| *r = b - *r);
+    assert!(norm(&r) <= 1e-12 * norm(&b), "direct residual {}", norm(&r));
+    let g = Grid::<3>::cube(31, 0.0, 1.0, Boundary::Dirichlet).unwrap();
+    let h = serial_hierarchy(&g, &GmgOpts::default().with_coarse_direct(512), build::<3>).unwrap();
+    let mut mg = Multigrid::new(h, MgOpts::default()).unwrap();
+    let len = g.len() as usize;
+    let b = rhs(len);
+    let (mut x, mut r, mut z) = (vec![0.0; len], b.clone(), vec![0.0; len]);
+    for _ in 0..4 {
+        mg.apply_inv(&r, &mut z).unwrap();
+        x.iter_mut().zip(&z).for_each(|(a, b)| *a += b);
+        minus_lap(&g).apply(&x, &mut r).unwrap();
+        r.iter_mut().zip(&b).for_each(|(r, b)| *r = b - *r);
+    }
+    let f = (norm(&r) / norm(&b)).powf(0.25);
+    assert!(f < 0.2, "factor {f}");
 }

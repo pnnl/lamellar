@@ -168,6 +168,11 @@ pub fn fill_indexed<S: Scalar, const D: usize>(
 }
 
 /// Call `f(i)` for every index `i` of the box `lo <= i < hi`, in row-major order.
+///
+/// Not inlined into its callers: each closure still gets its own copy with `f` inlined into the loop, and the stencil
+/// interior no longer depends on how much else the calling crate instantiates (inlined into the interior kernel, the
+/// same loop ran 2.3 times slower in one binary of the PDE-C4b study; one call per row is the cost).
+#[inline(never)]
 pub(crate) fn for_each_index<const D: usize>(
     lo: [usize; D],
     hi: [usize; D],

@@ -21,7 +21,9 @@ stencil). Not published (`publish = false`).
   `BlockIlu0`).
 - `mg`: geometric multigrid levels for `lamellar_solvers::linear::mg` (factor-2 coarsening with aligned coarse
   boxes, full weighting and linear interpolation, damped Jacobi or red-black smoothing, rediscretized operators);
-  distributed cycles equal the serial ones bitwise.
+  distributed cycles equal the serial ones bitwise. `agglomerated_hierarchy` moves the coarse levels onto a
+  sub-team and then one PE below 8³ points per PE and solves the coarsest grid directly (on by default in
+  `GmgOpts`), so its results are also independent of the PE count.
 - `disc`: `Schrodinger<D>`, `H = -Δ/2 + V`. It is both a `LinearOperator<c64>` and a krylov `HermitianOperator`.
   `disc::monge_ampere`: `MongeAmpere9` (central 9-point, cofactor Jacobian with Hessian projection, GMG on the
   rediscretized linearization, the Poisson initial guess, a background function) and `MongeAmpereWide { w }`

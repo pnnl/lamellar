@@ -9,3 +9,28 @@ API may still change, and it is not published (`publish = false`).
   Schrödinger and wave equations, non-homogeneous Dirichlet data, checkpoints that resume on another PE count or
   decomposition, geometric multigrid, and the 2-D Monge-Ampère equation (9-point and wide stencils, a BFO initial
   guess, a discrete convexity check and tabulated-data cases), with verified cases including Painlevé I.
+- Multigrid coarse levels: `mg::agglomerated_hierarchy` / `agglomerated_levels` agglomerate the coarse levels onto
+  a sub-team, and then one PE, once a level would have fewer than 8³ points per PE (`Agglomeration`: `min_local`
+  512, `target_local` 512), coarsen serially to the end and solve the coarsest grid with a dense LU
+  (`GmgOpts::coarse_direct`, 512 points). The result is bitwise that of the serial hierarchy, on every PE count.
+- **Changed defaults:** `GmgOpts::default()` now has `agglomerate = Some(Agglomeration::default())` and
+  `coarse_direct = 512`.
+  - `serial_hierarchy`, and `hierarchy` on one PE, solve a coarsest level of at most 512 points directly.
+  - `hierarchy` and `grid_levels` never agglomerate (their `build` closure is given no team).
+  - The Monge-Ampère initial guess uses `agglomerated_hierarchy`; the 9-point Jacobian's hierarchy does not (its
+    coarse coefficients are read from the fine level on the same PE).
+  - The opt-out `GmgOpts::default().with_agglomerate(None).with_coarse_direct(0)` reproduces the earlier results
+    bitwise.
+  - `cases::monge_ampere::run_with` takes the multigrid options.
+- Multigrid fine-level kernels (PDE-FINE1): the red-black update runs row by row (no per-point index division or
+  colour test), the prolongation keeps a fine point's terms in a stack buffer (no allocation per point), and the
+  level loops step the multi-index instead of dividing; the same bits as before.
+- `mg::agglomerated_levels_injected` / `agglomerated_hierarchy_injected` (with `LevelBuild`): the agglomerated
+  hierarchy for operators made from a fine-level field, which is injected onto every level (also onto sub-teams and
+  one PE). `MongeAmpere9::gmg` uses it, so the 9-point Jacobian's hierarchy is agglomerated with the defaults and its
+  V-cycle equals the serial one bitwise on every PE count.
+- `mg::Smoother::Chebyshev` (an option; the default smoother is unchanged): the degree-`k` Chebyshev polynomial in
+  `D^{-1} A` on `[lower λ, upper λ]` (defaults 2, 0.1, 1.1), with `λ` estimated once per level at setup by Lanczos on
+  `D^{-1/2} A D^{-1/2}` (Hermitian levels with a positive diagonal only; others are refused) or, when the caller
+  asserts a real positive spectrum, by power iteration (`ChebyshevBound::Power`). `mg_bench smoother=cheb`, and
+  `PDE_MA_SMOOTHER` for `pde-dist ma-scale`.
