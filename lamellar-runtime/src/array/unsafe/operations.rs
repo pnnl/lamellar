@@ -9,7 +9,7 @@ use crate::array::scalar_impls::{
     ScalarSingleIdxMultiValAmReturn, ScalarValBuf,
 };
 use crate::array::r#unsafe::UnsafeArray;
-use crate::array::{AmDist, Dist, LamellarArray, LamellarByteArray, ScalarType};
+use crate::array::{AmDist, Dist, Distribution, LamellarArray, LamellarByteArray, ScalarType};
 use crate::env_var::{IndexType, config};
 use crate::lamellae::AtomicOp;
 use crate::memregion::OneSidedMemoryRegion;
@@ -17,6 +17,7 @@ use core::panic;
 use parking_lot::Mutex;
 use std::any::TypeId;
 use std::collections::{HashMap, VecDeque};
+use std::mem::MaybeUninit;
 use std::sync::Arc;
 use std::sync::LazyLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -336,6 +337,88 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
     }
 }
 
+// LI-07-PERF1: which indices of an array are stored on the calling PE, as an O(1) test per index (see
+// `UnsafeArray::local_index_test`). `offset` returns the index's offset into `local_data()`, or `None` if it is not
+// stored on this PE (remote or out of bounds), the same answer as `pe_and_offset_for_global_index` filtered to this PE.
+enum LocalIndexTest {
+    Block {
+        lo: usize,
+        n: usize,
+        off0: usize,
+    },
+    /// `shift` is `log2(num_pes)` when `num_pes` is a power of two (a shift and a mask instead of a division)
+    Cyclic {
+        lo: usize,
+        len: usize,
+        num_pes: usize,
+        shift: Option<u32>,
+        off0: usize,
+    },
+}
+
+impl LocalIndexTest {
+    #[inline]
+    fn offset(&self, idx: usize) -> Option<usize> {
+        match *self {
+            LocalIndexTest::Block { lo, n, off0 } => {
+                let d = idx.wrapping_sub(lo);
+                (d < n).then_some(off0 + d)
+            }
+            LocalIndexTest::Cyclic {
+                lo,
+                len,
+                num_pes,
+                shift,
+                off0,
+            } => {
+                if idx >= len || idx < lo {
+                    return None;
+                }
+                let d = idx - lo;
+                let (q, r) = match shift {
+                    Some(s) => (d >> s, d & (num_pes - 1)),
+                    None => (d / num_pes, d % num_pes),
+                };
+                (r == 0).then_some(off0 + q)
+            }
+        }
+    }
+}
+
+// Splits the index chunks at chunk `c`, index `o` in it: `indices` keeps the part before (the leading local run of a
+// batch), and the part from there on is returned.
+fn split_tail<'a>(
+    indices: &mut Vec<OpInputEnum<'a, usize>>,
+    c: usize,
+    o: usize,
+) -> Vec<OpInputEnum<'a, usize>> {
+    let mut tail = indices.split_off(c);
+    if o > 0 {
+        let (head, rest) = match std::mem::replace(&mut tail[0], OpInputEnum::Vec(Vec::new())) {
+            OpInputEnum::Slice(s) => (OpInputEnum::Slice(&s[..o]), OpInputEnum::Slice(&s[o..])),
+            OpInputEnum::Vec(mut v) => {
+                let rest = v.split_off(o);
+                (OpInputEnum::Vec(v), OpInputEnum::Vec(rest))
+            }
+            // a `Val` has one index, so `o == 0`; the local-data kinds were converted to a `Vec` by the scan
+            _ => unreachable!("only Slice and Vec chunks hold more than one index after the scan"),
+        };
+        indices.push(head);
+        tail[0] = rest;
+    }
+    tail
+}
+
+// The indices of a chunk that is a `Val`, `Slice` or `Vec` (the scan converts the other kinds first).
+fn chunk_indices<'b>(chunk: &'b OpInputEnum<'_, usize>) -> &'b [usize] {
+    match chunk {
+        OpInputEnum::Val(v) => std::slice::from_ref(v),
+        OpInputEnum::Slice(s) => s,
+        OpInputEnum::Vec(v) => v,
+        _ => unreachable!("converted to a Vec by the scan"),
+    }
+}
+
 impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
     // Byte width of the packed local indices in a batch op AM (same rule as the `initiate_batch_*` fns).
     fn batch_index_size(&self) -> usize {
@@ -385,11 +468,16 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         self.initiate_batch_load_inner(indices, i_len, byte_array)
     }
 
-    // `batch_load` (LI-07): as `initiate_batch_load`, but on an UnsafeArray or a ReadOnlyArray, when every index is on
-    // this PE, the values are copied straight out of the local data instead of being sent to this PE as op AMs and
-    // read back through a result region. Those two array kinds read their local elements without atomics or locks in
-    // the op AM too, so the copy reads the same elements the same way; it only reads them at the call rather than when
-    // the AM runs, which the handle's contract (the load happens some time before the handle completes) allows.
+    // `batch_load` (LI-07): as `initiate_batch_load`, but on an UnsafeArray or a ReadOnlyArray the values of indices
+    // stored on this PE are copied straight out of the local data instead of being sent to this PE as op AMs and read
+    // back through a result region. Those two array kinds read their local elements without atomics or locks in the op
+    // AM too, so the copy reads the same elements the same way; it only reads them at the call rather than when the AM
+    // runs, which the handle's contract (the load happens some time before the handle completes) allows.
+    // LI-07-PERF1: an O(1) per-distribution test finds the leading run of local indices (it stops at the first index
+    // that is not local: remote or out of bounds). The rest of the batch takes the op-AM path exactly as before; its
+    // index tasks are submitted first, the run is copied while they pack, and the rest's result positions are shifted
+    // past the run. A batch whose first index is not local takes the unchanged AM path (one test more than before
+    // LI-07); an all-local batch returns a ready handle as before.
     // The other kinds (atomic and lock arrays) keep the AM path, which takes their atomics or locks.
     // Not used for the single-element `load`: its handle conversion expects one request in the batch handle.
     pub(crate) fn initiate_batch_load_local_fast<'a>(
@@ -398,31 +486,91 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         byte_array: LamellarByteArray,
     ) -> ArrayFetchBatchOpHandle<T> {
         let (mut indices, i_len) = index.as_op_input();
-        if matches!(
-            byte_array,
-            LamellarByteArray::UnsafeArray(_) | LamellarByteArray::ReadOnlyArray(_)
-        ) && let Some(vals) = self.local_batch_load(&mut indices, i_len)
+        if i_len > 0
+            && matches!(
+                byte_array,
+                LamellarByteArray::UnsafeArray(_) | LamellarByteArray::ReadOnlyArray(_)
+            )
+            && let Some(test) = self.local_index_test()
         {
-            return ArrayFetchBatchOpHandle::new_ready(byte_array, vals);
+            match self.local_run_end(&mut indices, &test) {
+                None => {
+                    let vals = self.copy_local_run(&indices, &test, i_len);
+                    return ArrayFetchBatchOpHandle::new_prefilled(
+                        byte_array,
+                        VecDeque::new(),
+                        vals,
+                        i_len,
+                    );
+                }
+                Some((k, c, o)) if k > 0 => {
+                    let tail = split_tail(&mut indices, c, o);
+                    let operand = self.load_operand_bytes();
+                    let wait = self.one_val_bytes_multi_indices_start::<OneSidedMemoryRegion<u8>>(
+                        byte_array.clone(),
+                        &operand,
+                        tail,
+                        ArrayOpCmd::Load,
+                        BatchReturnType::Vals,
+                        self.batch_index_size(),
+                    );
+                    let vals = self.copy_local_run(&indices, &test, i_len);
+                    let mut reqs = wait();
+                    // the tail's result positions count from its first index, which is position `k` of the batch
+                    for (_, pos) in reqs.iter_mut() {
+                        for p in pos.iter_mut() {
+                            *p += k;
+                        }
+                    }
+                    return ArrayFetchBatchOpHandle::new_prefilled(byte_array, reqs, vals, i_len);
+                }
+                // the first index is not local: the whole batch takes the AM path, as before LI-07
+                Some(_) => {}
+            }
         }
         self.initiate_batch_load_inner(indices, i_len, byte_array)
     }
 
-    // The values at `indices` if every one of them is a valid index stored on this PE, else `None` (nothing is read
-    // then; the caller takes the AM path, which also reports an out-of-bounds index as before).
-    // An index input given as an array's local data is copied into a `Vec` first (the AM path copies it the same
-    // way, with `to_vec`, before it reads it), so the fallback sees the same indices.
-    fn local_batch_load(
-        &self,
-        indices: &mut [OpInputEnum<'_, usize>],
-        i_len: usize,
-    ) -> Option<Vec<T>> {
-        if i_len == 0 {
+    // The O(1) test for "global index (of this, possibly sub-, array) is stored on this PE" and its offset into
+    // `local_data()`, built from the general `pe_and_offset_for_global_index` at the first local index; `None` when
+    // this PE holds no element of the array. Block: the local indices are the contiguous range `[lo, lo + n)` and the
+    // offset grows by one per index. Cyclic: they are `lo, lo + num_pes, ...` below the length (`lo < num_pes`), and
+    // the offset grows by one per step. Debug builds check every answer against the general function.
+    fn local_index_test(&self) -> Option<LocalIndexTest> {
+        let my_pe = self.inner.data.my_pe;
+        let n = self.num_elems_local();
+        if n == 0 {
             return None;
         }
-        let my_pe = self.inner.data.my_pe;
-        let mut offsets = Vec::with_capacity(i_len);
-        for chunk in indices.iter_mut() {
+        let lo = self.first_global_index_for_pe(my_pe)?;
+        let (pe, off0) = self.pe_and_offset_for_global_index(lo)?;
+        if pe != my_pe {
+            return None;
+        }
+        let num_pes = self.inner.data.num_pes;
+        Some(match self.inner.distribution {
+            Distribution::Block => LocalIndexTest::Block { lo, n, off0 },
+            Distribution::Cyclic => LocalIndexTest::Cyclic {
+                lo,
+                len: self.inner.size,
+                num_pes,
+                shift: num_pes.is_power_of_two().then(|| num_pes.trailing_zeros()),
+                off0,
+            },
+        })
+    }
+
+    // Where the leading run of local indices ends: `None` if every index is local, else (run length, chunk, index in
+    // chunk) of the first index that is not. Index chunks given as an array's local data are copied into a `Vec`
+    // first (the AM path copies them the same way, with `to_vec`, before it reads them), so the AM path sees the same
+    // indices.
+    fn local_run_end(
+        &self,
+        indices: &mut [OpInputEnum<'_, usize>],
+        test: &LocalIndexTest,
+    ) -> Option<(usize, usize, usize)> {
+        let mut k = 0;
+        for (c, chunk) in indices.iter_mut().enumerate() {
             if !matches!(
                 chunk,
                 OpInputEnum::Val(_) | OpInputEnum::Slice(_) | OpInputEnum::Vec(_)
@@ -430,24 +578,42 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                 let owned = std::mem::replace(chunk, OpInputEnum::Vec(Vec::new()));
                 *chunk = OpInputEnum::Vec(owned.to_vec());
             }
-            let idxs: &[usize] = match chunk {
-                OpInputEnum::Val(v) => std::slice::from_ref(v),
-                OpInputEnum::Slice(s) => s,
-                OpInputEnum::Vec(v) => v,
-                _ => unreachable!("converted to a Vec above"),
-            };
-            for idx in idxs {
-                match self.pe_and_offset_for_global_index(*idx) {
-                    Some((pe, offset)) if pe == my_pe => offsets.push(offset),
-                    _ => return None,
-                }
+            let idxs = chunk_indices(chunk);
+            if let Some(o) = idxs.iter().position(|&idx| test.offset(idx).is_none()) {
+                return Some((k + o, c, o));
             }
+            k += idxs.len();
         }
+        None
+    }
+
+    // The values at `indices`, every one of which `local_run_end` found local, in a result vector of capacity
+    // `i_len` (the whole batch).
+    fn copy_local_run(
+        &self,
+        indices: &[OpInputEnum<'_, usize>],
+        test: &LocalIndexTest,
+        i_len: usize,
+    ) -> Vec<MaybeUninit<T>> {
         // SAFETY: the same unsynchronized read of this PE's local elements that the op AM for an UnsafeArray or a
         // ReadOnlyArray does (`local_data().local_load`): for an UnsafeArray the caller of the unsafe `batch_load`
         // guarantees no conflicting writes, and a ReadOnlyArray is never written. The slice is dropped before return.
         let local = unsafe { self.local_data() };
-        Some(offsets.into_iter().map(|o| local[o]).collect())
+        let my_pe = self.inner.data.my_pe;
+        let mut vals: Vec<MaybeUninit<T>> = Vec::with_capacity(i_len);
+        for chunk in indices {
+            vals.extend(chunk_indices(chunk).iter().map(|&idx| {
+                let off = test.offset(idx);
+                debug_assert_eq!(
+                    off,
+                    self.pe_and_offset_for_global_index(idx)
+                        .and_then(|(pe, off)| (pe == my_pe).then_some(off)),
+                    "LI-07 local index test disagrees at index {idx}"
+                );
+                MaybeUninit::new(local[off.expect("found local by local_run_end")])
+            }));
+        }
+        vals
     }
 
     fn initiate_batch_load_inner(
@@ -763,11 +929,26 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         &self,
         byte_array: LamellarByteArray,
         val_bytes: &[u8],
-        mut indices: Vec<OpInputEnum<usize>>,
+        indices: Vec<OpInputEnum<usize>>,
         op: ArrayOpCmd<T>,
         ret: BatchReturnType,
         index_size: usize,
     ) -> VecDeque<(AmHandle<R>, Vec<usize>)> {
+        self.one_val_bytes_multi_indices_start(byte_array, val_bytes, indices, op, ret, index_size)(
+        )
+    }
+
+    // `one_val_bytes_multi_indices` in two steps: this submits the index-batch tasks and returns the wait for them
+    // (LI-07-PERF1: `batch_load` copies its local run on the calling thread in between).
+    fn one_val_bytes_multi_indices_start<R: AmDist>(
+        &self,
+        byte_array: LamellarByteArray,
+        val_bytes: &[u8],
+        mut indices: Vec<OpInputEnum<usize>>,
+        op: ArrayOpCmd<T>,
+        ret: BatchReturnType,
+        index_size: usize,
+    ) -> impl FnOnce() -> VecDeque<(AmHandle<R>, Vec<usize>)> + use<R, T> {
         debug_assert_eq!(val_bytes.len(), std::mem::size_of::<T>());
         let val_bytes: Arc<[u8]> = Arc::from(val_bytes);
         let num_per_batch = (config().am_size_threshold as f32 / index_size as f32).ceil() as usize;
@@ -888,13 +1069,15 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         // progress on their own via the executor's own spawn. (smol's
         // exec_task() runs a queued task on the calling thread.)
         let scheduler = self.inner.data.team.scheduler.clone();
-        scheduler.block_in_place(|| {
-            while tasks_done.load(Ordering::SeqCst) < num_tasks {
-                scheduler.exec_task();
-            }
-        });
+        move || {
+            scheduler.block_in_place(|| {
+                while tasks_done.load(Ordering::SeqCst) < num_tasks {
+                    scheduler.exec_task();
+                }
+            });
 
-        std::mem::take(&mut *results.lock())
+            std::mem::take(&mut *results.lock())
+        }
     }
 
     // in general this type of operation will likely incur terrible cache performance, the obvious optimization is to apply the updates locally then send it over,
