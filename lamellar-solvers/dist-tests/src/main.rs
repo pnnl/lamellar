@@ -38,6 +38,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod modp_tests;
+mod pool;
 mod s1_bench;
 mod s1_io;
 mod s1_oracle;
@@ -1110,6 +1111,11 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
 #[lamellar::main]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).take_while(|a| a != "--").collect();
+    // before the world, which pins the main thread to one core (RAYON-AFF1, see `pool`)
+    if let Err(e) = pool::build_before_world(args.first().map(String::as_str)) {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
     let world: LamellarWorld = lamellar::LamellarWorldBuilder::new().build();
     let team = world.team();
     let (me, np) = (world.my_pe(), world.num_pes());

@@ -60,15 +60,10 @@ fn bench<S: Scalar, C: Comm>(
             .flat_map(|i| (0..n as u64).map(move |j| entry::<S>(i * n as u64 + j)))
             .collect()
     };
-    let threads: usize = std::env::var("S4_RAYON_THREADS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
-    // the global pool (the communicator is not Send, so `install` on a local pool is not an option)
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build_global()
-        .map_err(|e| e.to_string())?;
+    // the global pool, built by `main` before the world (the communicator is not Send, so `install` on a local pool is
+    // not an option)
+    let threads = crate::pool::threads("S4_RAYON_THREADS");
+    crate::pool::check(threads)?;
     let opts = TsqrOpts::new().with_par(threads > 1);
     let mut totals = Vec::new();
     let mut rss_max = 0.0f64;

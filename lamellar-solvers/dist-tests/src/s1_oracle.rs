@@ -557,18 +557,12 @@ pub fn run(comm: &mut TeamComm, args: &[String]) -> R<()> {
     let method = args.get(2).cloned().unwrap_or_else(|| "auto".into());
     method_of(&method)?;
     let sel = args.get(3).cloned().unwrap_or_else(|| "standard".into());
-    let threads: usize = std::env::var("S1_RAYON_THREADS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
+    let threads = crate::pool::threads("S1_RAYON_THREADS");
     let seed: u64 = std::env::var("S1_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build_global()
-        .map_err(e2s)?;
+    crate::pool::check(threads)?;
     let (me, np) = (comm.rank(), comm.size());
     let stem = outp
         .file_stem()

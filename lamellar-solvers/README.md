@@ -171,6 +171,33 @@ cargo build --profile release-dev -p lamellar-solvers-dist-tests --features ucx
 ci/two-node.sh target/release-dev/solvers-dist ucx <shared directory>
 ```
 
+## Threads per PE: the rayon pool and PE shapes
+
+**Build the rayon pool before the `LamellarWorld`.** Every `par` option runs on the caller's current rayon pool.
+When other PEs share the node, `LamellarWorldBuilder::build` pins the PE's main thread to one core, and a thread
+inherits the CPU mask of the thread that starts it. A pool built after the world therefore runs all its threads on
+that one core: the dense kernels ran 1.9-3.2x slower at 16 PEs per node, and LOBPCG 5.5x and TSQR 9x slower at
+4 PEs × 16 threads (RAYON-AFF1). A pool built before the world keeps the cores the launcher gave the process. The
+`solvers-dist` drivers build their global pool in `main`, before the world (`dist-tests/src/pool.rs`). If a pool
+must be built later, record the process mask (`sched_getaffinity`) before the world is built and set it on each pool
+thread in the pool's `start_handler`.
+
+Recommended shapes on a 64-core node (deception, SCHED-STUDY1, ucx and libfabric):
+
+| code | PEs per node × threads | cores per PE |
+|---|---|---|
+| solvers and PDE (default) | 16 × (`LAMELLAR_THREADS=1` + a rayon pool of 4) | 4 |
+| LOBPCG, or another all-reduce-bound run, at 4-8 nodes (per code, not a default) | 8 × (`LAMELLAR_THREADS=1` + a rayon pool of 7) | 8 |
+| runtime-level codes (active messages, RDMA; bale) | 16 × `LAMELLAR_THREADS=4`, no rayon pool | 4 |
+
+- With `LAMELLAR_THREADS=1` the main thread sleeps inside the pool's `install` while the pool computes, and does the
+  communication between kernels, so the pool gets all the PE's cores. Do not run Lamellar workers
+  (`LAMELLAR_THREADS` ≥ 2) on the cores of a rayon pool: idle workers spin, and that cost 1.25-2.7x.
+- The 8 × 7 shape makes LOBPCG's all-reduces cheaper (0.57-0.82x of the time of the default shape at 4-8 nodes),
+  but ChFSI and GMG are 1.6-2.4x slower with it.
+- Launch with `srun --ntasks-per-node=<PEs> --cpus-per-task=<cores per PE> --cpu-bind=cores`. **`--cpu-bind=cores` is
+  required**: it gives each PE its own cores before the process starts, and so to the pool built before the world.
+
 ## Collective rules
 
 These hold for every function documented as **collective** (all PEs call it or none):
