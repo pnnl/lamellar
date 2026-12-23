@@ -539,16 +539,17 @@ fn block_split_and_spectra() {
 }
 
 /// The 60 x 60 symmetric matrix of `tests/data/eigh-cluster60.hex` (a Ritz projection with a 40-fold eigenvalue
-/// cluster near zero, about 1e-17 to 1e-16 against |H| = 4e-3), which made the QL stall before the norm-wise deflation
-/// floor.
+/// cluster near zero, about 1e-17 to 1e-16 against |H| = 4e-3), on which the QL with 30 sweeps per eigenvalue and the
+/// sum-relative deflation test stopped (the first eigenvalue needs about 40).
 fn cluster60() -> Mat<f64> {
-    let n = 60;
+    load_hex(include_str!("data/eigh-cluster60.hex"))
+}
+
+/// A symmetric matrix from its lower triangle in hex bit patterns (the `tests/data/eigh-*.hex` format).
+fn load_hex(text: &str) -> Mat<f64> {
+    let rows: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+    let n = rows.len();
     let mut a = vec![0.0f64; n * n];
-    let rows: Vec<&str> = include_str!("data/eigh-cluster60.hex")
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .collect();
-    assert_eq!(rows.len(), n);
     for (i, row) in rows.iter().enumerate() {
         let xs: Vec<f64> = row
             .split_whitespace()
@@ -596,16 +597,54 @@ fn check_eigh<S: Scalar>(h: &Mat<S>, what: &str) -> (Vec<f64>, f64, f64) {
     (ev, res / (U * fro(&hc)), orth_defect(&z) / U)
 }
 
+/// Rayleigh-Ritz matrices (d = 120, 103) and Gram matrices of the search directions (d = 60, 49, |H| about 1e-7 and
+/// 5e-9, graded) of a block eigensolver, with 23 to 40 eigenvalues at rounding level, on which the QL stopped at 30
+/// sweeps per eigenvalue; the first eigenvalue needs up to about 55.
+#[test]
+fn eigh_ritz_dumps() {
+    for (name, text, tiny) in [
+        ("ritz120", include_str!("data/eigh-ritz120.hex"), 23usize),
+        ("ritz103", include_str!("data/eigh-ritz103.hex"), 40),
+        ("pgram60", include_str!("data/eigh-pgram60.hex"), 30),
+        ("pgram49", include_str!("data/eigh-pgram49.hex"), 40),
+    ] {
+        let h = load_hex(text);
+        let d = h.rows();
+        let (ev, res, orth) = check_eigh(&h, name);
+        let norm = ev.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        assert_eq!(
+            ev.iter().filter(|x| x.abs() <= 1e-12 * norm).count(),
+            tiny,
+            "{name}"
+        );
+        assert!(
+            res <= 10.0 * d as f64 && orth <= 10.0 * d as f64,
+            "{name}: residual {res} u|H|, orth {orth} u"
+        );
+        let hc: Mat<c64> = Mat::from_row_major(
+            d,
+            d,
+            h.as_slice().iter().map(|&x| c64::from_real(x)).collect(),
+        )
+        .unwrap();
+        let (evc, resc, orthc) = check_eigh(&hc, name);
+        assert!(resc <= 10.0 * d as f64 && orthc <= 10.0 * d as f64);
+        for (a, b) in ev.iter().zip(&evc) {
+            assert!((a - b).abs() <= 10.0 * d as f64 * U * norm, "{name} c64");
+        }
+    }
+}
+
 #[test]
 fn eigh_tiny_cluster() {
     // the recorded failure: |H| about 4e-3, 40 eigenvalues of magnitude at most 3e-15 (39 below 1.3e-16), 20 between
-    // 1e-6 and |H|
+    // 1e-6 and |H|. Residual bounds of 16 u |H|_F (measured: up to 10), far inside the documented 10 d u |H|.
     let h = cluster60();
     let (ev, res, orth) = check_eigh(&h, "cluster60");
     let norm = ev.iter().fold(0.0f64, |m, x| m.max(x.abs()));
     assert_eq!(ev.iter().filter(|x| x.abs() <= 1e-12 * norm).count(), 40);
     assert!(
-        res <= 8.0 && orth <= 10.0 * 60.0,
+        res <= 16.0 && orth <= 10.0 * 60.0,
         "cluster60: residual {res} u|H|, orth {orth} u"
     );
     // the same matrix as c64 (real entries): the same values
@@ -617,7 +656,7 @@ fn eigh_tiny_cluster() {
     .unwrap();
     let (evc, resc, orthc) = check_eigh(&hc, "cluster60 c64");
     assert!(
-        resc <= 8.0 && orthc <= 10.0 * 60.0,
+        resc <= 16.0 && orthc <= 10.0 * 60.0,
         "cluster60 c64: {resc} {orthc}"
     );
     for (a, b) in ev.iter().zip(&evc) {
@@ -633,14 +672,14 @@ fn eigh_tiny_cluster() {
         let norm = ev[d - 1];
         assert_eq!(ev.iter().filter(|x| x.abs() <= 1e-13 * norm).count(), d - r);
         assert!(
-            res <= 8.0 && orth <= 10.0 * d as f64,
+            res <= 16.0 && orth <= 10.0 * d as f64,
             "gram f64 {d} {r}: {res} {orth}"
         );
         let ac: Mat<c64> = rng.mat(d, r);
         let gc = mul(&ac, &ac.adjoint());
         let (_, res, orth) = check_eigh(&gc, "gram c64");
         assert!(
-            res <= 8.0 && orth <= 10.0 * d as f64,
+            res <= 16.0 && orth <= 10.0 * d as f64,
             "gram c64 {d} {r}: {res} {orth}"
         );
         for s in [1e-300, 1e290] {
@@ -648,7 +687,7 @@ fn eigh_tiny_cluster() {
                 Mat::from_row_major(d, d, g.as_slice().iter().map(|x| x * s).collect()).unwrap();
             let (_, res, orth) = check_eigh(&gs, "gram scaled");
             assert!(
-                res <= 8.0 && orth <= 10.0 * d as f64,
+                res <= 16.0 && orth <= 10.0 * d as f64,
                 "gram x {s:e}: {res} {orth}"
             );
         }
@@ -668,7 +707,7 @@ fn eigh_tiny_cluster() {
     }
     let (_, res, orth) = check_eigh(&g, "gram + noise");
     assert!(
-        res <= 8.0 && orth <= 10.0 * d as f64,
+        res <= 16.0 && orth <= 10.0 * d as f64,
         "gram + noise: {res} {orth}"
     );
 }

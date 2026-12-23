@@ -7,7 +7,7 @@
 //!   negative).
 //! - [`svd`]: one-sided (Hestenes) Jacobi SVD.
 //! - [`eigvalsh`] / [`eigh`]: Hermitian eigenvalues (and vectors) by Householder tridiagonalisation and the crate's
-//!   implicit QL ([`crate::linalg::tridiag`]); [`eigvalsh`] takes a values-only path.
+//!   implicit QL / QR ([`crate::linalg::tridiag`]); [`eigvalsh`] takes a values-only path.
 //! - [`gram_smaller`] and [`hermitian_defect`]: helpers.
 //!
 //! Every kernel is local (no communication) and deterministic: the same input gives the same bits, whatever the
