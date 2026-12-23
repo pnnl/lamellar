@@ -1033,6 +1033,29 @@ impl LamellarWorldBuilder {
     }
 
     #[doc(alias = "Collective")]
+    /// Shrink the UCX backend's per-worker receive queues and send-buffer pools, instead of `LAMELLAR_UCX_LOW_MEMORY`
+    /// (which this overrides). By default each UCX worker (up to four per PE, see `LAMELLAR_UCX_WORKERS`) holds about
+    /// 130 MB of receive and send buffers on InfiniBand; with this option about 20 MB. Lamellar uses UCX for RMA and
+    /// atomics only, which do not use those buffers. `UCX_*` variables set in the environment keep their values. No
+    /// effect on other backends.
+    ///
+    /// # Collective Operation
+    /// All PEs must use the same value.
+    ///
+    /// # Examples
+    ///
+    ///```
+    /// use lamellar::LamellarWorldBuilder;
+    ///
+    /// let builder = LamellarWorldBuilder::new()
+    ///                             .with_ucx_low_memory(true);
+    ///```
+    pub fn with_ucx_low_memory(mut self, enabled: bool) -> LamellarWorldBuilder {
+        self.overrides.ucx_low_memory = Some(enabled);
+        self
+    }
+
+    #[doc(alias = "Collective")]
     /// Instantiate a LamellarWorld object
     ///
     /// # Collective Operation

@@ -163,6 +163,14 @@
 //!   so memory stays bounded, default: 0 (off; parked buffers are freed by the next barrier or `wait_all`)
 //! - `LAMELLAR_UCX_WORKERS` - (ucx backends) UCX workers per PE; data-path operations use worker `thread id % n`, barriers and key exchange
 //!   stay on worker 0. Clamped to [1, 16], must be identical on every PE, default: clamp(threads per PE, 1, 4)
+//! - `LAMELLAR_UCX_LOW_MEMORY` - (ucx backend) flag: shrink UCX's per-worker receive queues and send-buffer pools, which cost
+//!   about 130 MB of resident memory per UCX worker (so per PE, about 0.5 GB with the default 4 workers) on InfiniBand
+//!   (mlx5). Sets the receive queues of the rc, dc and ud transports to 256 entries (`UCX_RC_MLX5_RX_QUEUE_LEN` and the
+//!   like, UCX default 4095/4096) and their send-buffer and shared-memory receive-buffer growth to 64 (`*_TX_BUFS_GROW`,
+//!   `UCX_POSIX_RX_BUFS_GROW`, `UCX_SYSV_RX_BUFS_GROW`, default 1024/512); a `UCX_*` variable set in the environment keeps
+//!   its value. Lamellar uses UCX for RMA and atomics only, which do not consume receive queue entries. Must be
+//!   identical on every PE. `LamellarWorldBuilder::with_ucx_low_memory` overrides it. Default: off. `LAMELLAR_UCX_WORKERS=1`
+//!   saves the per-worker memory another way (one worker instead of up to four), at a cost in multi-threaded RMA rates
 //! - `LAMELLAR_UCX_SHARD_MODE` - (ucx backend) how data-path operations choose a worker, `<mode>[:<bytes>]`: `bulk` (default) shards transfers
 //!   of at least `<bytes>` (default 0, every size) by issuing thread, `bulkget`/`bulkput` shard only gets/puts that way, `pe` always chooses by
 //!   target PE. For example `bulk:65536`
@@ -576,6 +584,7 @@ pub(crate) struct Overrides {
     pub heap_size: Option<usize>,
     pub blocking_call_warning: Option<bool>,
     pub shmem_external: Option<bool>,
+    pub ucx_low_memory: Option<bool>,
 }
 
 static OVERRIDES: std::sync::OnceLock<Overrides> = std::sync::OnceLock::new();
@@ -611,6 +620,19 @@ pub(crate) fn shmem_external() -> bool {
         .get()
         .and_then(|o| o.shmem_external)
         .unwrap_or_else(|| env_flag("LAMELLAR_SHMEM_EXTERNAL"))
+}
+
+/// `LAMELLAR_UCX_LOW_MEMORY`, or the flag set with `LamellarWorldBuilder::with_ucx_low_memory` (UCX-THREAD-MEM1).
+#[cfg_attr(
+    not(any(feature = "enable-ucx", feature = "enable-ucx-basic")),
+    allow(dead_code)
+)]
+pub(crate) fn ucx_low_memory() -> bool {
+    OVERRIDES
+        .get()
+        .and_then(|o| o.ucx_low_memory)
+        .or(config().ucx_low_memory)
+        .unwrap_or(false)
 }
 
 /// Parses `LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT`: unset, empty or `fence` is the fencing wait (`false`), `own` the wait for
@@ -709,6 +731,11 @@ pub struct Config {
     /// gets/puts that way; "pe": always by target PE. For example `bulk:65536`.
     #[serde(default = "default_ucx_shard_mode")]
     pub ucx_shard_mode: String,
+
+    /// UCX-THREAD-MEM1: `LAMELLAR_UCX_LOW_MEMORY`, shrink UCX's per-worker receive queues and send-buffer pools (see the
+    /// module docs). Default: off
+    #[serde(deserialize_with = "deserialize_bool_or_int_to_bool", default)]
+    pub ucx_low_memory: Option<bool>,
 
     /// flag used to print warnings when users call barriers on worker threads. Default: true
     #[serde(deserialize_with = "deserialize_bool_or_int_to_bool", default)]
