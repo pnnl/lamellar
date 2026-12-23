@@ -150,6 +150,8 @@ impl Drop for LibfabricComm {
     #[tracing::instrument(skip_all, level = "debug")]
     fn drop(&mut self) {
         trace!("dropping libfabric-sys comm");
+        // LF-TEARDOWN1: allocations dropped from here on keep their memory until the domain is closed
+        self.ofi.begin_teardown();
         // staging blocks cached for reuse (or parked for an unmanaged operation) still count as allocated: complete
         // the operations in flight and give them back before checking for leaks
         self.ofi.quiesce();

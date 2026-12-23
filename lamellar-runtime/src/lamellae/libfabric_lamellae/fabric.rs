@@ -1691,6 +1691,15 @@ pub(crate) struct OptOfi {
     /// and Drop::drop below calls it too as a fallback for any other path that
     /// drops the last Arc<OptOfi> without going through comm.rs first.
     teardown_done: AtomicBool,
+    /// LF-TEARDOWN1: set once the world teardown has started (`LibfabricComm::drop`). From then on an allocation whose
+    /// last handle drops closes its MR as before but parks its backing memory in `teardown_mem` instead of unmapping
+    /// it; `final_teardown` releases it after the domain is closed. The verbs provider's MR cache keeps a closed MR
+    /// registered until the domain closes, so unmapping first leaves the pages pinned by the registration alone, and
+    /// the domain close then frees them one page at a time (measured: about 5.6 s per PE at 16 PEs on a node with a
+    /// 4 GiB heap, against 0.16 s at 1 PE). Kept mapped, the domain close only unpins them, and the unmap that follows
+    /// frees them in batches.
+    keep_mem_for_teardown: AtomicBool,
+    teardown_mem: Mutex<Vec<LibfabricMem>>,
     /// C4: answers of the provider capability queries (`atomic_avail`, `atomic_op_avail`, `collective_avail`) by element
     /// type and query. They depend only on the domain and endpoint opened at start-up, so each is asked of the provider
     /// once instead of before every atomic or collective (rofi_c caches its answers the same way).
@@ -2313,6 +2322,8 @@ impl OptOfi {
             staging: OnceLock::new(),
             staging_parked: Mutex::new(Vec::new()),
             teardown_done: AtomicBool::new(false),
+            keep_mem_for_teardown: AtomicBool::new(false),
+            teardown_mem: Mutex::new(Vec::new()),
             cap_cache: (0..CAP_TYPES * CAP_QUERIES)
                 .map(|_| AtomicU8::new(0))
                 .collect(),
@@ -3962,6 +3973,12 @@ impl OptOfi {
     /// measured ~90% hang rate when a non-main thread runs it, vs 0% on main.
     /// Drop::drop below also calls this, as a fallback for any path that drops
     /// the last Arc<OptOfi> without going through comm.rs's explicit call.
+    /// LF-TEARDOWN1: from now on, memory of allocations dropped before `final_teardown` is released after the domain
+    /// close (see `keep_mem_for_teardown`).
+    pub(crate) fn begin_teardown(&self) {
+        self.keep_mem_for_teardown.store(true, Ordering::SeqCst);
+    }
+
     pub(crate) fn final_teardown(&self) {
         if self.teardown_done.swap(true, Ordering::SeqCst) {
             return;
@@ -4012,6 +4029,8 @@ impl OptOfi {
             close_fid("fabric", &raw mut (*self.fabric).fid);
             libfabric_sys::fi_freeinfo(self.comm_group.info_entry);
         }
+        // LF-TEARDOWN1: no registration is left (the domain is closed), so the parked memory can go now
+        drop(std::mem::take(&mut *self.teardown_mem.lock()));
         trace!(target: "drop", "end teardown libfabric-sys OptOfi");
     }
 }
@@ -6506,6 +6525,13 @@ impl Drop for LibfabricAlloc {
                 if !self.strict_mr.is_null() {
                     close_fid("memory region", &raw mut (*self.strict_mr).fid);
                 }
+            }
+            // LF-TEARDOWN1: during the world teardown the memory stays mapped until the domain is closed (see
+            // `OptOfi::keep_mem_for_teardown`)
+            if self.ofi.keep_mem_for_teardown.load(Ordering::SeqCst)
+                && !self.ofi.teardown_done.load(Ordering::SeqCst)
+            {
+                self.ofi.teardown_mem.lock().push(self.mem.clone());
             }
         }
     }
