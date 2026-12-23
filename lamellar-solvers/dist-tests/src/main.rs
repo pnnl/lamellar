@@ -21,8 +21,8 @@ use lamellar_solvers::checkpoint::{
     BlockResume, CheckpointConfig, Checkpointer, CrashPoint, Resume, Slots,
 };
 use lamellar_solvers::comm::{
-    Comm, CommError, CommOpts, ReduceOp, TeamComm, TreeSync, any_failed, check_agreement,
-    left_fold, left_fold_u64,
+    Comm, CommError, CommOpts, NodeAware, ReduceOp, TeamComm, TreeSync, any_failed,
+    check_agreement, left_fold, left_fold_u64,
 };
 use lamellar_solvers::dist::{HaloOpts, Partition};
 use lamellar_solvers::krylov::{
@@ -130,6 +130,55 @@ fn fold(cx: &mut Ctx) -> R {
             );
         }
         cx.digest(&format!("{line} f64"), digest_u64(&xb));
+    }
+    Ok(())
+}
+
+/// The node-aware reduce-scatter ([`NodeAware::On`] and the default [`NodeAware::Auto`]) gives the same bits as
+/// [`CommOpts::legacy`] at lengths around `allgather_max`, [`lamellar_solvers::comm::NODE_AWARE_SMALL`] and the
+/// 8192-word round, over consecutive calls (both slots) with tree calls in between.
+fn node(cx: &mut Ctx) -> R {
+    let me = cx.me;
+    let mut legacy = TeamComm::with_opts(&cx.team, CommOpts::legacy()).map_err(e2s)?;
+    let mut on = TeamComm::with_opts(&cx.team, CommOpts::default().with_node_aware(NodeAware::On))
+        .map_err(e2s)?;
+    let mut auto = TeamComm::with_opts(&cx.team, CommOpts::default()).map_err(e2s)?;
+    let mut total = 0usize;
+    for len in [65usize, 100, 1152, 1153, 4096, 8192, 8193, 20000] {
+        for rep in 0..3u64 {
+            let seed = 0x40de ^ (len as u64) << 8 ^ rep;
+            let x: Vec<f64> = (0..len).map(|i| val(seed, me, i)).collect();
+            let (mut a, mut b, mut c) = (x.clone(), x.clone(), x);
+            legacy.allreduce_sum(&mut a).map_err(e2s)?;
+            on.allreduce_sum(&mut b).map_err(e2s)?;
+            auto.allreduce_sum(&mut c).map_err(e2s)?;
+            ensure!(
+                a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits()),
+                "node-aware f64 len {len}: differs from the legacy all-reduce"
+            );
+            ensure!(
+                a.iter().zip(&c).all(|(p, q)| p.to_bits() == q.to_bits()),
+                "default (auto) f64 len {len}: differs from the legacy all-reduce"
+            );
+            let y: Vec<u64> = (0..len)
+                .map(|i| mix(seed ^ (me as u64) << 40 ^ i as u64))
+                .collect();
+            let (mut a, mut b) = (y.clone(), y);
+            legacy.allreduce_u64(&mut a, ReduceOp::Max).map_err(e2s)?;
+            on.allreduce_u64(&mut b, ReduceOp::Max).map_err(e2s)?;
+            ensure!(a == b, "node-aware u64 len {len}: differs");
+            // a tree call in between (the tree keeps its own slots and epochs)
+            let mut z = [me as f64];
+            on.allreduce_sum(&mut z).map_err(e2s)?;
+            total += 1;
+        }
+    }
+    if me == 0 {
+        println!(
+            "  node: {total} reductions compared, node groups {:?} (auto {:?})",
+            on.node_group(),
+            auto.node_group()
+        );
     }
     Ok(())
 }
@@ -814,6 +863,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
     match cmd {
         "fold" => fold(cx),
         "tree" => tree(cx),
+        "node" => node(cx),
         "agree" => agree(cx),
         "layout" => layout(cx),
         "xx" => xx(cx),
@@ -879,7 +929,8 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
 
 /// The communicator options of the harness: the default, or `SOLVERS_COMM=legacy` (the default before
 /// S1-PERF-GRAM1), then (experiments) `SOLVERS_COMM_TREE_MAX` words by the tree with `SOLVERS_COMM_TREE_SYNC=barrier`
-/// or `flag`, and the all-gather / reduce-scatter switch at `SOLVERS_COMM_ALLGATHER_MAX` words, each only if set.
+/// or `flag`, the all-gather / reduce-scatter switch at `SOLVERS_COMM_ALLGATHER_MAX` words, and the node-aware
+/// reduce-scatter with `SOLVERS_COMM_NODE=1`, each only if set.
 fn comm_opts_from_env() -> CommOpts {
     let num = |k: &str| -> Option<usize> { std::env::var(k).ok().and_then(|s| s.parse().ok()) };
     let mut o = match std::env::var("SOLVERS_COMM").as_deref() {
@@ -902,13 +953,17 @@ fn comm_opts_from_env() -> CommOpts {
     if let Some(m) = num("SOLVERS_COMM_ALLGATHER_MAX") {
         o = o.with_allgather_max(m);
     }
+    match std::env::var("SOLVERS_COMM_NODE").as_deref() {
+        Ok("1") => o = o.with_node_aware(NodeAware::On),
+        Ok("0") => o = o.with_node_aware(NodeAware::Off),
+        _ => {}
+    }
     o
 }
 
 /// S1-PERF-GRAM1 micro-benchmark: `allreduce-bench [WORDS,..] [ITERS]`. For each communicator (`default`: the
-/// harness communicator; `gather`: [`CommOpts::legacy`], the all-gather / reduce-scatter switch at 4096 words; `rs`: reduce-scatter at every size; `ag16`: the switch at 16
-/// words; the tree with barriers and with epoch flags, each with `tree_max` = the largest size; `flag64-rs`: the flag
-/// tree up to 64 words and the reduce-scatter above) and each size, `ITERS` timed f64 all-reduces after 10 untimed ones; one `ARBENCH` line each (mean
+/// harness communicator; `node`: the default with [`NodeAware::On`]; `flat`: the default with [`NodeAware::Off`];
+/// `gather`: [`CommOpts::legacy`], the default before S1-PERF-GRAM1) and each size, `ITERS` timed f64 all-reduces after 10 untimed ones; one `ARBENCH` line each (mean
 /// microseconds per call over the PEs and the max over the PEs of the per-PE mean; the per-PE median and 90th
 /// percentile of the calls, mean and max over the PEs; the longest call; with the comm profile on, the mean split
 /// into waiting for the other PEs and the rest). Also the team barrier alone.
@@ -919,7 +974,6 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
         .map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect())
         .unwrap_or_else(|| vec![1, 24, 576, 1152, 2304, 5184]);
     let iters: usize = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(200);
-    let tmax = sizes.iter().copied().max().unwrap_or(1);
     let (me, np) = (cx.me, cx.np);
     let stats = |cx: &mut Ctx, v: f64| -> Result<(f64, f64), String> {
         let mut s = [v];
@@ -957,35 +1011,31 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
              p50_mean={p50m:.2} p50_max={p50x:.2} p90_mean={p90m:.2} call_max={pmaxx:.0}"
         );
     }
-    let flag = TreeSync::EpochFlag {
-        timeout_s: 300.0,
-        stress: false,
-    };
-    let variants: [(&str, Option<CommOpts>); 7] = [
+    // the harness communicator, the node path forced on, the flat reduce-scatter (the default without the node
+    // path) and the default before S1-PERF-GRAM1
+    let variants: [(&str, Option<CommOpts>); 4] = [
         ("default", None),
+        (
+            "node",
+            Some(CommOpts::default().with_node_aware(NodeAware::On)),
+        ),
+        (
+            "flat",
+            Some(CommOpts::default().with_node_aware(NodeAware::Off)),
+        ),
         ("gather", Some(CommOpts::legacy())),
-        ("rs", Some(CommOpts::legacy().with_allgather_max(0))),
-        ("ag16", Some(CommOpts::legacy().with_allgather_max(16))),
-        ("tree-bar", Some(CommOpts::tree().with_tree_max(tmax))),
-        (
-            "tree-flag",
-            Some(CommOpts::tree().with_tree_max(tmax).with_tree_sync(flag)),
-        ),
-        (
-            "flag64-rs",
-            Some(
-                CommOpts::legacy()
-                    .with_tree_max(64)
-                    .with_tree_sync(flag)
-                    .with_allgather_max(0),
-            ),
-        ),
     ];
     for (name, o) in variants {
         let mut own = match o {
             Some(o) => Some(TeamComm::with_opts(&cx.team, o).map_err(e2s)?),
             None => None,
         };
+        if me == 0 && name == "node" {
+            println!(
+                "ARBENCH node_group={:?}",
+                own.as_ref().and_then(TeamComm::node_group)
+            );
+        }
         for &n in &sizes {
             let mut x: Vec<f64> = (0..n).map(|i| val(0xa11 ^ n as u64, me, i)).collect();
             let x0 = x.clone();
@@ -1054,6 +1104,7 @@ fn main() {
             [
                 "fold",
                 "tree",
+                "node",
                 "agree",
                 "layout",
                 "xx",

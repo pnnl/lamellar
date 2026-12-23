@@ -16,6 +16,16 @@ preview. Its API may still change, and it is not published on crates.io until th
   libfabric. `CommOpts::legacy()` gives the old choice, and `CommOpts::tree()` keeps its old meaning (barrier sync, 4096 switch). A flag
   wait that lasts `DEFAULT_FLAG_TIMEOUT_S` (3600 s) returns `CommError::Runtime` on that PE (a barrier waited for
   ever). Each `TeamComm` also allocates the tree's scratch, `2 (P + 1) 64 + 2` words per PE.
+- **The default all-reduce reduces by nodes when that is faster; the results are bitwise the same.** When the PEs
+  of each host form equal contiguous rank ranges, buffers above `allgather_max` go by a two-level reduce-scatter and
+  all-gather through one leader per host (`2 (N - 1)` inter-host gets per host instead of `2 (P - 1)` per PE), still
+  the left fold in PE order. `CommOpts::node_aware` (new, `NodeAware::{Off, On, Auto}`, default `Auto`): with `Auto`
+  every such buffer goes by nodes from `NODE_AWARE_HOSTS` (8) hosts on, and with 2-7 hosts only buffers of at most
+  `NODE_AWARE_SMALL` (1152) words (the measured crossover). Measured (deception, 16 PEs per node, the LOBPCG case
+  above, against the flat reduce-scatter): 14.5 -> 4.0 s at 512 PEs and 41.8 -> 4.9 s at 1024 PEs on ucx, 22.2 ->
+  4.6 s and 139 -> 7.6 s on libfabric. `TeamComm::new` exchanges host-name hashes once (one all-reduce of `4 P`
+  words) and, on more than one host, allocates `2 (g + 1) 8192` words per PE for `g` PEs per host (2.2 MB at
+  g = 16). `legacy()` and `tree()` keep it off.
 - `comm::profile` (experimental): per-phase all-reduce counters, off unless `LAMELLAR_SOLVERS_COMM_PROFILE=1`.
 
 ### Checkpoint fix
