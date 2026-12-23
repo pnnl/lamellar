@@ -15,7 +15,7 @@
 //!   n=N         strong scaling: an N^3 grid (N odd; 2^k - 1 coarsens fully), the balanced decomposition
 //!   smoother=rb|jacobi  coarse=50  pre=2  post=2  levels=20  tol=1e-8  maxcyc=60  reps=2  krylov=none|cg
 //!   par=T       rayon threads for the stencil interiors (default 1: serial)   check=0|1
-//!   agg=0|1     coarse-level agglomeration (GmgOpts::agglomerate), min_local=512 target_local=4096
+//!   agg=0|1     coarse-level agglomeration (GmgOpts::agglomerate), min_local=512 target_local=512 (the defaults)
 //!   direct=N    direct coarsest solve on one PE up to N points (GmgOpts::coarse_direct; default 0, off)
 //! ```
 
@@ -275,7 +275,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         agg: (num("agg", 0.0)? != 0.0).then(|| {
             Agglomeration::default()
                 .with_min_local(num("min_local", 512.0).unwrap_or(512.0) as usize)
-                .with_target_local(num("target_local", 4096.0).unwrap_or(4096.0) as usize)
+                .with_target_local(num("target_local", 512.0).unwrap_or(512.0) as usize)
         }),
         direct: num("direct", 0.0)? as usize,
     };

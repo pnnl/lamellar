@@ -105,7 +105,8 @@ pub struct GmgOpts {
 pub struct Agglomeration {
     /// agglomerate before a coarse level whose largest box would have fewer points than this (default `8^3`)
     pub min_local: usize,
-    /// the points per PE the agglomerated level keeps at least (the sub-team size), default `16^3`; below it one PE
+    /// the points per PE the agglomerated level keeps at least (the sub-team size), default `8^3`; below it one PE
+    /// (a larger target puts the agglomerated level on fewer PEs, where it can cost more than the fine level)
     pub target_local: usize,
 }
 
@@ -113,7 +114,7 @@ impl Default for Agglomeration {
     fn default() -> Self {
         Self {
             min_local: 512,
-            target_local: 4096,
+            target_local: 512,
         }
     }
 }
