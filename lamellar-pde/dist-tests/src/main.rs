@@ -2,7 +2,7 @@
 //! line on PE 0, and `DIGEST` lines (bit-pattern hashes of results) that a driver script compares across backends.
 //!
 //! ```text
-//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | halo-fail | mg | ma | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
+//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | halo-fail | mg | ma | painleve1 [RESULTS.json] | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
 // `ensure!(x <= bound)` negates the comparison on purpose: a NaN must fail the check. The expansion of
@@ -1459,6 +1459,103 @@ fn ma(cx: &mut Ctx) -> R {
     Ok(())
 }
 
+// ------------------------------------------------------------------------------------------------ painleve1
+
+/// PAINLEVE1 (`lamellar_pde::cases::painleve1`): (a) the seeded pole trajectory on every PE (serial; the same bits
+/// on every PE), and (b) the tritronquee BVP on `[-8i, 8i]`, distributed over slabs of all PEs (FD4, n = 2047 and
+/// 1023, continuation in L, Newton-Krylov with GMRES and the per-PE tridiagonal preconditioner), with the real
+/// profile and the first real pole from its initial values: every check of the case reports against the mpmath
+/// references. With a path ending in `.json`, PE 0 writes the results file of `tools/oracles/painleve1/check.py`.
+fn painleve1(cx: &mut Ctx, out: Option<&Path>) -> R {
+    use lamellar_pde::cases::painleve1::{
+        self as p1, PoleSpec, Tritronquee, TritronqueeOutputs, TritronqueeSpec,
+    };
+    use lamellar_solvers::comm::broadcast_u64;
+    let t0 = Instant::now();
+    let data = p1::track(&PoleSpec::default(), 3).map_err(e2s)?;
+    let poles_s = t0.elapsed().as_secs_f64();
+    let rep_a = p1::pole_report(&data);
+    let dg = digest(&data.iter().flat_map(|d| [d.ts, d.h]).collect::<Vec<f64>>());
+    let root_dg = broadcast_u64(&mut cx.comm, 0, dg).map_err(e2s)?;
+    let local = if root_dg == dg {
+        Ok(())
+    } else {
+        Err(format!(
+            "PE {}: the pole trajectory differs from PE 0's",
+            cx.me
+        ))
+    };
+    cx.agree(local)?;
+    let spec = TritronqueeSpec::default();
+    let t1 = Instant::now();
+    let mut fine = Tritronquee::new(&cx.team, &spec, GridHaloOpts::default()).map_err(e2s)?;
+    let mut coarse = Tritronquee::new(
+        &cx.team,
+        &spec.clone().with_n((spec.n - 1) / 2),
+        GridHaloOpts::default(),
+    )
+    .map_err(e2s)?;
+    let rb = p1::run_tritronquee(&mut fine, &mut coarse, &mut cx.comm, &spec).map_err(e2s)?;
+    let bvp_s = t1.elapsed().as_secs_f64();
+    let prof = p1::real_profile(rb.fine.y0.re, rb.fine.yp0.re, 1.0 / 4096.0).map_err(e2s)?;
+    let pole = p1::tritronquee_first_pole(&PoleSpec::default(), rb.fine.y0.re, rb.fine.yp0.re)
+        .map_err(e2s)?;
+    let rep_r = p1::real_report(rb.eps, &prof, &pole);
+    let db = digest(
+        &[rb.fine.y0, rb.fine.yp0]
+            .into_iter()
+            .chain(rb.fine.imag.iter().map(|x| x.1))
+            .collect::<Vec<c64>>(),
+    );
+    let np = cx.np;
+    on_root(cx, || {
+        println!("  painleve1 poles ({poles_s:.2}s): {}", rep_a.to_json());
+        for d in &data {
+            println!(
+                "    pole {:+}: t* {:.15} h {:.12} eps {:.1e} steps {} newton {}",
+                d.index, d.ts, d.h, d.eps, d.steps, d.newton_iters
+            );
+        }
+        println!(
+            "  painleve1 tritronquee np={np} ({bvp_s:.2}s): {}",
+            rb.report.to_json()
+        );
+        println!(
+            "    y(0) {:.15} y'(0) {:.15} eps {:.2e}; continuation {} steps ({} rejected), {} Newton, {} GMRES",
+            rb.fine.y0.re,
+            rb.fine.yp0.re,
+            rb.eps,
+            rb.fine.steps,
+            rb.fine.rejected,
+            rb.fine.newton_iters,
+            rb.fine.inner_iters
+        );
+        println!("  painleve1 real axis: {}", rep_r.to_json());
+        ensure!(rep_a.passed(), "pole report failed");
+        ensure!(rb.report.passed(), "tritronquee report failed");
+        ensure!(rep_r.passed(), "real-axis report failed");
+        if let Some(path) = out {
+            let imp = format!(
+                "{{\"name\": \"lamellar-pde cases::painleve1 (RK4 + Newton-Krylov; FD4 BVP, continuation)\", \
+                 \"precision\": \"f64\", \"pes\": {np}, \"lamellar_commit\": \"{}\", \"provider\": \"{}\"}}",
+                std::env::var("P1_COMMIT").unwrap_or_default(),
+                std::env::var("P1_PROVIDER").unwrap_or_default()
+            );
+            let txt = p1::oracle_results(
+                &imp,
+                &data,
+                Some(&TritronqueeOutputs::new(&rb, &prof, &pole)),
+            );
+            std::fs::write(path, txt).map_err(e2s)?;
+            println!("  painleve1: wrote {}", path.display());
+        }
+        Ok(())
+    })?;
+    cx.digest("painleve1-poles", dg);
+    cx.digest("painleve1-bvp", db);
+    Ok(())
+}
+
 // ------------------------------------------------------------------------------------------------ halo failure
 
 /// A neighbour-flag timeout reaches every PE: the last PE starts its first exchange late (1.5 s against a 0.3 s
@@ -1659,6 +1756,10 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "mg" => mg(cx),
         "ma" => ma(cx),
         "restart" => restart(cx, &dir, rest.get(1).map(String::as_str).unwrap_or("")),
+        "painleve1" => painleve1(
+            cx,
+            rest.first().filter(|p| p.ends_with(".json")).map(Path::new),
+        ),
         _ => Err(format!("unknown subcommand {cmd}")),
     }
 }
@@ -1689,6 +1790,7 @@ fn main() {
                 "halo-fail",
                 "mg",
                 "ma",
+                "painleve1",
             ]
             .map(String::from)
             .to_vec(),
