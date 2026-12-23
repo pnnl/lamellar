@@ -220,6 +220,17 @@ impl<const D: usize> GridLevel<D> {
         &self.lay
     }
 
+    /// The counters of the transfer halos (distributed levels): the restriction's (on this level) and the
+    /// prolongation's (on the next coarser level; `None` on the coarsest).
+    #[cfg(feature = "lamellar")]
+    pub fn transfer_halo_stats(
+        &self,
+    ) -> Option<(&crate::halo::HaloStats, Option<&crate::halo::HaloStats>)> {
+        self.halos
+            .as_ref()
+            .map(|(f, c)| (f.stats(), c.as_ref().map(GridHalo::stats)))
+    }
+
     /// Run `f` with a reader of `x` (this level's layout `lay`, local data `x`) at any local coordinate within one
     /// point of the box: inside from `x`, outside from the halo (or 0 past the grid's Dirichlet edge).
     fn with_reader<R>(
@@ -459,8 +470,31 @@ pub fn hierarchy<const D: usize>(
     grid: &Grid<D>,
     decomp: &BoxDecomp<D>,
     opts: &GmgOpts,
-    mut build: impl FnMut(&Grid<D>, &BoxDecomp<D>) -> Result<LevelOp, PdeError<Infallible>>,
+    build: impl FnMut(&Grid<D>, &BoxDecomp<D>) -> Result<LevelOp, PdeError<Infallible>>,
 ) -> Result<Hierarchy<f64, Infallible>, PdeError<Infallible>> {
+    let mut comm = lamellar_solvers::comm::TeamComm::new(team).map_err(PdeError::Comm)?;
+    let levels = grid_levels(team, grid, decomp, opts, build)?
+        .into_iter()
+        .map(|l| Box::new(l) as Box<dyn Level<f64, Error = Infallible>>)
+        .collect();
+    lamellar_solvers::error::agree_result(
+        &mut comm,
+        Hierarchy::new(levels).map_err(|_| {
+            PdeError::<Infallible>::from(PdeLocalError::Invalid("multigrid: inconsistent levels"))
+        }),
+    )
+}
+
+/// **Collective**: the levels of [`hierarchy`], finest first, before they are boxed into a [`Hierarchy`] (so a
+/// caller can wrap them, e.g. to time each level, and pass them to [`Hierarchy::new`]).
+#[cfg(feature = "lamellar")]
+pub fn grid_levels<const D: usize>(
+    team: &std::sync::Arc<lamellar::LamellarTeam>,
+    grid: &Grid<D>,
+    decomp: &BoxDecomp<D>,
+    opts: &GmgOpts,
+    mut build: impl FnMut(&Grid<D>, &BoxDecomp<D>) -> Result<LevelOp, PdeError<Infallible>>,
+) -> Result<Vec<GridLevel<D>>, PdeError<Infallible>> {
     let me = team
         .team_pe_id()
         .map_err(|_| PdeError::Dist(lamellar_solvers::dist::DistError::NotInTeam))?;
@@ -480,7 +514,7 @@ pub fn hierarchy<const D: usize>(
             .collect::<Result<Vec<_>, _>>()
             .map_err(PdeError::<Infallible>::from),
     )?;
-    let mut levels: Vec<Box<dyn Level<f64, Error = Infallible>>> = Vec::new();
+    let mut levels = Vec::new();
     for (l, ((g, dec), lay)) in grids.iter().zip(&lays).enumerate() {
         let op = build(g, dec)?;
         let coarse = lays.get(l + 1).cloned();
@@ -502,12 +536,7 @@ pub fn hierarchy<const D: usize>(
             None => None,
         };
         lev.halos = Some((fine, ch));
-        levels.push(Box::new(lev));
+        levels.push(lev);
     }
-    lamellar_solvers::error::agree_result(
-        &mut comm,
-        Hierarchy::new(levels).map_err(|_| {
-            PdeError::<Infallible>::from(PdeLocalError::Invalid("multigrid: inconsistent levels"))
-        }),
-    )
+    Ok(levels)
 }
