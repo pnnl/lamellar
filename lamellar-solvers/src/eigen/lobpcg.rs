@@ -145,10 +145,22 @@ fn svqb<S: Scalar, C: Comm + ?Sized, E>(
     drop: f64,
 ) -> Result<usize, SolverError<E, EigenFailure>> {
     let c = t.c;
+    let _ph = crate::comm::profile::enter("lobpcg.svqb");
     if c == 0 {
         return Ok(0);
     }
-    let mut g = gram_full(run, &t.v, &t.bv, c)?;
+    let g = gram_full(run, &t.v, &t.bv, c)?;
+    svqb_with(run, t, g, drop)
+}
+
+/// SVQB of `t` with its (reduced, not yet Hermitian-symmetrised) `B`-Gram `g` given.
+fn svqb_with<S: Scalar, C: Comm + ?Sized, E>(
+    run: &mut Run<'_, C>,
+    t: &mut Trio<S>,
+    mut g: Vec<S>,
+    drop: f64,
+) -> Result<usize, SolverError<E, EigenFailure>> {
+    let c = t.c;
     herm(&mut g, c);
     let dmax = (0..c).map(|i| g[i * c + i].re()).fold(0.0f64, f64::max);
     let d: Vec<f64> = (0..c)
@@ -193,6 +205,7 @@ fn orth_against<S: Scalar, C: Comm + ?Sized, E>(
     if q.c == 0 || x.c == 0 {
         return Ok(());
     }
+    let _ph = crate::comm::profile::enter("lobpcg.orth_against");
     let xc: Vec<usize> = (0..x.c).collect();
     let qc: Vec<usize> = (0..q.c).collect();
     for _ in 0..2 {
@@ -205,6 +218,48 @@ fn orth_against<S: Scalar, C: Comm + ?Sized, E>(
     Ok(())
 }
 
+/// Fused [`orth_against`] (one pass) and [`svqb`] (S1-PERF-GRAM1, `LobpcgOpts::fused`): one all-reduce of
+/// `[X^H B Q ; Q^H B Q]`, then `Q <- Q - X G` and SVQB with the Gram `Q^H B Q - G^H G` of the updated block (exact
+/// in exact arithmetic for a `B`-orthonormal `X`). LOBPCG's `Q = [W | P]` is already `B`-orthogonal to `X` up to
+/// round-off (W by [`pre_orth`], P by construction), so `G` is small and the correction does not cancel; the measured
+/// orthonormality check before the Rayleigh-Ritz stays as the guard. Returns the number of dropped columns.
+fn orth_svqb_fused<S: Scalar, C: Comm + ?Sized, E>(
+    run: &mut Run<'_, C>,
+    q: &mut Trio<S>,
+    x: &Trio<S>,
+    drop: f64,
+) -> Result<usize, SolverError<E, EigenFailure>> {
+    if x.c == 0 {
+        return svqb(run, q, drop);
+    }
+    let _ph = crate::comm::profile::enter("lobpcg.orth_svqb");
+    let c = q.c;
+    if c == 0 {
+        return Ok(0);
+    }
+    let xc: Vec<usize> = (0..x.c).collect();
+    let qc: Vec<usize> = (0..c).collect();
+    let mut buf = block::gram(run.n, &x.v, x.c, &xc, &q.bv, c, &qc, run.par);
+    let nx = buf.len();
+    buf.extend(block::gram(run.n, &q.v, c, &qc, &q.bv, c, &qc, run.par));
+    run.allreduce_s(&mut buf)?;
+    let mut gq = buf.split_off(nx);
+    let gx = buf;
+    block::sub_mul(&mut q.v, c, &qc, &x.v, x.c, &xc, &gx, run.par);
+    block::sub_mul(&mut q.av, c, &qc, &x.av, x.c, &xc, &gx, run.par);
+    block::sub_mul(&mut q.bv, c, &qc, &x.bv, x.c, &xc, &gx, run.par);
+    for i in 0..c {
+        for j in 0..c {
+            let mut s0 = S::zero();
+            for k in 0..x.c {
+                s0 += gx[k * c + i].conj() * gx[k * c + j];
+            }
+            gq[i * c + j] -= s0;
+        }
+    }
+    svqb_with(run, q, gq, drop)
+}
+
 /// Before its products: `W <- W - X ((BX)^H W)` twice (`B`-orthogonal to `X`, coefficients from the stored `BX`), then
 /// unit Euclidean columns. `A` and `B` are then applied to this `W` explicitly, so the later orthogonalisation of
 /// `[W | P]` against `X` only removes round-off and SVQB never rescales a small remainder of the implicit products
@@ -214,16 +269,51 @@ fn pre_orth<S: Scalar, C: Comm + ?Sized, E>(
     w: &mut [S],
     na: usize,
     x: &Trio<S>,
+    fused: bool,
 ) -> Result<(), SolverError<E, EigenFailure>> {
     let xc: Vec<usize> = (0..x.c).collect();
     let wc: Vec<usize> = (0..na).collect();
-    for _ in 0..2 {
+    let _ph = crate::comm::profile::enter("lobpcg.pre_orth");
+    let nr = if fused && x.c > 0 {
+        // B = I: pass 2 reduces X^H w and |w|^2 together and |w - X g|^2 = |w|^2 - |g|^2 (X orthonormal); a
+        // column that loses more than half its digits to the subtraction is re-normed with one more all-reduce
         let mut g = block::gram(run.n, &x.bv, x.c, &xc, w, na, &wc, run.par);
         run.allreduce_s(&mut g)?;
         block::sub_mul(w, na, &wc, &x.v, x.c, &xc, &g, run.par);
-    }
-    let mut nr = block::col_norms2(run.n, w, na, run.par);
-    run.allreduce(&mut nr)?;
+        let mut g = block::gram(run.n, &x.bv, x.c, &xc, w, na, &wc, run.par);
+        let ng = g.len();
+        let mut buf: Vec<S> = std::mem::take(&mut g);
+        buf.extend(
+            block::col_norms2(run.n, w, na, run.par)
+                .into_iter()
+                .map(S::from_real),
+        );
+        run.allreduce_s(&mut buf)?;
+        let n1: Vec<f64> = buf[ng..].iter().map(|v| v.re()).collect();
+        buf.truncate(ng);
+        block::sub_mul(w, na, &wc, &x.v, x.c, &xc, &buf, run.par);
+        let mut nr: Vec<f64> = (0..na)
+            .map(|j| n1[j] - (0..x.c).map(|k| buf[k * na + j].abs2()).sum::<f64>())
+            .collect();
+        if nr
+            .iter()
+            .zip(&n1)
+            .any(|(&v, &u)| v.is_nan() || v <= 1e-8 * u)
+        {
+            nr = block::col_norms2(run.n, w, na, run.par);
+            run.allreduce(&mut nr)?;
+        }
+        nr
+    } else {
+        for _ in 0..2 {
+            let mut g = block::gram(run.n, &x.bv, x.c, &xc, w, na, &wc, run.par);
+            run.allreduce_s(&mut g)?;
+            block::sub_mul(w, na, &wc, &x.v, x.c, &xc, &g, run.par);
+        }
+        let mut nr = block::col_norms2(run.n, w, na, run.par);
+        run.allreduce(&mut nr)?;
+        nr
+    };
     let inv: Vec<f64> = nr
         .iter()
         .map(|&v| {
@@ -249,6 +339,7 @@ fn rayleigh_ritz_trio<S: Scalar, C: Comm + ?Sized, E>(
 ) -> Result<Vec<f64>, SolverError<E, EigenFailure>> {
     let t = std::time::Instant::now();
     let c = x.c;
+    let _ph = crate::comm::profile::enter("lobpcg.rr_x");
     let mut h = gram_full(run, &x.v, &x.av, c)?;
     herm(&mut h, c);
     let (lam, z) = eigh_rep::<S, E>(&h, c, "LOBPCG: Rayleigh-Ritz", &mut run.counts.eigh_retries)?;
@@ -470,6 +561,9 @@ where
         }
     };
     let mut xstate = Some(x0);
+    // the global Jacobi maximum for the current delta (its bits, the value): one all-reduce per delta, not per
+    // iteration
+    let mut dcache: Option<(u64, f64)> = None;
     // a resumed run was at a boundary: its callback ran there already
     let mut skip_ckpt = resumed;
     loop {
@@ -606,14 +700,23 @@ where
             Some(t) => run.tp(t, na, &r, &mut w)?,
             None if has_da => {
                 let delta = st.delta;
-                let dmax = da
-                    .iter()
-                    .zip(&db)
-                    .map(|(a, b)| (a.re() + delta * b.re()).abs())
-                    .fold(0.0f64, f64::max);
-                let mut dm = [dmax];
-                super::pencil::max_nonneg(&mut *run.comm, &mut dm).map_err(SolverError::widen)?;
-                let floor = UNIT_ROUNDOFF * dm[0];
+                let dm0 = match dcache {
+                    Some((d, m)) if d == delta.to_bits() => m,
+                    _ => {
+                        let dmax = da
+                            .iter()
+                            .zip(&db)
+                            .map(|(a, b)| (a.re() + delta * b.re()).abs())
+                            .fold(0.0f64, f64::max);
+                        let mut dm = [dmax];
+                        let _ph = crate::comm::profile::enter("precond");
+                        super::pencil::max_nonneg(&mut *run.comm, &mut dm)
+                            .map_err(SolverError::widen)?;
+                        dcache = Some((delta.to_bits(), dm[0]));
+                        dm[0]
+                    }
+                };
+                let floor = UNIT_ROUNDOFF * dm0;
                 let (dar, dbr, rr) = (&da, &db, &r);
                 block::for_rows(&mut w, na, run.par, |i, row| {
                     let d = dar[i].re() + delta * dbr[i].re();
@@ -627,7 +730,7 @@ where
             None => w.copy_from_slice(&r),
         }
         let t0 = std::time::Instant::now();
-        pre_orth(run, &mut w, na, &st.x)?;
+        pre_orth(run, &mut w, na, &st.x, lo.fused && p.b.is_none())?;
         run.tm.orth += t0.elapsed().as_secs_f64();
         // A W and B W: the only products of the iteration
         let mut aw = vec![S::zero(); n * na];
@@ -651,19 +754,33 @@ where
         let pa = std::mem::replace(&mut st.p, Trio::empty());
         let t0 = std::time::Instant::now();
         let mut q = wt.concat(n, &pa, run.par);
-        orth_against(run, &mut q, &st.x)?;
-        svqb(run, &mut q, lo.svqb_drop)?;
-        orth_against(run, &mut q, &st.x)?;
-        svqb(run, &mut q, lo.svqb_drop)?;
+        if lo.fused {
+            orth_svqb_fused(run, &mut q, &st.x, lo.svqb_drop)?;
+            orth_svqb_fused(run, &mut q, &st.x, lo.svqb_drop)?;
+        } else {
+            orth_against(run, &mut q, &st.x)?;
+            svqb(run, &mut q, lo.svqb_drop)?;
+            orth_against(run, &mut q, &st.x)?;
+            svqb(run, &mut q, lo.svqb_drop)?;
+        }
         run.tm.orth += t0.elapsed().as_secs_f64();
         // Rayleigh-Ritz on S = [X | Q] (B-orthonormal): the standard eigh of S^H A S
         let t0 = std::time::Instant::now();
         let mut s = st.x.concat(n, &q, run.par);
         // the measured B-orthonormality of S (N5): above 1e-12, SVQB on all of S (the Rayleigh-Ritz depends on the
         // span only) and P is dropped for this step (its coefficients need the X | Q split)
+        // S^H B S and S^H A S in one all-reduce (the same bits as two); the A-Gram is dropped if the check
+        // re-orthogonalises S
+        let mut h_pre: Option<Vec<S>>;
         let split = {
+            let _ph = crate::comm::profile::enter("lobpcg.rr_check");
             let c0 = s.c;
-            let mut gs = gram_full(run, &s.v, &s.bv, c0)?;
+            let cols: Vec<usize> = (0..c0).collect();
+            let mut gs = block::gram(n, &s.v, c0, &cols, &s.bv, c0, &cols, run.par);
+            let ns = gs.len();
+            gs.extend(block::gram(n, &s.v, c0, &cols, &s.av, c0, &cols, run.par));
+            run.allreduce_s(&mut gs)?;
+            h_pre = Some(gs.split_off(ns));
             herm(&mut gs, c0);
             let mut dev = 0.0f64;
             for i in 0..c0 {
@@ -674,6 +791,7 @@ where
             }
             if dev > 1e-12 {
                 run.counts.reorth += 1;
+                h_pre = None;
                 svqb(run, &mut s, lo.svqb_drop)?;
                 svqb(run, &mut s, lo.svqb_drop)?;
                 if s.c < b {
@@ -687,7 +805,11 @@ where
             }
         };
         let cs = s.c;
-        let mut h = gram_full(run, &s.v, &s.av, cs)?;
+        let ph_rr = crate::comm::profile::enter("lobpcg.rr");
+        let mut h = match h_pre.take() {
+            Some(h) => h,
+            None => gram_full(run, &s.v, &s.av, cs)?,
+        };
         herm(&mut h, cs);
         let (lam, z) = eigh_rep::<S, _>(
             &h,
@@ -718,6 +840,7 @@ where
         st.x = s;
         st.p = pt;
         st.theta = lam[..b].to_vec();
+        drop(ph_rr);
         run.tm.rr += t0.elapsed().as_secs_f64();
         st.it += 1;
         run.counts.iterations = st.it;

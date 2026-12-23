@@ -311,6 +311,11 @@ pub struct LobpcgOpts {
     /// the restart and checkpoint boundary: every `ckpt_every` iterations the products `AX, BX, AP, BP` are
     /// re-formed from fresh products and the checkpoint callback runs (default 50, at least 1)
     pub ckpt_every: u64,
+    /// experimental (S1-PERF-GRAM1): 11 -> 6 all-reduces per iteration, with different round-off. Each
+    /// `orth_against` + SVQB pair becomes one all-reduce of `[X^H B Q ; Q^H B Q]` with the Gram corrected to
+    /// `Q^H B Q - G^H G`, and for `B = I` the second `pre_orth` pass takes its norms by Pythagoras (an all-reduce
+    /// fallback on cancellation). The orthonormality check before the Rayleigh-Ritz stays. Default `false`.
+    pub fused: bool,
 }
 
 impl Default for LobpcgOpts {
@@ -319,6 +324,7 @@ impl Default for LobpcgOpts {
             svqb_drop: 1e-14,
             shift: None,
             ckpt_every: 50,
+            fused: false,
         }
     }
 }
@@ -345,6 +351,12 @@ impl LobpcgOpts {
     #[must_use]
     pub fn with_ckpt_every(mut self, v: u64) -> Self {
         self.ckpt_every = v;
+        self
+    }
+    /// Set `fused`.
+    #[must_use]
+    pub fn with_fused(mut self, v: bool) -> Self {
+        self.fused = v;
         self
     }
 }
@@ -1511,6 +1523,7 @@ impl<'c, C: Comm + ?Sized> Run<'c, C> {
         x: &[S],
         y: &mut [S],
     ) -> Result<(), EigenError<A::Error, E2, E3>> {
+        let _ph = crate::comm::profile::enter("spmm");
         let t = Instant::now();
         let r = a.apply_block(w, x, y);
         self.counts.products_a += w as u64;
@@ -1536,6 +1549,7 @@ impl<'c, C: Comm + ?Sized> Run<'c, C> {
         x: &[S],
         y: &mut [S],
     ) -> Result<(), EigenError<E1, B::Error, E3>> {
+        let _ph = crate::comm::profile::enter("spmm.b");
         let t = Instant::now();
         let r = b.apply_block(w, x, y);
         self.counts.products_b += w as u64;
@@ -1556,6 +1570,7 @@ impl<'c, C: Comm + ?Sized> Run<'c, C> {
         r: &[S],
         z: &mut [S],
     ) -> Result<(), EigenError<E1, E2, T::Error>> {
+        let _ph = crate::comm::profile::enter("precond");
         let t0 = Instant::now();
         let res = t.apply_inv_block(w, r, z);
         self.counts.precond_applies += w as u64;
@@ -1595,6 +1610,7 @@ impl<'c, C: Comm + ?Sized> Run<'c, C> {
         x: &mut Vec<S>,
         cols: usize,
     ) -> Result<Vec<f64>, SolverError<E, EigenFailure>> {
+        let _ph = crate::comm::profile::enter("tsqr");
         let t = Instant::now();
         let data = std::mem::take(x);
         let mut m = DistTallMat::from_local(self.global, self.range.clone(), cols, data)

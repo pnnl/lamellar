@@ -660,6 +660,72 @@ fn lobpcg_torus_and_complex_against_dense() {
 }
 
 #[test]
+fn lobpcg_fused_against_dense() {
+    // LobpcgOpts::fused (fewer all-reduces, different round-off): the same spectra to the same accuracy
+    let fused = |nev: usize, tol: f64| {
+        EigOpts::new(nev, ResidualTol::Absolute(tol))
+            .with_method(Method::Lobpcg(LobpcgOpts::new().with_fused(true)))
+    };
+    let a = torus(8, 6);
+    let mut op = CsrOperator::serial(csr(48, &a), HERM).unwrap();
+    let out = solve(
+        &mut SerialComm,
+        &mut Problem::standard(&mut op),
+        &fused(6, 1e-9),
+    )
+    .unwrap();
+    let exact = dense_vals(48, &a);
+    for (v, e) in out.result.values.iter().zip(&exact) {
+        assert!((v - e).abs() <= 1e-9, "{v} vs {e}");
+    }
+    assert!(out.result.residuals.iter().all(|&r| r <= 1e-9));
+    let n = 40;
+    let mut h = vec![c64::new(0.0, 0.0); n * n];
+    for i in 0..n {
+        h[i * n + i] = c64::new(2.5, 0.0);
+        let j = (i + 1) % n;
+        let w = c64::from_polar(1.0, 0.3);
+        h[i * n + j] = -w;
+        h[j * n + i] = -w.conj();
+    }
+    let mut op = CsrOperator::serial(csr(n, &h), HERM).unwrap();
+    let out = solve(
+        &mut SerialComm,
+        &mut Problem::standard(&mut op),
+        &fused(5, 1e-9),
+    )
+    .unwrap();
+    let exact = dense_vals(n, &h);
+    for (v, e) in out.result.values.iter().zip(&exact) {
+        assert!((v - e).abs() <= 1e-9, "{v} vs {e}");
+    }
+    // a pencil: the orth + SVQB fusion applies, the Pythagorean norms do not (B != I)
+    let a = torus(7, 6);
+    let n = 42;
+    let bd: Vec<f64> = (0..n).map(|i| 1.0 + i as f64 / n as f64).collect();
+    let mut b = vec![0.0; n * n];
+    let mut s = vec![0.0; n * n];
+    for i in 0..n {
+        b[i * n + i] = bd[i];
+        for j in 0..n {
+            s[i * n + j] = a[i * n + j] / (bd[i] * bd[j]).sqrt();
+        }
+    }
+    let exact = dense_vals(n, &s);
+    let mut opa = CsrOperator::serial(csr(n, &a), HERM).unwrap();
+    let mut opb = CsrOperator::serial(csr(n, &b), HERM).unwrap();
+    let out = solve(
+        &mut SerialComm,
+        &mut Problem::pencil(&mut opa, &mut opb, BKind::Spd),
+        &fused(5, 1e-9),
+    )
+    .unwrap();
+    for (v, e) in out.result.values.iter().zip(&exact) {
+        assert!((v - e).abs() <= 1e-8, "{v} vs {e}");
+    }
+}
+
+#[test]
 fn lobpcg_spd_pencil_against_dense() {
     // A x = lambda B x with B = diag(1 + i/n): the spectrum of B^{-1/2} A B^{-1/2}
     let a = torus(7, 6);

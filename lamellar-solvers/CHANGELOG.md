@@ -5,6 +5,46 @@
 **Experimental.** lamellar-solvers ships with the Lamellar 0.9.x repository and release tag as an experimental
 preview. Its API may still change, and it is not published on crates.io until the API is final.
 
+### Faster default all-reduce (S1-PERF-GRAM1)
+
+- **`TeamComm`'s default all-reduce changed; the results are bitwise the same.** `CommOpts::default()` (and so
+  `TeamComm::new`) now sends buffers of at most 64 words (`TREE_MAX`) by the binomial tree with epoch-flag
+  synchronization (no barriers) and longer ones by the reduce-scatter and all-gather (`allgather_max` = 64, a new
+  field). Before, every buffer up to 4096 words went by an all-gather (`P n` words fetched per PE, `P - 1` gets). Every path keeps the
+  left fold in PE order. Measured (deception, 16 PEs per node): LOBPCG on the 7-point Laplacian (n = 368,640,
+  k = 16) 17.9 -> 10.6 s at 128 PEs and 50.4 -> 14.6 s at 512 PEs on ucx, 16.6 -> 11.2 s and 54.2 -> 25.5 s on
+  libfabric. `CommOpts::legacy()` gives the old choice, and `CommOpts::tree()` keeps its old meaning (barrier sync, 4096 switch). A flag
+  wait that lasts `DEFAULT_FLAG_TIMEOUT_S` (3600 s) returns `CommError::Runtime` on that PE (a barrier waited for
+  ever). Each `TeamComm` also allocates the tree's scratch, `2 (P + 1) 64 + 2` words per PE.
+- **The default all-reduce reduces by nodes when that is faster; the results are bitwise the same.** When the PEs
+  of each host form equal contiguous rank ranges, buffers above `allgather_max` go by a two-level reduce-scatter and
+  all-gather through one leader per host (`2 (N - 1)` inter-host gets per host instead of `2 (P - 1)` per PE), still
+  the left fold in PE order. `CommOpts::node_aware` (new, `NodeAware::{Off, On, Auto}`, default `Auto`): with `Auto`
+  every such buffer goes by nodes from `NODE_AWARE_HOSTS` (8) hosts on, and with 2-7 hosts only buffers of at most
+  `NODE_AWARE_SMALL` (1152) words (the measured crossover). Measured (deception, 16 PEs per node, the LOBPCG case
+  above, against the flat reduce-scatter): 14.5 -> 4.0 s at 512 PEs and 41.8 -> 4.9 s at 1024 PEs on ucx, 22.2 ->
+  4.6 s and 139 -> 7.6 s on libfabric. `TeamComm::new` exchanges host-name hashes once (one all-reduce of `4 P`
+  words) and, on more than one host, allocates `2 (g + 1) 8192` words per PE for `g` PEs per host (2.2 MB at
+  g = 16). `legacy()` and `tree()` keep it off.
+- The node-aware rounds synchronize by 8-byte epoch flags instead of four team barriers (with the default
+  `TreeSync::EpochFlag`; `TreeSync::Barrier` keeps the barriers): the writer of the announced data puts the epoch
+  into the words of the PEs that read it next (a member to its leader, a leader to the other leaders or to its
+  members), which wait on their own memory. Same bits. A flag wait that lasts the flag timeout returns
+  `CommError::Runtime`. `g + 2 N + 1` more words of scratch per PE. At 256 PEs (16 hosts) a node-aware call takes
+  20-30% less time than with the barriers on UCX and about the same on libfabric.
+- **LOBPCG makes 11 all-reduces per iteration instead of 13, with the same bits.** The built-in Jacobi
+  preconditioner's global maximum is computed once per shift `delta` instead of every iteration, and the
+  orthonormality check before the Rayleigh-Ritz and the Rayleigh-Ritz projection share one all-reduce of
+  `[S^H B S ; S^H A S]` (the A-Gram is recomputed when the check re-orthogonalises).
+- `LobpcgOpts::fused` (experimental, default off; `with_fused`): 11 -> 6 all-reduces per LOBPCG iteration, with
+  different round-off. Each `orth_against` + SVQB pair becomes one all-reduce of `[X^H B Q ; Q^H B Q]` with the Gram
+  corrected to `Q^H B Q - G^H G`, and for `B = I` the second `pre_orth` pass takes its norms by Pythagoras (with an
+  all-reduce fallback on cancellation); the orthonormality check before the Rayleigh-Ritz stays. S1 oracle: all
+  cases pass; eigenvalues within 7e-10 relative of the unfused solver (3.5e-14 or less outside one case with a
+  near-zero kernel cluster), iterations 6,563 -> 6,635 in total. With the node-aware all-reduce: 4.0 -> 3.1 s at
+  512 PEs and 4.9 -> 3.4 s at 1024 PEs on ucx.
+- `comm::profile` (experimental): per-phase all-reduce counters, off unless `LAMELLAR_SOLVERS_COMM_PROFILE=1`.
+
 ### Checkpoint fix
 
 - **A resumed run no longer reuses the number of an interrupted write.** After a crash between creating

@@ -2,7 +2,7 @@
 
 #![allow(unsafe_code)]
 
-use super::{Comm, CommError, ReduceOp};
+use super::{Comm, CommError, ReduceOp, profile};
 use lamellar::array::prelude::*;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -10,25 +10,30 @@ use std::time::{Duration, Instant};
 /// Elements per round of [`TeamComm::allreduce_sum`]; longer buffers go in rounds of this many.
 pub(crate) const ROUND: usize = 1 << 16;
 
-/// Buffers (or rounds) of at most this many elements are reduced by an all-gather of every PE's contribution and a
-/// local left fold (one barrier, `P n` elements fetched per PE). Longer ones use a reduce-scatter and an all-gather
-/// (two barriers, about `2 n` elements fetched per PE). Both give the same bits.
+/// The all-gather / reduce-scatter switch of [`CommOpts::legacy`] (the default before S1-PERF-GRAM1): buffers (or
+/// rounds) of at most this many elements are reduced by an all-gather of every PE's contribution and a local left
+/// fold (one barrier, `P n` elements fetched per PE); longer ones by a reduce-scatter and an all-gather (two barriers,
+/// about `2 n` elements fetched per PE). Both give the same bits.
 pub const ALLGATHER_MAX: usize = 4096;
+
+/// The flag-wait timeout of the default [`CommOpts`]: a PE that waits this long for its tree partner reports
+/// [`CommError::Runtime`] instead of waiting for ever.
+pub const DEFAULT_FLAG_TIMEOUT_S: f64 = 3600.0;
 
 /// Per PE and slot: an input area and an output area of [`ROUND`] elements each.
 const SLOT: usize = 2 * ROUND;
 /// Two slots per PE.
 const PER_PE: usize = 2 * SLOT;
 
-/// The default [`CommOpts::tree_max`] when the tree is switched on: buffers of at most this many words go by the
-/// tree (64 words: 1 MiB gathered at the root at 2048 PEs).
+/// The default [`CommOpts::tree_max`]: buffers of at most this many words go by the tree (64 words: 1 MiB gathered
+/// at the root at 2048 PEs).
 pub const TREE_MAX: usize = 64;
 
 /// How the levels of the tree reduction wait for their inputs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum TreeSync {
-    /// A team barrier per level (`2 ceil(log2 P)` barriers per reduction). The default.
+    /// A team barrier per level (`2 ceil(log2 P)` barriers per reduction).
     Barrier,
     /// 8-byte epoch flags per PE (a gather flag and a broadcast flag, written by their owner with local stores; a
     /// reader polls the flag with gets until it is `>=` the epoch, then gets the data). No barriers. `timeout_s`
@@ -42,39 +47,104 @@ pub enum TreeSync {
 }
 
 /// Options of [`TeamComm::with_opts`].
+///
+/// The default (measured fastest in S1-PERF-GRAM1, at every P from 64 to 1024 PEs on ucx and libfabric): buffers of
+/// at most [`TREE_MAX`] words by the tree with [`TreeSync::EpochFlag`] (timeout [`DEFAULT_FLAG_TIMEOUT_S`]), longer
+/// ones by the reduce-scatter and all-gather (`allgather_max` = [`TREE_MAX`], which applies only when the tree is
+/// switched off), by nodes as [`NodeAware::Auto`] decides. Every choice of options gives the same bits.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct CommOpts {
     /// Buffers of at most this many words are reduced by the tree (a binomial gather of the unsummed contributions,
     /// the left fold in PE order at PE 0, a binomial broadcast): the same bits as the all-gather, `2 ceil(log2 P)`
-    /// hops instead of `P - 1` gets per PE. 0 (the default) switches the tree off.
+    /// hops instead of `P - 1` gets per PE. 0 switches the tree off. Default [`TREE_MAX`].
     pub tree_max: usize,
-    /// the tree's synchronization
+    /// the tree's synchronization. Default [`TreeSync::EpochFlag`] (no barriers).
     pub tree_sync: TreeSync,
+    /// Rounds of at most this many words go by the all-gather, longer ones by the reduce-scatter and all-gather
+    /// (the same bits either way). Default [`TREE_MAX`] (64); [`CommOpts::legacy`] has [`ALLGATHER_MAX`].
+    pub allgather_max: usize,
+    /// The reduce-scatter and all-gather by nodes (S1-PERF-GRAM1). If the PEs of each host form equal contiguous
+    /// rank ranges (checked at construction; otherwise the option has no effect), rounds above `allgather_max` go in
+    /// two levels: each host's first PE (its leader) gathers its host's unsummed contributions, the leaders exchange
+    /// them by segment (`N - 1` gets per leader for `N` hosts), each left-folds its segment in PE order, the leaders
+    /// gather the result and the other PEs fetch it from their leader. The same bits; `2 (N - 1)` inter-host gets
+    /// per host instead of `2 (P - 1)` per PE. The rounds synchronize by epoch flags when `tree_sync` is
+    /// [`TreeSync::EpochFlag`] (the default; same timeout) and by four team barriers when it is
+    /// [`TreeSync::Barrier`]. Default [`NodeAware::Auto`].
+    pub node_aware: NodeAware,
 }
+
+/// When [`TeamComm`] reduces by nodes ([`CommOpts::node_aware`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NodeAware {
+    /// never (the flat reduce-scatter above `allgather_max`)
+    Off,
+    /// every buffer above `allgather_max`, whenever the hosts allow it
+    On,
+    /// the measured crossover (deception, 16 PEs per node, ucx and libfabric): every buffer above `allgather_max`
+    /// from [`NODE_AWARE_HOSTS`] hosts on; with fewer hosts only buffers of at most [`NODE_AWARE_SMALL`] words
+    Auto,
+}
+
+/// [`NodeAware::Auto`]: the number of hosts from which every buffer above `allgather_max` goes by nodes.
+pub const NODE_AWARE_HOSTS: usize = 8;
+/// [`NodeAware::Auto`] with fewer than [`NODE_AWARE_HOSTS`] hosts: the longest buffer (words) that goes by nodes.
+pub const NODE_AWARE_SMALL: usize = 1152;
 
 impl Default for CommOpts {
     fn default() -> Self {
         Self {
-            tree_max: 0,
-            tree_sync: TreeSync::Barrier,
+            tree_max: TREE_MAX,
+            tree_sync: TreeSync::EpochFlag {
+                timeout_s: DEFAULT_FLAG_TIMEOUT_S,
+                stress: false,
+            },
+            allgather_max: TREE_MAX,
+            node_aware: NodeAware::Auto,
         }
     }
 }
 
 impl CommOpts {
-    /// The tree for buffers up to [`TREE_MAX`] words, with a barrier per level.
+    /// The tree for buffers up to [`TREE_MAX`] words, with a barrier per level, and the [`ALLGATHER_MAX`] switch.
     #[must_use]
     pub fn tree() -> Self {
         Self {
             tree_max: TREE_MAX,
             tree_sync: TreeSync::Barrier,
+            allgather_max: ALLGATHER_MAX,
+            node_aware: NodeAware::Off,
+        }
+    }
+    /// The default before S1-PERF-GRAM1: no tree, the all-gather up to [`ALLGATHER_MAX`] words, the reduce-scatter
+    /// above (the same bits as the default; slower from about 64 PEs on).
+    #[must_use]
+    pub fn legacy() -> Self {
+        Self {
+            tree_max: 0,
+            tree_sync: TreeSync::Barrier,
+            allgather_max: ALLGATHER_MAX,
+            node_aware: NodeAware::Off,
         }
     }
     /// Set [`Self::tree_max`].
     #[must_use]
     pub fn with_tree_max(mut self, v: usize) -> Self {
         self.tree_max = v;
+        self
+    }
+    /// Set [`Self::allgather_max`].
+    #[must_use]
+    pub fn with_allgather_max(mut self, v: usize) -> Self {
+        self.allgather_max = v;
+        self
+    }
+    /// Set [`Self::node_aware`].
+    #[must_use]
+    pub fn with_node_aware(mut self, v: NodeAware) -> Self {
+        self.node_aware = v;
         self
     }
     /// Set [`Self::tree_sync`].
@@ -119,7 +189,7 @@ pub struct CommStats {
 ///
 /// Each PE owns two slots of a scratch `UnsafeArray<u64>` (f64 values travel as bit patterns; [`Comm::allreduce_u64`] uses
 /// the same transport and order) and uses them alternately. To reduce a buffer, a PE writes
-/// it into its current slot and enters a team barrier. Up to [`ALLGATHER_MAX`] elements, every PE then fetches all
+/// it into its current slot and enters a team barrier. Up to [`CommOpts::allgather_max`] elements, every PE then fetches all
 /// PEs' contributions by one-sided gets and adds them in PE order (a left fold). Above that, PE `p` fetches and folds
 /// only segment `p` of the buffer, writes the result to its output area, and after a second barrier every PE fetches
 /// all segments. Either way element `i` of the result is `((x_0[i] + x_1[i]) + ...) + x_{P-1}[i]`, bitwise identical on
@@ -128,13 +198,13 @@ pub struct CommStats {
 /// The alternating slots make a barrier at the end unnecessary: a PE overwrites a slot two calls later, after the
 /// barrier of the call in between, which every PE enters only after it finished reading.
 ///
-/// # The tree ([`CommOpts::tree_max`], an option)
+/// # The tree ([`CommOpts::tree_max`], on by default)
 ///
-/// Buffers of at most `tree_max` words can instead go by a binomial tree: PE `p` with `p % 2s == 0` appends the `s`
+/// Buffers of at most `tree_max` words go by a binomial tree instead: PE `p` with `p % 2s == 0` appends the `s`
 /// unsummed contributions of PE `p + s` at level `s = 1, 2, 4, ...`, PE 0 left-folds all `P` in PE order, and the
 /// result travels back down the same tree. The operands and their order are those of the all-gather, so the bits are
-/// identical, with `2 ceil(log2 P)` hops instead of `P - 1` gets per PE. Levels wait by a team barrier
-/// ([`TreeSync::Barrier`], the default) or by 8-byte epoch flags ([`TreeSync::EpochFlag`]). Two alternating slots
+/// identical, with `2 ceil(log2 P)` hops instead of `P - 1` gets per PE. Levels wait by 8-byte epoch flags
+/// ([`TreeSync::EpochFlag`], the default) or by a team barrier ([`TreeSync::Barrier`]). Two alternating slots
 /// make a final barrier unnecessary: a PE rewrites a slot two calls later, after the call in between, which every
 /// reader of that slot entered only after it finished reading (with flags: a child waits for its parent's result
 /// of the call in between, which the parent produces only after it finished the earlier call).
@@ -155,11 +225,93 @@ pub struct TeamComm {
     calls: u64,
     stats: CommStats,
     tree: Option<Tree>,
+    /// [`profile`] on: seconds of the current all-reduce spent waiting for the other PEs
+    sync_s: f64,
+    /// [`CommOpts::allgather_max`]
+    allgather_max: usize,
+    /// [`CommOpts::node_aware`], when the hosts allow it
+    hier: Option<Hier>,
+    /// [`CommOpts::node_aware`] as given (sub-teams inherit it)
+    node_opt: NodeAware,
+}
+
+/// Words per round of the node-aware path.
+const HROUND: usize = 1 << 13;
+/// The node-aware path's epoch words ([`Hier::flags`]), `g + 2 N + 1` per PE for `g` PEs per host and `N` hosts.
+/// The writer of the announced data puts the epoch into the reader's word, and the reader waits on its own memory.
+#[derive(Clone, Copy)]
+enum HFlag {
+    /// at a leader, from the member with this host rank: its input is in its scratch slot
+    Input(usize),
+    /// at a leader, from the leader of this host: its packed area is complete
+    Packed(usize),
+    /// at a leader, from the leader of this host: its own folded segment is in its result area
+    Segment(usize),
+    /// at a member, from its leader: the leader's result area is complete
+    Result,
+}
+
+impl HFlag {
+    fn offset(self, g: usize, hosts: usize) -> usize {
+        match self {
+            HFlag::Input(j) => j,
+            HFlag::Packed(t) => g + t,
+            HFlag::Segment(t) => g + hosts + t,
+            HFlag::Result => g + 2 * hosts,
+        }
+    }
+}
+
+/// The node-aware path's scratch: per PE two slots of a packed area (`g * HROUND` words: the host's contributions,
+/// grouped by segment) and a result area (`HROUND`).
+struct Hier {
+    /// PEs per host
+    g: usize,
+    /// hosts
+    hosts: usize,
+    /// [`NodeAware::Auto`] with fewer than [`NODE_AWARE_HOSTS`] hosts: only buffers up to [`NODE_AWARE_SMALL`] words
+    small_only: bool,
+    data: UnsafeArray<u64>,
+    /// with [`TreeSync::EpochFlag`]: per PE `g + 2 N + 1` epoch words ([`HFlag`]) and the wait timeout; with
+    /// [`TreeSync::Barrier`] the rounds synchronize by team barriers
+    flags: Option<(UnsafeArray<u64>, f64)>,
+    /// node-aware rounds so far (the epoch of the flags)
+    calls: u64,
+}
+
+impl Hier {
+    fn slot_words(&self) -> usize {
+        (self.g + 1) * HROUND
+    }
+}
+
+/// A hash of this process's host name (FNV-1a of /proc/sys/kernel/hostname, or of the HOSTNAME variable).
+fn host_hash() -> u64 {
+    let name = std::fs::read_to_string("/proc/sys/kernel/hostname")
+        .ok()
+        .or_else(|| std::env::var("HOSTNAME").ok())
+        .unwrap_or_default();
+    name.trim().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// PEs per host if every host's PEs form one contiguous rank range of the same length `g` with `2 <= g < np`.
+fn host_groups(hashes: &[u64]) -> Option<usize> {
+    let np = hashes.len();
+    let g = hashes.iter().take_while(|&&h| h == hashes[0]).count();
+    if g < 2 || g >= np || !np.is_multiple_of(g) {
+        return None;
+    }
+    let ok = (0..np).all(|p| {
+        hashes[p] == hashes[(p / g) * g] && (p % g != 0 || p == 0 || hashes[p] != hashes[p - 1])
+    });
+    ok.then_some(g)
 }
 
 impl TeamComm {
-    /// **Collective** (every PE of `team` calls it or none): allocate the scratch array (`4 * 2^16` words, 2 MiB, per
-    /// PE) over `team`.
+    /// **Collective** (every PE of `team` calls it or none): [`Self::with_opts`] with the default [`CommOpts`] (the
+    /// scratch array, `4 * 2^16` words, 2 MiB, per PE, and the tree's, `2 (P + 1) 64 + 2` words per PE).
     pub fn new(team: &Arc<LamellarTeam>) -> Result<Self, CommError> {
         Self::with_opts(team, CommOpts::default())
     }
@@ -207,7 +359,48 @@ impl TeamComm {
             calls: 0,
             stats: CommStats::default(),
             tree,
+            sync_s: 0.0,
+            allgather_max: opts.allgather_max,
+            hier: None,
+            node_opt: opts.node_aware,
         })
+        .and_then(|mut c| {
+            if opts.node_aware != NodeAware::Off && np > 2 {
+                // collective: every PE's host hash (identical on every PE afterwards, so every PE decides alike)
+                let hashes = super::allgather_u64(&mut c, &[host_hash()])?;
+                if let Some(g) = host_groups(&hashes) {
+                    let per = 2 * (g + 1) * HROUND;
+                    let data = UnsafeArray::<u64>::new(team, per * np, Distribution::Block).block();
+                    let flags = match opts.tree_sync {
+                        TreeSync::EpochFlag { timeout_s, .. } => {
+                            let words = g + 2 * (np / g) + 1;
+                            let f = UnsafeArray::<u64>::new(team, words * np, Distribution::Block)
+                                .block();
+                            // the flag words start at 0 on every PE before anyone reads them
+                            team.barrier();
+                            Some((f, timeout_s))
+                        }
+                        TreeSync::Barrier => None,
+                    };
+                    c.hier = Some(Hier {
+                        g,
+                        hosts: np / g,
+                        small_only: opts.node_aware == NodeAware::Auto && np / g < NODE_AWARE_HOSTS,
+                        data,
+                        flags,
+                        calls: 0,
+                    });
+                }
+                // the host exchange is set-up, not a reduction of the caller's
+                c.stats = CommStats::default();
+            }
+            Ok(c)
+        })
+    }
+
+    /// PEs per host of the node-aware path, if it is in use.
+    pub fn node_group(&self) -> Option<usize> {
+        self.hier.as_ref().map(|h| h.g)
     }
 
     /// This PE's counters.
@@ -218,6 +411,17 @@ impl TeamComm {
     /// The team.
     pub fn team(&self) -> &Arc<LamellarTeam> {
         &self.team
+    }
+
+    /// The team barrier inside an all-reduce (timed when [`profile`] is on).
+    fn sync_barrier(&mut self) {
+        if profile::enabled() {
+            let t = Instant::now();
+            self.team.barrier();
+            self.sync_s += t.elapsed().as_secs_f64();
+        } else {
+            self.team.barrier();
+        }
     }
 
     /// Fetch `len` elements at offset `off` of every PE's local block (this PE's from local memory), in PE order.
@@ -263,8 +467,8 @@ impl TeamComm {
             let loc = unsafe { self.scratch.mut_local_data() };
             loc[slot..slot + n].copy_from_slice(ch);
         }
-        self.team.barrier();
-        if n <= ALLGATHER_MAX {
+        self.sync_barrier();
+        if n <= self.allgather_max {
             let parts = self.gather_from_all(slot, n);
             fold_into(ch, &parts, op)
         } else {
@@ -281,7 +485,7 @@ impl TeamComm {
                 let loc = unsafe { self.scratch.mut_local_data() };
                 loc[slot + ROUND + a..slot + ROUND + b].copy_from_slice(&mine);
             }
-            self.team.barrier();
+            self.sync_barrier();
             let tasks: Vec<Option<LamellarTask<Vec<u64>>>> = (0..self.np)
                 .map(|p| {
                     let (a, b) = seg(p);
@@ -316,6 +520,325 @@ impl TeamComm {
             ch[a..b].copy_from_slice(&mine);
             res
         }
+    }
+}
+
+impl TeamComm {
+    /// Put epoch `e` into word `which` of every PE in `pes` (after a release fence: the data it announces is
+    /// stored), and wait for the puts.
+    fn hier_flag(&self, pes: &[usize], which: HFlag, e: u64) {
+        let Some(h) = self.hier.as_ref() else { return };
+        let Some((f, _)) = h.flags.as_ref() else {
+            return;
+        };
+        let off = which.offset(h.g, h.hosts);
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+        let tasks: Vec<LamellarTask<()>> = pes
+            .iter()
+            // SAFETY: `off` lies in every PE's block of epoch words; this PE is the only writer of that word on PE p
+            // (one word per sender and purpose), and PE p only reads it.
+            .map(|&p| unsafe { f.put_pe(p, off, e) }.spawn())
+            .collect();
+        for t in tasks {
+            t.block();
+        }
+    }
+
+    /// Wait until this PE's epoch words `which` are all at least `e`.
+    fn hier_wait(&mut self, which: &[HFlag], e: u64) -> Result<(), CommError> {
+        let Some(h) = self.hier.as_ref() else {
+            return Ok(());
+        };
+        let Some((f, timeout_s)) = h.flags.as_ref() else {
+            return Ok(());
+        };
+        let offs: Vec<usize> = which.iter().map(|w| w.offset(h.g, h.hosts)).collect();
+        let t0 = Instant::now();
+        let deadline = t0 + Duration::from_secs_f64(*timeout_s);
+        // SAFETY: this PE's own block of epoch words, written only by the senders' puts; read volatile below.
+        let base = unsafe { f.local_data() }.as_ptr();
+        let mut res = Ok(());
+        let mut spins = 0u32;
+        let mut k = 0;
+        while k < offs.len() {
+            // SAFETY: `offs[k]` < the block length; an 8-byte aligned word that a put may change at any time.
+            let v = unsafe { std::ptr::read_volatile(base.add(offs[k])) };
+            if v >= e {
+                k += 1;
+                continue;
+            }
+            if Instant::now() > deadline {
+                res = Err(CommError::Runtime("node-aware flag wait timed out"));
+                break;
+            }
+            spins += 1;
+            if spins.is_multiple_of(64) {
+                std::thread::yield_now();
+            } else {
+                std::hint::spin_loop();
+            }
+        }
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        self.sync_s += t0.elapsed().as_secs_f64();
+        res
+    }
+
+    /// One node-aware round of at most [`HROUND`] words (see [`CommOpts::node_aware`]). Four synchronization points
+    /// (contributions published / host blocks packed / segments folded / results complete at the leaders): with
+    /// [`TreeSync::EpochFlag`] each is an epoch that the writer puts into the words of only the PEs which read the
+    /// announced data next (a member to its leader, a leader to the other leaders or to its members), which wait
+    /// on their own memory; with [`TreeSync::Barrier`] each is a
+    /// team barrier.
+    ///
+    /// Slot reuse with flags: a PE rewrites a slot two rounds later. Every reader of it finished before the round
+    /// in between could complete on the writer: a member's round completes only after its leader's result, which
+    /// needs every leader's segment, which needs every leader's packed block, which needs every member's input of
+    /// that round, so every PE has entered (and so finished) the earlier round.
+    fn hier_round(
+        &mut self,
+        ch: &mut [u64],
+        op: &impl Fn(u64, u64) -> u64,
+    ) -> Result<(), CommError> {
+        let (me, n) = (self.me, ch.len());
+        let Some(h) = self.hier.as_ref() else {
+            return Err(CommError::Runtime("no node groups"));
+        };
+        let (g, hosts, sw) = (h.g, h.hosts, h.slot_words());
+        let flags = h.flags.is_some();
+        let per = 2 * sw;
+        let parity = (self.calls % 2) as usize;
+        self.calls += 1;
+        let e = match self.hier.as_mut() {
+            Some(h) => {
+                h.calls += 1;
+                h.calls
+            }
+            None => return Err(CommError::Runtime("no node groups")),
+        };
+        let inp = parity * SLOT;
+        let hs = parity * sw;
+        let (host, lr) = (me / g, me % g);
+        let leader = host * g;
+        // segment s (owned by the leader of host s)
+        let q = n.div_ceil(hosts);
+        let seg = |s: usize| ((s * q).min(n), ((s + 1) * q).min(n));
+        {
+            // SAFETY: this PE's own block, input area of the slot; its readers (this host's leader, two calls ago)
+            // finished before the barriers of the call in between, which this PE has passed.
+            let loc = unsafe { self.scratch.mut_local_data() };
+            loc[inp..inp + n].copy_from_slice(ch);
+        }
+        let mut res = Ok(());
+        let leaders: Vec<usize> = (0..hosts).filter(|&t| t != host).map(|t| t * g).collect();
+        if flags {
+            if lr == 0 {
+                let w: Vec<HFlag> = (1..g).map(HFlag::Input).collect();
+                res = self.hier_wait(&w, e);
+            } else {
+                self.hier_flag(&[leader], HFlag::Input(lr), e);
+            }
+        } else {
+            self.sync_barrier();
+        }
+        // 1. the leader packs its host's g contributions by segment: packed[s] = [x_{leader}[seg s] .. x_{leader+g-1}[seg s]]
+        if lr == 0 {
+            let tasks: Vec<Option<LamellarTask<Vec<u64>>>> = (0..g)
+                .map(|j| {
+                    (j != 0).then(|| {
+                        // SAFETY: PE leader + j wrote its input area before the barrier above and does not write it
+                        // again before the next call's barriers, which this PE enters after these gets completed.
+                        unsafe { self.scratch.get_buffer((leader + j) * PER_PE + inp, n) }.spawn()
+                    })
+                })
+                .collect();
+            let mut parts: Vec<Vec<u64>> = Vec::with_capacity(g);
+            for (j, t) in tasks.into_iter().enumerate() {
+                match t {
+                    Some(t) => {
+                        parts.push(t.block());
+                        self.stats.elements_fetched += n as u64;
+                    }
+                    None => {
+                        let _ = j;
+                        // SAFETY: this PE's own input area, written above.
+                        let loc = unsafe { self.scratch.local_data() };
+                        parts.push(loc[inp..inp + n].to_vec());
+                    }
+                }
+            }
+            if parts.iter().any(|p| p.len() != n) {
+                res = Err(CommError::Runtime("node-aware piece of the wrong length"));
+            } else if let Some(h) = self.hier.as_ref() {
+                // SAFETY: this PE's own packed area of the slot; its readers (the other leaders, two calls ago)
+                // finished before the barriers of the call in between.
+                let loc = unsafe { h.data.mut_local_data() };
+                let mut o = hs;
+                for s in 0..hosts {
+                    let (a, b) = seg(s);
+                    for p in &parts {
+                        loc[o..o + (b - a)].copy_from_slice(&p[a..b]);
+                        o += b - a;
+                    }
+                }
+            }
+        }
+        if flags {
+            if lr == 0 {
+                self.hier_flag(&leaders, HFlag::Packed(host), e);
+                let w: Vec<HFlag> = (0..hosts)
+                    .filter(|&t| t != host)
+                    .map(HFlag::Packed)
+                    .collect();
+                let r = self.hier_wait(&w, e);
+                if res.is_ok() {
+                    res = r;
+                }
+            }
+        } else {
+            self.sync_barrier();
+        }
+        // 2. the leader of host s fetches segment s of every host's packed block and folds the P contributions in PE
+        //    order (host by host, and within a host by rank)
+        if lr == 0 {
+            let (a, b) = seg(host);
+            let w = b - a;
+            // offset of segment s inside a packed area
+            let off = |s: usize| hs + g * seg(s).0.min(n);
+            let Some(hr) = self.hier.as_ref() else {
+                return Err(CommError::Runtime("no node groups"));
+            };
+            let tasks: Vec<Option<LamellarTask<Vec<u64>>>> = (0..hosts)
+                .map(|t| {
+                    (t != host && w > 0).then(|| {
+                        // SAFETY: leader t packed its area before the barrier above and rewrites it only in the call
+                        // after next, after a barrier this PE enters once these gets completed.
+                        unsafe { hr.data.get_buffer(t * g * per + off(host), g * w) }.spawn()
+                    })
+                })
+                .collect();
+            let mut acc = vec![0u64; w];
+            let mut first = true;
+            for (t, task) in tasks.into_iter().enumerate() {
+                let blk: Vec<u64> = match task {
+                    Some(task) => {
+                        self.stats.elements_fetched += (g * w) as u64;
+                        task.block()
+                    }
+                    None if t == host => {
+                        // SAFETY: this PE's own packed area, written in step 1.
+                        let loc = unsafe { hr.data.local_data() };
+                        loc[off(host)..off(host) + g * w].to_vec()
+                    }
+                    None => Vec::new(),
+                };
+                if w == 0 {
+                    continue;
+                }
+                if blk.len() != g * w {
+                    if res.is_ok() {
+                        res = Err(CommError::Runtime("node-aware block of the wrong length"));
+                    }
+                    continue;
+                }
+                for j in 0..g {
+                    let x = &blk[j * w..(j + 1) * w];
+                    if first {
+                        acc.copy_from_slice(x);
+                        first = false;
+                    } else {
+                        for (o, v) in acc.iter_mut().zip(x) {
+                            *o = op(*o, *v);
+                        }
+                    }
+                }
+            }
+            // SAFETY: this PE's own result area of the slot; its readers (two calls ago) finished before the
+            // barriers of the call in between.
+            let loc = unsafe { hr.data.mut_local_data() };
+            loc[hs + g * HROUND + a..hs + g * HROUND + b].copy_from_slice(&acc);
+        }
+        if flags {
+            if lr == 0 {
+                self.hier_flag(&leaders, HFlag::Segment(host), e);
+                let w: Vec<HFlag> = (0..hosts)
+                    .filter(|&t| t != host)
+                    .map(HFlag::Segment)
+                    .collect();
+                let r = self.hier_wait(&w, e);
+                if res.is_ok() {
+                    res = r;
+                }
+            }
+        } else {
+            self.sync_barrier();
+        }
+        // 3. every leader gathers the other segments from their leaders
+        if lr == 0 {
+            let Some(hr) = self.hier.as_ref() else {
+                return Err(CommError::Runtime("no node groups"));
+            };
+            let tasks: Vec<Option<LamellarTask<Vec<u64>>>> = (0..hosts)
+                .map(|t| {
+                    let (a, b) = seg(t);
+                    (t != host && b > a).then(|| {
+                        // SAFETY: leader t wrote its segment before the barrier above and rewrites it only in the
+                        // call after next.
+                        unsafe { hr.data.get_buffer(t * g * per + hs + g * HROUND + a, b - a) }
+                            .spawn()
+                    })
+                })
+                .collect();
+            let mut got: Vec<(usize, Vec<u64>)> = Vec::new();
+            for (t, task) in tasks.into_iter().enumerate() {
+                if let Some(task) = task {
+                    let (a, b) = seg(t);
+                    self.stats.elements_fetched += (b - a) as u64;
+                    got.push((t, task.block()));
+                }
+            }
+            // SAFETY: this PE's own result area; read by this host's PEs after the next barrier.
+            let loc = unsafe { hr.data.mut_local_data() };
+            for (t, v) in got {
+                let (a, b) = seg(t);
+                if v.len() == b - a {
+                    loc[hs + g * HROUND + a..hs + g * HROUND + b].copy_from_slice(&v);
+                } else if res.is_ok() {
+                    res = Err(CommError::Runtime("node-aware result of the wrong length"));
+                }
+            }
+            ch.copy_from_slice(&loc[hs + g * HROUND..hs + g * HROUND + n]);
+        }
+        if flags {
+            if lr == 0 {
+                let members: Vec<usize> = (leader + 1..leader + g).collect();
+                self.hier_flag(&members, HFlag::Result, e);
+            } else {
+                let r = self.hier_wait(&[HFlag::Result], e);
+                if res.is_ok() {
+                    res = r;
+                }
+            }
+        } else {
+            self.sync_barrier();
+        }
+        // 4. the other PEs fetch the result from their leader
+        if lr != 0 {
+            let Some(hr) = self.hier.as_ref() else {
+                return Err(CommError::Runtime("no node groups"));
+            };
+            // SAFETY: the leader completed the result before the barrier above and rewrites it only in the call
+            // after next, after a barrier this PE enters once this get completed.
+            let v = unsafe { hr.data.get_buffer(leader * per + hs + g * HROUND, n) }
+                .spawn()
+                .block();
+            self.stats.elements_fetched += n as u64;
+            if v.len() == n {
+                ch.copy_from_slice(&v);
+            } else if res.is_ok() {
+                res = Err(CommError::Runtime("node-aware result of the wrong length"));
+            }
+        }
+        res
     }
 }
 
@@ -380,11 +903,11 @@ impl TeamComm {
     }
 
     /// The synchronization point of one tree level: a barrier, or nothing (the flags are waited for per get).
-    fn tree_level(&self) {
+    fn tree_level(&mut self) {
         if let Some(t) = &self.tree
             && t.sync == TreeSync::Barrier
         {
-            self.team.barrier();
+            self.sync_barrier();
         }
     }
 
@@ -420,7 +943,9 @@ impl TeamComm {
                 let child = me + s;
                 let cnt = s.min(np - child);
                 if res.is_ok() {
+                    let tw = Instant::now();
                     res = self.tree_wait(child, 0, e);
+                    self.sync_s += tw.elapsed().as_secs_f64();
                 }
                 if res.is_ok() {
                     let Some(t) = self.tree.as_ref() else {
@@ -473,7 +998,9 @@ impl TeamComm {
             if me % (2 * s) == s {
                 let parent = me - s;
                 if res.is_ok() {
+                    let tw = Instant::now();
                     res = self.tree_wait(parent, 1, e);
+                    self.sync_s += tw.elapsed().as_secs_f64();
                 }
                 if res.is_ok() {
                     let Some(t) = self.tree.as_ref() else {
@@ -511,27 +1038,46 @@ impl TeamComm {
             return Ok(());
         }
         let t0 = Instant::now();
+        self.sync_s = 0.0;
         let mut res = Ok(());
         if let Some(t) = &self.tree
             && buf.len() <= t.max
             && !buf.is_empty()
         {
             let r = self.tree_round(buf, &op);
+            let dt = t0.elapsed().as_secs_f64();
             self.stats.allreduces += 1;
             self.stats.elements += buf.len() as u64;
-            self.stats.t_allreduce += t0.elapsed().as_secs_f64();
+            self.stats.t_allreduce += dt;
+            profile::record_allreduce(buf.len(), dt, self.sync_s, dt - self.sync_s);
             return r;
         }
-        for ch in buf.chunks_mut(ROUND) {
-            // every PE runs every round (same length everywhere), even after a local error, so that the barriers match
-            let r = self.round(ch, &op);
-            if res.is_ok() {
-                res = r;
+        let by_nodes = self.hier.as_ref().is_some_and(|h| {
+            buf.len() > self.allgather_max && (!h.small_only || buf.len() <= NODE_AWARE_SMALL)
+        });
+        if by_nodes {
+            for ch in buf.chunks_mut(HROUND) {
+                // every PE runs every round, even after a local error, so that the barriers match
+                let r = self.hier_round(ch, &op);
+                if res.is_ok() {
+                    res = r;
+                }
+            }
+        } else {
+            for ch in buf.chunks_mut(ROUND) {
+                // every PE runs every round (same length everywhere), even after a local error, so that the barriers
+                // match
+                let r = self.round(ch, &op);
+                if res.is_ok() {
+                    res = r;
+                }
             }
         }
+        let dt = t0.elapsed().as_secs_f64();
         self.stats.allreduces += 1;
         self.stats.elements += buf.len() as u64;
-        self.stats.t_allreduce += t0.elapsed().as_secs_f64();
+        self.stats.t_allreduce += dt;
+        profile::record_allreduce(buf.len(), dt, self.sync_s, dt - self.sync_s);
         res
     }
 }
@@ -555,7 +1101,13 @@ impl Comm for TeamComm {
     }
     fn barrier(&mut self) -> Result<(), CommError> {
         self.stats.barriers += 1;
-        self.team.barrier();
+        if profile::enabled() {
+            let t = Instant::now();
+            self.team.barrier();
+            profile::record_barrier(t.elapsed().as_secs_f64());
+        } else {
+            self.team.barrier();
+        }
         Ok(())
     }
     /// A Lamellar sub-team of `members` (`LamellarTeam::create_subteam_from_arch`, collective over this team) and a
@@ -577,6 +1129,8 @@ impl Comm for TeamComm {
                 let opts = CommOpts {
                     tree_max: self.tree.as_ref().map_or(0, |t| t.max),
                     tree_sync: self.tree.as_ref().map_or(TreeSync::Barrier, |t| t.sync),
+                    allgather_max: self.allgather_max,
+                    node_aware: self.node_opt,
                 };
                 Ok(Some(Box::new(TeamComm::with_opts(&t, opts)?)))
             }

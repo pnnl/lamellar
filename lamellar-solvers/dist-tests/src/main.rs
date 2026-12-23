@@ -7,7 +7,7 @@
 //!               | ckpt DIR full|die:K|resume | ckpt-reuse DIR ROUNDS | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR | modp-kill DIR full|run|resume
 //!               | s1-oracle ROOT OUT auto|chfsi|lobpcg|lanczos [standard|pencil|all|IDS] | s1-bench chfsi|lobpcg|lanczos NX NY NZ K [REPS] [TOL]
 //!               | s4-oracle ROOT OUT case|even [GROUPS] [tsqr|tall_svd] | s4-bench weak|strong ROWS N r|c REPS [factors|inplace]
-//!               | s2 [DIR] | s2-ckpt-rate DIR GB | s2-oracle CASES OUT]
+//!               | s2 [DIR] | s2-ckpt-rate DIR GB | s2-oracle CASES OUT | allreduce-bench [WORDS,..] [ITERS]]
 //!               -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
@@ -21,8 +21,8 @@ use lamellar_solvers::checkpoint::{
     BlockResume, CheckpointConfig, Checkpointer, CrashPoint, Resume, Slots,
 };
 use lamellar_solvers::comm::{
-    Comm, CommError, CommOpts, ReduceOp, TeamComm, TreeSync, any_failed, check_agreement,
-    left_fold, left_fold_u64,
+    Comm, CommError, CommOpts, NodeAware, ReduceOp, TeamComm, TreeSync, any_failed,
+    check_agreement, left_fold, left_fold_u64,
 };
 use lamellar_solvers::dist::{HaloOpts, Partition};
 use lamellar_solvers::krylov::{
@@ -130,6 +130,68 @@ fn fold(cx: &mut Ctx) -> R {
             );
         }
         cx.digest(&format!("{line} f64"), digest_u64(&xb));
+    }
+    Ok(())
+}
+
+/// The node-aware reduce-scatter ([`NodeAware::On`] and the default [`NodeAware::Auto`]) gives the same bits as
+/// [`CommOpts::legacy`] at lengths around `allgather_max`, [`lamellar_solvers::comm::NODE_AWARE_SMALL`] and the
+/// 8192-word round, over consecutive calls (both slots) with tree calls in between.
+fn node(cx: &mut Ctx) -> R {
+    let me = cx.me;
+    let mut legacy = TeamComm::with_opts(&cx.team, CommOpts::legacy()).map_err(e2s)?;
+    let mut on = TeamComm::with_opts(&cx.team, CommOpts::default().with_node_aware(NodeAware::On))
+        .map_err(e2s)?;
+    let mut auto = TeamComm::with_opts(&cx.team, CommOpts::default()).map_err(e2s)?;
+    // the node-aware rounds with team barriers instead of flags
+    let mut on_bar = TeamComm::with_opts(
+        &cx.team,
+        CommOpts::default()
+            .with_node_aware(NodeAware::On)
+            .with_tree_sync(TreeSync::Barrier),
+    )
+    .map_err(e2s)?;
+    let mut total = 0usize;
+    for len in [65usize, 100, 1152, 1153, 4096, 8192, 8193, 20000] {
+        for rep in 0..3u64 {
+            let seed = 0x40de ^ (len as u64) << 8 ^ rep;
+            let x: Vec<f64> = (0..len).map(|i| val(seed, me, i)).collect();
+            let (mut a, mut b, mut c, mut d) = (x.clone(), x.clone(), x.clone(), x);
+            legacy.allreduce_sum(&mut a).map_err(e2s)?;
+            on.allreduce_sum(&mut b).map_err(e2s)?;
+            auto.allreduce_sum(&mut c).map_err(e2s)?;
+            on_bar.allreduce_sum(&mut d).map_err(e2s)?;
+            ensure!(
+                a.iter().zip(&d).all(|(p, q)| p.to_bits() == q.to_bits()),
+                "node-aware (barriers) f64 len {len}: differs from the legacy all-reduce"
+            );
+            ensure!(
+                a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits()),
+                "node-aware f64 len {len}: differs from the legacy all-reduce"
+            );
+            ensure!(
+                a.iter().zip(&c).all(|(p, q)| p.to_bits() == q.to_bits()),
+                "default (auto) f64 len {len}: differs from the legacy all-reduce"
+            );
+            let y: Vec<u64> = (0..len)
+                .map(|i| mix(seed ^ (me as u64) << 40 ^ i as u64))
+                .collect();
+            let (mut a, mut b) = (y.clone(), y);
+            legacy.allreduce_u64(&mut a, ReduceOp::Max).map_err(e2s)?;
+            on.allreduce_u64(&mut b, ReduceOp::Max).map_err(e2s)?;
+            ensure!(a == b, "node-aware u64 len {len}: differs");
+            // a tree call in between (the tree keeps its own slots and epochs)
+            let mut z = [me as f64];
+            on.allreduce_sum(&mut z).map_err(e2s)?;
+            total += 1;
+        }
+    }
+    if me == 0 {
+        println!(
+            "  node: {total} reductions compared, node groups {:?} (auto {:?})",
+            on.node_group(),
+            auto.node_group()
+        );
     }
     Ok(())
 }
@@ -814,6 +876,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
     match cmd {
         "fold" => fold(cx),
         "tree" => tree(cx),
+        "node" => node(cx),
         "agree" => agree(cx),
         "layout" => layout(cx),
         "xx" => xx(cx),
@@ -867,6 +930,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "s2-ckpt-rate" => s2::ckpt_rate(&mut cx.comm, rest),
         "s2-oracle" => s2::oracle(&mut cx.comm, rest),
         "s4-bench" => s4_bench::run(&mut cx.comm, rest),
+        "allreduce-bench" => allreduce_bench(cx, rest),
         "modp-ckpt" => {
             let r = modp_tests::ckpt(&mut cx.comm, &dir()?)?;
             cx.digest("modp-ckpt-rank", r);
@@ -876,13 +940,180 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
     }
 }
 
+/// The communicator options of the harness: the default, or `SOLVERS_COMM=legacy` (the default before
+/// S1-PERF-GRAM1), then (experiments) `SOLVERS_COMM_TREE_MAX` words by the tree with `SOLVERS_COMM_TREE_SYNC=barrier`
+/// or `flag`, the all-gather / reduce-scatter switch at `SOLVERS_COMM_ALLGATHER_MAX` words, and the node-aware
+/// reduce-scatter with `SOLVERS_COMM_NODE=1`, each only if set.
+fn comm_opts_from_env() -> CommOpts {
+    let num = |k: &str| -> Option<usize> { std::env::var(k).ok().and_then(|s| s.parse().ok()) };
+    let mut o = match std::env::var("SOLVERS_COMM").as_deref() {
+        Ok("legacy") => CommOpts::legacy(),
+        _ => CommOpts::default(),
+    };
+    if let Some(m) = num("SOLVERS_COMM_TREE_MAX") {
+        o = o.with_tree_max(m);
+    }
+    match std::env::var("SOLVERS_COMM_TREE_SYNC").as_deref() {
+        Ok("flag") => {
+            o = o.with_tree_sync(TreeSync::EpochFlag {
+                timeout_s: 300.0,
+                stress: false,
+            })
+        }
+        Ok("barrier") => o = o.with_tree_sync(TreeSync::Barrier),
+        _ => {}
+    }
+    if let Some(m) = num("SOLVERS_COMM_ALLGATHER_MAX") {
+        o = o.with_allgather_max(m);
+    }
+    match std::env::var("SOLVERS_COMM_NODE").as_deref() {
+        Ok("1") => o = o.with_node_aware(NodeAware::On),
+        Ok("0") => o = o.with_node_aware(NodeAware::Off),
+        _ => {}
+    }
+    o
+}
+
+/// S1-PERF-GRAM1 micro-benchmark: `allreduce-bench [WORDS,..] [ITERS]`. For each communicator (`default`: the
+/// harness communicator; `node`: the default with [`NodeAware::On`]; `node-bar`: the same with team barriers
+/// ([`TreeSync::Barrier`]) instead of epoch flags; `flat`: the default with [`NodeAware::Off`];
+/// `gather`: [`CommOpts::legacy`], the default before S1-PERF-GRAM1) and each size, `ITERS` timed f64 all-reduces after 10 untimed ones; one `ARBENCH` line each (mean
+/// microseconds per call over the PEs and the max over the PEs of the per-PE mean; the per-PE median and 90th
+/// percentile of the calls, mean and max over the PEs; the longest call; with the comm profile on, the mean split
+/// into waiting for the other PEs and the rest). Also the team barrier alone.
+fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
+    use lamellar_solvers::comm::profile;
+    let sizes: Vec<usize> = rest
+        .first()
+        .map(|s| s.split(',').filter_map(|x| x.parse().ok()).collect())
+        .unwrap_or_else(|| vec![1, 24, 576, 1152, 2304, 5184]);
+    let iters: usize = rest.get(1).and_then(|s| s.parse().ok()).unwrap_or(200);
+    let (me, np) = (cx.me, cx.np);
+    let stats = |cx: &mut Ctx, v: f64| -> Result<(f64, f64), String> {
+        let mut s = [v];
+        cx.comm.allreduce_sum(&mut s).map_err(e2s)?;
+        let mut m = [v.to_bits()];
+        cx.comm.allreduce_u64(&mut m, ReduceOp::Max).map_err(e2s)?;
+        Ok((s[0] / np as f64, f64::from_bits(m[0])))
+    };
+    // per-call microseconds of this PE: (median, 90th percentile, max)
+    let pct = |t: &mut Vec<f64>| -> (f64, f64, f64) {
+        t.sort_by(f64::total_cmp);
+        let at = |q: f64| t[((t.len() - 1) as f64 * q).round() as usize];
+        (at(0.5), at(0.9), at(1.0))
+    };
+    // the barrier alone
+    for _ in 0..10 {
+        cx.team.barrier();
+    }
+    let mut tc = Vec::with_capacity(iters);
+    let t0 = Instant::now();
+    for _ in 0..iters {
+        let t1 = Instant::now();
+        cx.team.barrier();
+        tc.push(t1.elapsed().as_secs_f64() * 1e6);
+    }
+    let per = t0.elapsed().as_secs_f64() / iters as f64 * 1e6;
+    let (p50, p90, pmax) = pct(&mut tc);
+    let (mean, max) = stats(cx, per)?;
+    let (p50m, p50x) = stats(cx, p50)?;
+    let (p90m, _) = stats(cx, p90)?;
+    let (_, pmaxx) = stats(cx, pmax)?;
+    if me == 0 {
+        println!(
+            "ARBENCH variant=barrier np={np} words=0 iters={iters} us_mean={mean:.2} us_max={max:.2} \
+             p50_mean={p50m:.2} p50_max={p50x:.2} p90_mean={p90m:.2} call_max={pmaxx:.0}"
+        );
+    }
+    // the harness communicator, the node path forced on, the flat reduce-scatter (the default without the node
+    // path) and the default before S1-PERF-GRAM1
+    let variants: [(&str, Option<CommOpts>); 5] = [
+        ("default", None),
+        (
+            "node",
+            Some(CommOpts::default().with_node_aware(NodeAware::On)),
+        ),
+        (
+            "node-bar",
+            Some(
+                CommOpts::default()
+                    .with_node_aware(NodeAware::On)
+                    .with_tree_sync(TreeSync::Barrier),
+            ),
+        ),
+        (
+            "flat",
+            Some(CommOpts::default().with_node_aware(NodeAware::Off)),
+        ),
+        ("gather", Some(CommOpts::legacy())),
+    ];
+    for (name, o) in variants {
+        let mut own = match o {
+            Some(o) => Some(TeamComm::with_opts(&cx.team, o).map_err(e2s)?),
+            None => None,
+        };
+        if me == 0 && name == "node" {
+            println!(
+                "ARBENCH node_group={:?}",
+                own.as_ref().and_then(TeamComm::node_group)
+            );
+        }
+        for &n in &sizes {
+            let mut x: Vec<f64> = (0..n).map(|i| val(0xa11 ^ n as u64, me, i)).collect();
+            let x0 = x.clone();
+            let mut run = |x: &mut Vec<f64>| -> Result<(), String> {
+                x.copy_from_slice(&x0);
+                match own.as_mut() {
+                    Some(c) => c.allreduce_sum(x).map_err(e2s),
+                    None => cx.comm.allreduce_sum(x).map_err(e2s),
+                }
+            };
+            for _ in 0..10 {
+                run(&mut x)?;
+            }
+            let it = if n > 4096 { iters.div_ceil(2) } else { iters };
+            profile::reset();
+            let mut tc = Vec::with_capacity(it);
+            let t0 = Instant::now();
+            for _ in 0..it {
+                let t1 = Instant::now();
+                run(&mut x)?;
+                tc.push(t1.elapsed().as_secs_f64() * 1e6);
+            }
+            let per = t0.elapsed().as_secs_f64() / it as f64 * 1e6;
+            let (p50, p90, pmax) = pct(&mut tc);
+            let pr = profile::take();
+            let (sync, restt) = pr.phases.iter().fold((0.0, 0.0), |(a, b), (_, p)| {
+                (a + p.t_ar_barrier, b + p.t_ar_fetch)
+            });
+            let digest_x = digest_u64(&x.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+            let (mean, max) = stats(cx, per)?;
+            let (smean, _) = stats(cx, sync / it as f64 * 1e6)?;
+            let (rmean, _) = stats(cx, restt / it as f64 * 1e6)?;
+            let (p50m, p50x) = stats(cx, p50)?;
+            let (p90m, _) = stats(cx, p90)?;
+            let (_, pmaxx) = stats(cx, pmax)?;
+            if me == 0 {
+                println!(
+                    "ARBENCH variant={name} np={np} words={n} iters={it} us_mean={mean:.2} us_max={max:.2} \
+                     sync_us={smean:.2} rest_us={rmean:.2} p50_mean={p50m:.2} p50_max={p50x:.2} \
+                     p90_mean={p90m:.2} call_max={pmaxx:.0} digest={digest_x:016x}"
+                );
+            }
+        }
+        drop(own);
+        cx.team.barrier();
+    }
+    Ok(())
+}
+
 #[lamellar::main]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).take_while(|a| a != "--").collect();
     let world: LamellarWorld = lamellar::LamellarWorldBuilder::new().build();
     let team = world.team();
     let (me, np) = (world.my_pe(), world.num_pes());
-    let comm = match TeamComm::new(&team) {
+    let comm = match TeamComm::with_opts(&team, comm_opts_from_env()) {
         Ok(c) => c,
         Err(e) => {
             eprintln!("PE {me}: TeamComm: {e}");
@@ -895,6 +1126,7 @@ fn main() {
             [
                 "fold",
                 "tree",
+                "node",
                 "agree",
                 "layout",
                 "xx",

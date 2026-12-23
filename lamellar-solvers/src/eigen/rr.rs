@@ -68,6 +68,7 @@ pub(crate) fn rayleigh_ritz<S: Scalar, C: Comm + ?Sized, E>(
     ax: &mut [S],
     b: usize,
 ) -> Result<Vec<f64>, SolverError<E, EigenFailure>> {
+    let _ph = crate::comm::profile::enter("rr");
     let t = std::time::Instant::now();
     let mut h = block::gram_lower(run.n, x, ax, b, run.par);
     run.allreduce_s(&mut h)?;
@@ -95,6 +96,7 @@ pub(crate) fn residuals<S: Scalar, C: Comm + ?Sized, E>(
     theta: &[f64],
     b: usize,
 ) -> Result<(Vec<f64>, f64), SolverError<E, EigenFailure>> {
+    let _ph = crate::comm::profile::enter("residuals");
     let mut w = block::resid_norms(run.n, ax, x, bx, theta, b, run.par);
     run.allreduce(&mut w)?;
     if !w.iter().all(|v| v.is_finite()) {
