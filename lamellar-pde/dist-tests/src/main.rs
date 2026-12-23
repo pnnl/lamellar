@@ -1278,6 +1278,18 @@ fn mg_cycles<C: lamellar_solvers::comm::Comm>(
     Ok((x, norms))
 }
 
+/// The multigrid options of the `mg` and `ma` modes: the defaults (agglomeration and the direct coarsest solve on), or
+/// with `PDE_GMG_OPTOUT=1` the opt-out (`agglomerate = None`, `coarse_direct = 0`: the first preview's hierarchy,
+/// whose digests it reproduces).
+fn gmg_default() -> lamellar_pde::mg::GmgOpts {
+    let o = lamellar_pde::mg::GmgOpts::default();
+    if std::env::var("PDE_GMG_OPTOUT").is_ok_and(|v| v == "1") {
+        o.with_agglomerate(None).with_coarse_direct(0)
+    } else {
+        o
+    }
+}
+
 /// Geometric multigrid, distributed: Poisson `-Δ_h u = f` (FD2) on 31^3 under every decomposition of this PE count.
 /// Four red-black V(2,2) cycles: the gathered iterate equals bitwise that of the serial hierarchy with the same
 /// number of levels (the cycle has no reductions; coarsening stops earlier on more PEs), and the residual contracts
@@ -1285,7 +1297,7 @@ fn mg_cycles<C: lamellar_solvers::comm::Comm>(
 /// levels; more PEs than the grid can coarsen under leave fewer until coarse levels are agglomerated) and agrees
 /// with the serial PCG to the tier-2 bound 1e-7 relative (`c tol`, `c = 1e3`).
 fn mg(cx: &mut Ctx) -> R {
-    use lamellar_pde::mg::{GmgOpts, Smoother, hierarchy, serial_hierarchy};
+    use lamellar_pde::mg::{Smoother, hierarchy, serial_hierarchy};
     use lamellar_solvers::linear::cg;
     use lamellar_solvers::linear::mg::{MgOpts, Multigrid};
     let g = Grid::<3>::cube(31, 0.0, 1.0, Boundary::Dirichlet).map_err(e2s)?;
@@ -1295,7 +1307,8 @@ fn mg(cx: &mut Ctx) -> R {
             (Smoother::RedBlack, false),
             (Smoother::Jacobi { omega: 0.8 }, true),
         ] {
-            let opts = GmgOpts::default().with_smoother(smoother).with_spd(hpd);
+            let opts = gmg_default().with_smoother(smoother).with_spd(hpd);
+            let np = cx.np;
             let team = cx.team.clone();
             let h = hierarchy(&cx.team, &g, &dec, &opts, |g, d| mg_op(Some(&team), g, d))
                 .map_err(e2s)?;
@@ -1328,7 +1341,11 @@ fn mg(cx: &mut Ctx) -> R {
                 };
                 let dec1 = BoxDecomp::new([1; 3]);
                 // the same levels as the distributed hierarchy (its coarsening may stop earlier)
-                let sopts = opts.clone().with_max_levels(levels);
+                // and its coarsest-level treatment (`hierarchy` solves it directly only on one PE)
+                let mut sopts = opts.clone().with_max_levels(levels);
+                if np > 1 {
+                    sopts = sopts.with_coarse_direct(0);
+                }
                 let hs = serial_hierarchy(&g, &sopts, |g, _| {
                     mg_op(None, g, &dec1)
                         .map_err(|_| lamellar_pde::error::PdeLocalError::Invalid("serial level"))
@@ -1513,7 +1530,7 @@ fn mg_agg(cx: &mut Ctx) -> R {
 /// the couplings between PEs, so this is tier 2): to 1e-7 relative for the 9-point case and 1e-6 for the
 /// degenerate one, whose Jacobian is nearly singular where `f = 0`.
 fn ma(cx: &mut Ctx) -> R {
-    use lamellar_pde::cases::monge_ampere::{CaseProblem, Exact, MaScheme, Spec, run};
+    use lamellar_pde::cases::monge_ampere::{CaseProblem, Exact, MaScheme, Spec, run_with};
     use lamellar_solvers::nonlinear::NonlinearProblem;
     for (exact, scheme) in [
         (Exact::Smooth, MaScheme::NinePoint),
@@ -1534,7 +1551,7 @@ fn ma(cx: &mut Ctx) -> R {
             let Ok(()) = p.linearize(&v);
             let mut jv = vec![0.0; v.len()];
             let Ok(()) = p.apply_jacobian(&f, &mut jv);
-            let (rep, u) = run(&mut p, &mut cx.comm, &sp).map_err(e2s)?;
+            let (rep, u) = run_with(&mut p, &mut cx.comm, &sp, &gmg_default()).map_err(e2s)?;
             let gv = gather_grid(&mut cx.comm, &lay, &v).map_err(e2s)?;
             let gf = gather_grid(&mut cx.comm, &lay, &f).map_err(e2s)?;
             let gj = gather_grid(&mut cx.comm, &lay, &jv).map_err(e2s)?;
@@ -1549,7 +1566,8 @@ fn ma(cx: &mut Ctx) -> R {
                 let Ok(()) = q.linearize(v);
                 let mut js = vec![0.0; v.len()];
                 let Ok(()) = q.apply_jacobian(&fs, &mut js);
-                let (_, us) = run(&mut q, &mut SerialComm, &sp).map_err(e2s)?;
+                let (_, us) =
+                    run_with(&mut q, &mut SerialComm, &sp, &gmg_default()).map_err(e2s)?;
                 let d = rel_diff(&mut SerialComm, u, &us).map_err(e2s)?;
                 let (bf, bj) = (digest(f) == digest(&fs), digest(jv) == digest(&js));
                 println!(

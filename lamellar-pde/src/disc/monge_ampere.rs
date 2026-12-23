@@ -734,16 +734,8 @@ impl<R: MaRhs<2>, B: BoundaryData<f64, 2>> MongeAmpere9<R, B> {
                     Homogeneous,
                     opts.halo.clone(),
                 )?;
-                let h = crate::mg::hierarchy(&team, &g, &dec, &opts, |g, d| {
-                    let op = StencilOperator::new(
-                        &team,
-                        g.clone(),
-                        d.clone(),
-                        build_lap(g),
-                        Homogeneous,
-                        opts.halo.clone(),
-                    )?;
-                    Ok(Box::new(Shifted::new(op, -1.0, 0.0)) as LevelOp)
+                let h = crate::mg::agglomerated_hierarchy(&team, &g, &dec, &opts, |t, g, d| {
+                    guess_level(t, g, d, &opts)
                 })?;
                 (lap, h)
             }
@@ -836,16 +828,8 @@ pub(crate) fn poisson_guess<R: MaRhs<2>, B: BoundaryData<f64, 2>, C: Comm + ?Siz
                 data,
                 opts.halo.clone(),
             )?;
-            let h = crate::mg::hierarchy(&team, &g, &dec, &opts, |g, d| {
-                let op = StencilOperator::new(
-                    &team,
-                    g.clone(),
-                    d.clone(),
-                    build_lap(g),
-                    Homogeneous,
-                    opts.halo.clone(),
-                )?;
-                Ok(Box::new(Shifted::new(op, -1.0, 0.0)) as LevelOp)
+            let h = crate::mg::agglomerated_hierarchy(&team, &g, &dec, &opts, |t, g, d| {
+                guess_level(t, g, d, &opts)
             })?;
             (lap, h)
         }
@@ -874,6 +858,36 @@ pub(crate) fn poisson_guess<R: MaRhs<2>, B: BoundaryData<f64, 2>, C: Comm + ?Siz
         *v -= u0;
     }
     Ok(o.stats.counts.iters)
+}
+
+/// A level of the initial guess's Poisson hierarchy, `-Δ_h` rediscretized: on `team`, or serial on one PE (an
+/// agglomerated coarse level, [`crate::mg::agglomerated_hierarchy`]).
+#[cfg(feature = "lamellar")]
+fn guess_level(
+    team: Option<&std::sync::Arc<lamellar::LamellarTeam>>,
+    g: &Grid<2>,
+    d: &BoxDecomp<2>,
+    opts: &GmgOpts,
+) -> Result<LevelOp, PdeError<Infallible>> {
+    Ok(match team {
+        Some(t) => Box::new(Shifted::new(
+            StencilOperator::new(
+                t,
+                g.clone(),
+                d.clone(),
+                Laplacian::fd2(g),
+                Homogeneous,
+                opts.halo.clone(),
+            )?,
+            -1.0,
+            0.0,
+        )),
+        None => Box::new(Shifted::new(
+            StencilOperator::serial(g.clone(), Laplacian::fd2(g), Homogeneous)?,
+            -1.0,
+            0.0,
+        )),
+    })
 }
 
 /// The Jacobian stencil of a level from its grid and layout.

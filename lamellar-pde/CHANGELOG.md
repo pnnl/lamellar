@@ -9,3 +9,16 @@ API may still change, and it is not published (`publish = false`).
   Schrödinger and wave equations, non-homogeneous Dirichlet data, checkpoints that resume on another PE count or
   decomposition, geometric multigrid, and the 2-D Monge-Ampère equation (9-point and wide stencils, a BFO initial
   guess, a discrete convexity check and tabulated-data cases), with verified cases including Painlevé I.
+- Multigrid coarse levels: `mg::agglomerated_hierarchy` / `agglomerated_levels` agglomerate the coarse levels onto
+  a sub-team, and then one PE, once a level would have fewer than 8³ points per PE (`Agglomeration`: `min_local`
+  512, `target_local` 512), coarsen serially to the end and solve the coarsest grid with a dense LU
+  (`GmgOpts::coarse_direct`, 512 points). The result is bitwise that of the serial hierarchy, on every PE count.
+- **Changed defaults:** `GmgOpts::default()` now has `agglomerate = Some(Agglomeration::default())` and
+  `coarse_direct = 512`.
+  - `serial_hierarchy`, and `hierarchy` on one PE, solve a coarsest level of at most 512 points directly.
+  - `hierarchy` and `grid_levels` never agglomerate (their `build` closure is given no team).
+  - The Monge-Ampère initial guess uses `agglomerated_hierarchy`; the 9-point Jacobian's hierarchy does not (its
+    coarse coefficients are read from the fine level on the same PE).
+  - The opt-out `GmgOpts::default().with_agglomerate(None).with_coarse_direct(0)` reproduces the earlier results
+    bitwise.
+  - `cases::monge_ampere::run_with` takes the multigrid options.

@@ -15,7 +15,9 @@
 //! - **Coarsest level**: coarsening stops when a dimension cannot be halved, a coarse box would be empty, or
 //!   [`GmgOpts::max_levels`] is reached; the coarsest level is smoothed [`MgOpts::coarse_sweeps`] times, or solved
 //!   directly (dense LU, [`GmgOpts::coarse_direct`]) when it is on one PE and small enough.
-//! - **Agglomeration** ([`GmgOpts::agglomerate`], off by default; [`agglomerated_levels`]): when the next coarse
+//! - **Agglomeration** ([`GmgOpts::agglomerate`], on by default; [`agglomerated_levels`] and
+//!   [`agglomerated_hierarchy`], whose `build` closure is given the team of each level; [`hierarchy`] and
+//!   [`grid_levels`] never agglomerate): when the next coarse
 //!   level would leave fewer than [`Agglomeration::min_local`] points on the largest box, or a coarse box would be
 //!   empty, the coarse levels move onto the first `k` PEs (a sub-team, `k` the largest of `P/2, P/4, ...` that keeps
 //!   [`Agglomeration::target_local`] points per PE, or one PE) with an inter-layout transfer
@@ -92,10 +94,12 @@ pub struct GmgOpts {
     /// the halo options of the transfers (distributed hierarchies)
     #[cfg(feature = "lamellar")]
     pub halo: GridHaloOpts,
-    /// coarse-level agglomeration ([`agglomerated_levels`]); default `None` (off)
+    /// coarse-level agglomeration ([`agglomerated_levels`], [`agglomerated_hierarchy`]; [`hierarchy`] ignores it);
+    /// default `Some(Agglomeration::default())` (on). `None` with `coarse_direct = 0` is the hierarchy of the first
+    /// preview (the opt-out; it reproduces its results bitwise).
     pub agglomerate: Option<Agglomeration>,
     /// solve the coarsest level directly (dense LU with partial pivoting, factored once at setup) when it lies on
-    /// one PE and has at most this many points; default 0 (off: smoothed `coarse_sweeps` times)
+    /// one PE and has at most this many points; default 512 (0: smoothed `coarse_sweeps` times)
     pub coarse_direct: usize,
 }
 
@@ -142,8 +146,8 @@ impl Default for GmgOpts {
             spd: false,
             #[cfg(feature = "lamellar")]
             halo: GridHaloOpts::default(),
-            agglomerate: None,
-            coarse_direct: 0,
+            agglomerate: Some(Agglomeration::default()),
+            coarse_direct: 512,
         }
     }
 }
@@ -742,7 +746,10 @@ pub fn serial_hierarchy<const D: usize>(
 
 /// **Collective**: the levels of a distributed hierarchy on `grid` under `decomp` (the finest), with the transfer
 /// halos: `build(grid, decomp)` makes each level's operator (collectively, e.g. a `StencilOperator::new` of the
-/// rediscretized stencil). Local errors are agreed over the team.
+/// rediscretized stencil). Local errors are agreed over the team. It does not agglomerate (`build` is not given a
+/// team, so it cannot make a sub-team's operator): [`GmgOpts::agglomerate`] is ignored here, and
+/// [`agglomerated_hierarchy`] is the agglomerating form. On a one-PE team the coarsest level is solved directly up to
+/// [`GmgOpts::coarse_direct`] points, as in [`serial_hierarchy`].
 #[cfg(feature = "lamellar")]
 pub fn hierarchy<const D: usize>(
     team: &std::sync::Arc<lamellar::LamellarTeam>,
@@ -802,6 +809,14 @@ pub fn grid_levels<const D: usize>(
             GridLevel::new(op, lay.clone(), coarse.clone(), opts)
                 .map_err(PdeError::<Infallible>::from),
         )?;
+        // on a one-PE team the coarsest level is solved directly as in the serial hierarchy (the same test on
+        // every PE of the team: its size and the level count are global)
+        if coarse.is_none() && lay.np() == 1 && lay.local_len() <= opts.coarse_direct {
+            lamellar_solvers::error::agree_result(
+                &mut comm,
+                lev.set_direct().map_err(PdeError::<Infallible>::from),
+            )?;
+        }
         // the transfer halos (collective, in the same order on every PE; a local error is agreed)
         let fine =
             GridHalo::new(team, lay, 1, Reach::All, 1, opts.halo.clone()).map_err(PdeError::Dist);

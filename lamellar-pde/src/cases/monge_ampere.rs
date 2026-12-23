@@ -792,11 +792,9 @@ impl CaseProblem {
         }
     }
 
-    fn precond(&mut self) -> Result<CasePrecond, PdeError<Infallible>> {
+    fn precond(&mut self, gmg: &GmgOpts) -> Result<CasePrecond, PdeError<Infallible>> {
         match self {
-            CaseProblem::Nine(p) => Ok(CasePrecond::Mg(
-                p.gmg(&GmgOpts::default(), MgOpts::default())?,
-            )),
+            CaseProblem::Nine(p) => Ok(CasePrecond::Mg(p.gmg(gmg, MgOpts::default())?)),
             CaseProblem::Wide(p) => {
                 let blk = p.jacobian_block();
                 Ok(CasePrecond::Ilu(
@@ -866,11 +864,22 @@ impl ParamProblem<f64> for CaseProblem {
 }
 
 /// **Collective**: solve `spec` on `p` (from [`CaseProblem::serial`] or [`CaseProblem::new`]): the initial guess,
-/// then Newton-Krylov (or the continuation of `ExpRhs`). Returns the report and this PE's block of `u_h`.
+/// then Newton-Krylov (or the continuation of `ExpRhs`). Returns the report and this PE's block of `u_h`. The
+/// multigrid options are the defaults ([`run_with`] takes them).
 pub fn run<C: Comm + ?Sized>(
     p: &mut CaseProblem,
     comm: &mut C,
     spec: &Spec,
+) -> Result<(CaseReport, Vec<f64>), PdeError<Infallible>> {
+    run_with(p, comm, spec, &GmgOpts::default())
+}
+
+/// **Collective**: [`run`] with the multigrid options `gmg` of the initial guess and of the 9-point preconditioner.
+pub fn run_with<C: Comm + ?Sized>(
+    p: &mut CaseProblem,
+    comm: &mut C,
+    spec: &Spec,
+    gmg: &GmgOpts,
 ) -> Result<(CaseReport, Vec<f64>), PdeError<Infallible>> {
     let oracle = lamellar_solvers::error::agree_result(
         comm,
@@ -878,13 +887,12 @@ pub fn run<C: Comm + ?Sized>(
     )?;
     let n = p.coords().len();
     let mut v = vec![0.0; n];
-    let gmg = GmgOpts::default();
     let guess_lin = LinearOpts::new(1e-10, 500);
     let exp = matches!(spec.exact, Exact::ExpRhs { .. });
     let Ok(()) = p.set_param(if exp { 0.0 } else { 1.0 });
     let guess_iters = match p {
-        CaseProblem::Nine(q) => q.initial_guess(comm, &mut v, &gmg, &guess_lin)?,
-        CaseProblem::Wide(q) => q.initial_guess(comm, &mut v, &gmg, &guess_lin)?,
+        CaseProblem::Nine(q) => q.initial_guess(comm, &mut v, gmg, &guess_lin)?,
+        CaseProblem::Wide(q) => q.initial_guess(comm, &mut v, gmg, &guess_lin)?,
     };
     // the absolute floor: rtol times |F| at the initial guess (a continuation step starts close to its solution, so
     // a purely relative test would ask for rtol times a tiny |F_0|)
@@ -908,7 +916,7 @@ pub fn run<C: Comm + ?Sized>(
             comm,
             &mut v,
             &co,
-            |p| p.precond().map_err(to_lin),
+            |p| p.precond(gmg).map_err(to_lin),
             None,
             |_, _, _| Ok(()),
         )
@@ -924,7 +932,7 @@ pub fn run<C: Comm + ?Sized>(
             comm,
             &mut v,
             &newton,
-            |p| p.precond().map_err(to_lin),
+            |p| p.precond(gmg).map_err(to_lin),
             None,
             |_, _, _| Ok(()),
         )

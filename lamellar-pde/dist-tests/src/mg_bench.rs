@@ -15,8 +15,12 @@
 //!   n=N         strong scaling: an N^3 grid (N odd; 2^k - 1 coarsens fully), the balanced decomposition
 //!   smoother=rb|jacobi  coarse=50  pre=2  post=2  levels=20  tol=1e-8  maxcyc=60  reps=2  krylov=none|cg
 //!   par=T       rayon threads for the stencil interiors (default 1: serial)   check=0|1
-//!   agg=0|1     coarse-level agglomeration (GmgOpts::agglomerate), min_local=512 target_local=512 (the defaults)
+//!   agg=0|1     coarse-level agglomeration (GmgOpts::agglomerate), min_local=512 target_local=512 (the library's
+//!               defaults); the bench's own default is agg=0 direct=0, the opt-out, so that `agg` is explicit
 //!   direct=N    direct coarsest solve on one PE up to N points (GmgOpts::coarse_direct; default 0, off)
+//!   sweep=C,..  one process, `reps` rounds of every configuration in turn (interleaved): `off` (agg=0 direct=0) or
+//!               `T:M` (agg=1, target_local=T, min_local=M, direct=N or 512); a fresh hierarchy per run, and every
+//!               BENCH line gains `"cfg"` and `"srep"`
 //! ```
 
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::manual_div_ceil)]
@@ -235,6 +239,8 @@ struct Opts {
     check: bool,
     agg: Option<Agglomeration>,
     direct: usize,
+    /// `sweep=`: (name, agglomeration, coarse_direct) per configuration
+    sweep: Vec<(String, Option<Agglomeration>, usize)>,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
@@ -252,7 +258,7 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     if cg && smoother == Smoother::RedBlack {
         return Err("krylov=cg needs smoother=jacobi (an HPD cycle)".into());
     }
-    let o = Opts {
+    let mut o = Opts {
         local: get("local")
             .map(|v| v.parse())
             .transpose()
@@ -278,7 +284,28 @@ fn parse(args: &[String]) -> Result<Opts, String> {
                 .with_target_local(num("target_local", 512.0).unwrap_or(512.0) as usize)
         }),
         direct: num("direct", 0.0)? as usize,
+        sweep: Vec::new(),
     };
+    if let Some(sw) = get("sweep") {
+        let dir = if o.direct > 0 { o.direct } else { 512 };
+        for c in sw.split(',') {
+            if c == "off" {
+                o.sweep.push((c.to_string(), None, 0));
+                continue;
+            }
+            let (t, m) = c
+                .split_once(':')
+                .ok_or_else(|| format!("sweep: {c} is not off or T:M"))?;
+            let (t, m): (usize, usize) = (
+                t.parse().map_err(|_| format!("sweep: bad target {t}"))?,
+                m.parse().map_err(|_| format!("sweep: bad min_local {m}"))?,
+            );
+            let a = Agglomeration::default()
+                .with_target_local(t)
+                .with_min_local(m);
+            o.sweep.push((c.to_string(), Some(a), dir));
+        }
+    }
     if o.local.is_some() == o.n.is_some() {
         return Err("give exactly one of local=L (weak) or n=N (strong)".into());
     }
@@ -782,6 +809,38 @@ fn run(world: &LamellarWorld, o: &Opts) -> Result<(Vec<String>, bool), String> {
     Ok((out, all_ok))
 }
 
+/// `sweep=`: `reps` rounds, each running every configuration once (a fresh hierarchy per run); the lines are
+/// printed as they come.
+fn sweep(world: &LamellarWorld, o: &Opts) -> i32 {
+    let me = world.my_pe();
+    let mut code = 0;
+    for srep in 0..o.reps {
+        for (name, agg, direct) in &o.sweep {
+            let mut oc = o.clone();
+            oc.reps = 1;
+            oc.agg = *agg;
+            oc.direct = *direct;
+            oc.sweep.clear();
+            match run(world, &oc) {
+                Ok((lines, ok)) => {
+                    for l in lines {
+                        let rest = l.strip_prefix('{').unwrap_or(&l);
+                        println!("BENCH {{\"cfg\":\"{name}\",\"srep\":{srep},{rest}");
+                    }
+                    if !ok {
+                        code = 1;
+                    }
+                }
+                Err(e) => {
+                    eprintln!("PE {me}: {name}: {e}");
+                    return 1;
+                }
+            }
+        }
+    }
+    code
+}
+
 #[lamellar::main]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).take_while(|a| a != "--").collect();
@@ -803,17 +862,21 @@ fn main() {
     }
     let world = lamellar::LamellarWorldBuilder::new().build();
     let me = world.my_pe();
-    let code = match run(&world, &o) {
-        Ok((lines, ok)) => {
-            for l in lines {
-                println!("BENCH {l}");
+    let code = if o.sweep.is_empty() {
+        match run(&world, &o) {
+            Ok((lines, ok)) => {
+                for l in lines {
+                    println!("BENCH {l}");
+                }
+                i32::from(!ok)
             }
-            i32::from(!ok)
+            Err(e) => {
+                eprintln!("PE {me}: {e}");
+                1
+            }
         }
-        Err(e) => {
-            eprintln!("PE {me}: {e}");
-            1
-        }
+    } else {
+        sweep(&world, &o)
     };
     drop(world);
     if code != 0 {
