@@ -355,9 +355,40 @@ impl<const D: usize> std::fmt::Debug for GridLevel<D> {
     }
 }
 
-/// The parity colour of a global index.
-fn colour<const D: usize>(i: [u64; D]) -> bool {
-    i.iter().sum::<u64>().is_multiple_of(2)
+/// The red-black update of one colour on the box `lo + [0, ext)`: `x += D^{-1} (b - tmp)` at the points whose
+/// global coordinates have an even sum (`red`) or an odd one, row by row along the last (contiguous) axis, every
+/// other point from the row's first point of that colour (the same arithmetic per point as a pointwise test).
+fn rb_update<const D: usize>(
+    lo: [u64; D],
+    ext: [usize; D],
+    red: bool,
+    x: &mut [f64],
+    b: &[f64],
+    dinv: &[f64],
+    tmp: &[f64],
+) {
+    if D == 0 {
+        // one point, coordinate sum 0 (red)
+        if red && !x.is_empty() {
+            x[0] += dinv[0] * (b[0] - tmp[0]);
+        }
+        return;
+    }
+    let row = ext[D - 1];
+    let mut rows = ext;
+    rows[D - 1] = 1;
+    for_each_local(rows, |r, i| {
+        let mut s = lo[D - 1];
+        for d in 0..D - 1 {
+            s += lo[d] + i[d] as u64;
+        }
+        let k0 = r * row;
+        let mut k = k0 + usize::from(s.is_multiple_of(2) != red);
+        while k < k0 + row {
+            x[k] += dinv[k] * (b[k] - tmp[k]);
+            k += 2;
+        }
+    });
 }
 
 impl<const D: usize> GridLevel<D> {
@@ -522,10 +553,19 @@ fn strides<const D: usize>(ext: [usize; D]) -> [usize; D] {
 /// Every local index of a box of extents `ext`, row-major, with its local multi-index.
 fn for_each_local<const D: usize>(ext: [usize; D], mut f: impl FnMut(usize, [usize; D])) {
     let n: usize = ext.iter().product();
-    let st = strides(ext);
+    // the multi-index is stepped like an odometer (no division per point)
+    let mut i = [0usize; D];
     for k in 0..n {
-        let i: [usize; D] = std::array::from_fn(|d| (k / st[d]) % ext[d]);
         f(k, i);
+        let mut d = D;
+        while d > 0 {
+            d -= 1;
+            i[d] += 1;
+            if i[d] < ext[d] {
+                break;
+            }
+            i[d] = 0;
+        }
     }
 }
 
@@ -567,6 +607,10 @@ fn prolong_box<const D: usize>(
     read: &dyn Fn([isize; D]) -> f64,
     x: &mut [f64],
 ) {
+    if D <= 3 {
+        prolong_box_small(flo, fext, clo, read, x);
+        return;
+    }
     for_each_local(fext, |k, i| {
         // per dimension: an odd fine index 2 I + 1 takes coarse I; an even one 2 I takes (I - 1, I) / 2
         let mut terms: Vec<([isize; D], f64)> = vec![([0; D], 1.0)];
@@ -589,6 +633,44 @@ fn prolong_box<const D: usize>(
             terms = next;
         }
         x[k] += terms.iter().map(|(j, w)| w * read(*j)).sum::<f64>();
+    });
+}
+
+/// [`prolong_box`] for `D <= 3`: the at most 8 terms of a fine point in a stack buffer, expanded in place in the
+/// order (and with the weights) of the general path, so the sums are the same bits.
+fn prolong_box_small<const D: usize>(
+    flo: [u64; D],
+    fext: [usize; D],
+    clo: [u64; D],
+    read: &dyn Fn([isize; D]) -> f64,
+    x: &mut [f64],
+) {
+    for_each_local(fext, |k, i| {
+        let mut buf = [([0isize; D], 1.0f64); 8];
+        let mut n = 1usize;
+        for d in 0..D {
+            let g = flo[d] + i[d] as u64;
+            if g % 2 == 1 {
+                let c = ((g - 1) / 2) as isize - clo[d] as isize;
+                for t in &mut buf[..n] {
+                    t.0[d] = c;
+                }
+            } else {
+                // term t becomes terms 2t (coarse I - 1) and 2t + 1 (coarse I), each with half its weight; from
+                // the last term down, so no term is overwritten before it is read
+                let c0 = g as isize / 2 - 1 - clo[d] as isize;
+                for t in (0..n).rev() {
+                    let (j, w) = buf[t];
+                    let (mut j0, mut j1) = (j, j);
+                    j0[d] = c0;
+                    j1[d] = c0 + 1;
+                    buf[2 * t] = (j0, 0.5 * w);
+                    buf[2 * t + 1] = (j1, 0.5 * w);
+                }
+                n *= 2;
+            }
+        }
+        x[k] += buf[..n].iter().map(|(j, w)| w * read(*j)).sum::<f64>();
     });
 }
 
@@ -632,13 +714,7 @@ impl<const D: usize> Level<f64> for GridLevel<D> {
                     let order = if pre { [true, false] } else { [false, true] };
                     for red in order {
                         self.op.apply(x, &mut self.tmp)?;
-                        let (dinv, tmp) = (&self.dinv, &self.tmp);
-                        for_each_local(ext, |k, i| {
-                            let g: [u64; D] = std::array::from_fn(|d| lo[d] + i[d] as u64);
-                            if colour(g) == red {
-                                x[k] += dinv[k] * (b[k] - tmp[k]);
-                            }
-                        });
+                        rb_update(lo, ext, red, x, b, &self.dinv, &self.tmp);
                     }
                 }
             }
@@ -1207,4 +1283,122 @@ pub fn agglomerated_hierarchy<const D: usize>(
             PdeError::<Infallible>::from(PdeLocalError::Invalid("multigrid: inconsistent levels"))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A deterministic value per index (no RNG dependency).
+    fn val(k: usize, s: u64) -> f64 {
+        let h = (k as u64 ^ s)
+            .wrapping_mul(0x9e37_79b9_7f4a_7c15)
+            .rotate_left(17);
+        (h >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+    }
+
+    /// The pointwise red-black update of the first preview.
+    fn rb_ref<const D: usize>(
+        lo: [u64; D],
+        ext: [usize; D],
+        red: bool,
+        x: &mut [f64],
+        b: &[f64],
+        di: &[f64],
+        t: &[f64],
+    ) {
+        let st = strides(ext);
+        let n: usize = ext.iter().product();
+        for k in 0..n {
+            let i: [usize; D] = std::array::from_fn(|d| (k / st[d]) % ext[d]);
+            let g: [u64; D] = std::array::from_fn(|d| lo[d] + i[d] as u64);
+            if g.iter().sum::<u64>().is_multiple_of(2) == red {
+                x[k] += di[k] * (b[k] - t[k]);
+            }
+        }
+    }
+
+    /// The general (per-point `Vec`) prolongation of the first preview.
+    fn prolong_ref<const D: usize>(
+        flo: [u64; D],
+        fext: [usize; D],
+        clo: [u64; D],
+        read: &dyn Fn([isize; D]) -> f64,
+        x: &mut [f64],
+    ) {
+        let st = strides(fext);
+        let n: usize = fext.iter().product();
+        for (k, xk) in x.iter_mut().enumerate().take(n) {
+            let i: [usize; D] = std::array::from_fn(|d| (k / st[d]) % fext[d]);
+            let mut terms: Vec<([isize; D], f64)> = vec![([0; D], 1.0)];
+            for d in 0..D {
+                let g = flo[d] + i[d] as u64;
+                let mut next = Vec::with_capacity(terms.len() * 2);
+                for (j, w) in &terms {
+                    if g % 2 == 1 {
+                        let mut j = *j;
+                        j[d] = ((g - 1) / 2) as isize - clo[d] as isize;
+                        next.push((j, *w));
+                    } else {
+                        for c in [g as isize / 2 - 1, g as isize / 2] {
+                            let mut j = *j;
+                            j[d] = c - clo[d] as isize;
+                            next.push((j, 0.5 * w));
+                        }
+                    }
+                }
+                terms = next;
+            }
+            *xk += terms.iter().map(|(j, w)| w * read(*j)).sum::<f64>();
+        }
+    }
+
+    fn check<const D: usize>(lo: [u64; D], ext: [usize; D]) {
+        let n: usize = ext.iter().product();
+        let (b, di, t): (Vec<f64>, Vec<f64>, Vec<f64>) = (
+            (0..n).map(|k| val(k, 1)).collect(),
+            (0..n).map(|k| val(k, 2)).collect(),
+            (0..n).map(|k| val(k, 3)).collect(),
+        );
+        for red in [true, false] {
+            let mut x0: Vec<f64> = (0..n).map(|k| val(k, 4)).collect();
+            let mut x1 = x0.clone();
+            rb_ref(lo, ext, red, &mut x0, &b, &di, &t);
+            rb_update(lo, ext, red, &mut x1, &b, &di, &t);
+            assert!(
+                x0.iter().zip(&x1).all(|(a, c)| a.to_bits() == c.to_bits()),
+                "rb {lo:?} {ext:?} {red}"
+            );
+        }
+        // prolongation: the coarse box covers lo/2 - 1 .. (lo + ext)/2 + 1 (relative coordinates may be negative)
+        let clo: [u64; D] = std::array::from_fn(|d| (lo[d] / 2).saturating_sub(1));
+        let read = |j: [isize; D]| -> f64 {
+            let mut h = 0usize;
+            for (d, v) in j.iter().enumerate() {
+                h = h.wrapping_mul(131).wrapping_add((*v + 7) as usize + d);
+            }
+            val(h, 5)
+        };
+        let mut x0: Vec<f64> = (0..n).map(|k| val(k, 6)).collect();
+        let mut x1 = x0.clone();
+        prolong_ref(lo, ext, clo, &read, &mut x0);
+        prolong_box(lo, ext, clo, &read, &mut x1);
+        assert!(
+            x0.iter().zip(&x1).all(|(a, c)| a.to_bits() == c.to_bits()),
+            "prolong {lo:?} {ext:?}"
+        );
+    }
+
+    #[test]
+    fn fine_kernels_match_the_pointwise_ones_bitwise() {
+        for lo in [0u64, 1, 2, 5] {
+            for e in [1usize, 2, 3, 6, 7] {
+                check::<1>([lo], [e]);
+                check::<2>([lo, lo + 1], [e, e + 1]);
+                check::<3>([lo, lo + 3, lo + 2], [e, e + 2, e + 1]);
+            }
+        }
+        check::<3>([0, 0, 0], [0, 4, 4]);
+        check::<4>([1, 0, 2, 3], [3, 2, 2, 3]);
+    }
 }

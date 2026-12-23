@@ -22,3 +22,6 @@ API may still change, and it is not published (`publish = false`).
   - The opt-out `GmgOpts::default().with_agglomerate(None).with_coarse_direct(0)` reproduces the earlier results
     bitwise.
   - `cases::monge_ampere::run_with` takes the multigrid options.
+- Multigrid fine-level kernels (PDE-FINE1): the red-black update runs row by row (no per-point index division or
+  colour test), the prolongation keeps a fine point's terms in a stack buffer (no allocation per point), and the
+  level loops step the multi-index instead of dividing; the same bits as before.
