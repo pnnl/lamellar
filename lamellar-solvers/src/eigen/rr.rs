@@ -31,12 +31,16 @@ pub(crate) fn eigh_rep<S: Scalar, E>(
     let m = MatRef::from_slice(d, d, h).map_err(|e| SolverError::Method(EigenFailure::Dense(e)))?;
     let (v, z) = match eigh(m) {
         Ok(r) => r,
-        // Last-resort guard. A large cluster of near-zero Ritz values (a kernel) can still exhaust the implicit QL's
-        // iterations in `dense::eigh`, even with its norm-wise deflation floor (seen on syn_degkernel_r16k at P = 4).
-        // Retry once on `H + sigma I` with `sigma` the max absolute row sum, which moves the cluster away from zero;
-        // the values move by O(u sigma), the accuracy `eigh` gives anyway. Deterministic: every PE has the same `H`,
-        // so every PE takes this path. A second failure is returned.
-        Err(DenseError::Tridiag(_)) => {
+        // Last-resort guard, not expected to fire: since the xSTEQR port with its Jacobi fallback (S4-EIGH2) the S1
+        // oracle needs no retry (eigh_retries 0 on every case, syn_degkernel_r16k included). A debug build asserts
+        // that; a release build retries once on `H + sigma I` (`sigma` the max absolute row sum; the values move by
+        // O(u sigma), the accuracy `eigh` gives anyway) and counts it in `EigCounts::eigh_retries`. Deterministic:
+        // every PE has the same `H`, so every PE takes this path. A second failure is returned.
+        Err(DenseError::Tridiag(e)) => {
+            debug_assert!(
+                false,
+                "{what}: dense::eigh failed ({e:?}); H + sigma I retry"
+            );
             *retries += 1;
             let sigma = (0..d)
                 .map(|r| h[r * d..(r + 1) * d].iter().map(|x| x.abs()).sum::<f64>())
