@@ -1,5 +1,7 @@
 # lamellar-pde
 
+> **Experimental.** This crate ships with the Lamellar 0.9.x repository and release tag as an experimental preview. Its API may still change, and it is not published on crates.io; the first crates.io release waits until the API is final.
+
 Structured-grid PDE discretisations on Lamellar, built on `lamellar-solvers`. Phases 1a and 1b: the time-dependent
 Schrödinger equation end to end, non-homogeneous Dirichlet data, the wave equation, and checkpoints that resume on
 another PE count or decomposition. Phase 2a: geometric multigrid and the 2-D Monge-Ampère equation (9-point and wide

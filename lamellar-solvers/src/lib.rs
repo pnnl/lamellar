@@ -1,5 +1,9 @@
 //! Generic distributed numerical solvers built on [Lamellar](https://github.com/pnnl/lamellar).
 //!
+//! **Experimental.** This crate ships with the Lamellar 0.9.x repository and release tag as an experimental
+//! preview. Its API may still change, and it is not published on crates.io; the first crates.io release waits until
+//! the API is final.
+//!
 //! Version 0.1 provides two solver families with one set of calling conventions:
 //!
 //! - [`krylov`] (floating point, `f64` / [`c64`]): Lanczos propagation `psi(t) = exp(-i t H) psi(0)`

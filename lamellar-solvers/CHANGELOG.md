@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+**Experimental.** lamellar-solvers ships with the Lamellar 0.9.x repository and release tag as an experimental
+preview. Its API may still change, and it is not published on crates.io until the API is final.
+
 ### Checkpoint fix
 
 - **A resumed run no longer reuses the number of an interrupted write.** After a crash between creating

@@ -1,5 +1,9 @@
 //! Structured-grid PDEs on [Lamellar](https://github.com/pnnl/lamellar) and `lamellar-solvers`.
 //!
+//! **Experimental.** This crate ships with the Lamellar 0.9.x repository and release tag as an experimental
+//! preview. Its API may still change, and it is not published on crates.io; the first crates.io release waits until
+//! the API is final.
+//!
 //! - [`grid`]: grids, box decompositions with PE-blocked numbering ([`grid::GridLayout`] is a `DistOperator`),
 //!   field views, [`grid::gather_grid`].
 //! - [`bc`]: Dirichlet boundary data (homogeneous, functions) and the affine split.
