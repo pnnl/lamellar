@@ -1,9 +1,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 use crate::AmHandle;
 use crate::active_messaging::LamellarArcAm;
-use crate::array::native_atomic::operations::{
-    DirectOpResult, direct_single_op, is_native_atomic_type,
-};
+use crate::array::native_atomic::operations::{DirectOp, is_native_atomic_type};
 use crate::array::operations::handle::*;
 use crate::array::operations::*;
 use crate::array::scalar_impls::{
@@ -466,14 +464,11 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         if i_len == 1
             && let Some(elem) = self.direct_elem(&byte_array, indices[0].first())
         {
-            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array, so `T` is an integer
-            // type, for which all-zero bytes are a valid value (a load does not read its operand).
-            if let DirectOpResult::Val(v) =
-                unsafe { direct_single_op(elem, op, std::mem::zeroed()) }
-            {
-                return ArrayFetchBatchOpHandle::new_direct(byte_array, v);
-            }
-            unreachable!("a load returns a value");
+            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array, which the handle's
+            // `byte_array` keeps alive; `T` is an integer type, for which all-zero bytes are a valid value (a load does
+            // not read its operand).
+            let op = unsafe { DirectOp::new(elem, op, std::mem::zeroed()) };
+            return ArrayFetchBatchOpHandle::new_direct(byte_array, op);
         }
         if i_len == 1 && ScalarType::get_type::<T>().is_some() {
             let operand = self.load_operand_bytes();
@@ -516,12 +511,12 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         byte_array: LamellarByteArray,
     ) -> ArrayOpHandle<T> {
         if let Some(elem) = self.direct_elem(&byte_array, index) {
-            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array.
-            let _ = unsafe { direct_single_op(elem, op, val) };
-            // completed now: nothing to wait for
+            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array, which the handle's
+            // `array` keeps alive.
+            let op = unsafe { DirectOp::new(elem, op, val) };
             return ArrayOpHandle {
                 array: byte_array,
-                state: OpState::Spawned,
+                state: OpState::Direct(Some(op)),
             };
         }
         let (am, _) = self
@@ -648,11 +643,10 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             && i_len == 1
             && let Some(elem) = self.direct_elem(&byte_array, indices[0].first())
         {
-            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array.
-            if let DirectOpResult::Val(v) = unsafe { direct_single_op(elem, op, vals[0].first()) } {
-                return ArrayFetchBatchOpHandle::new_direct(byte_array, v);
-            }
-            unreachable!("this operation kind returns a value");
+            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array, which the handle's
+            // `byte_array` keeps alive.
+            let op = unsafe { DirectOp::new(elem, op, vals[0].first()) };
+            return ArrayFetchBatchOpHandle::new_direct(byte_array, op);
         }
         if v_len == 1 && i_len == 1 && ScalarType::get_type::<T>().is_some() {
             let val = vals[0].first();
@@ -743,11 +737,10 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             && i_len == 1
             && let Some(elem) = self.direct_elem(&byte_array, indices[0].first())
         {
-            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array.
-            if let DirectOpResult::Res(v) = unsafe { direct_single_op(elem, op, vals[0].first()) } {
-                return ArrayResultBatchOpHandle::new_direct(byte_array, v);
-            }
-            unreachable!("this operation kind returns a result");
+            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array, which the handle's
+            // `byte_array` keeps alive.
+            let op = unsafe { DirectOp::new(elem, op, vals[0].first()) };
+            return ArrayResultBatchOpHandle::new_direct(byte_array, op);
         }
         if v_len == 1 && i_len == 1 && ScalarType::get_type::<T>().is_some() {
             let val = vals[0].first();

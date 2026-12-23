@@ -1,5 +1,6 @@
 use crate::{
     AmHandle, Dist, RdmaHandle,
+    array::native_atomic::operations::DirectOp,
     array::operations::scalar_impls::single_op_result,
     array::{AmDist, LamellarByteArray},
     lamellae::{
@@ -49,6 +50,8 @@ pub(crate) enum OpState<T: Remote> {
     Am(#[pin] AmHandle<()>),
     Network(#[pin] AtomicOpHandle<T>),
     Rdma(#[pin] RdmaHandle<T>),
+    /// PERF-ATOM2: applied directly when first polled, blocked on or spawned
+    Direct(Option<DirectOp<T>>),
     Spawned,
 }
 
@@ -56,7 +59,7 @@ pub(crate) enum OpState<T: Remote> {
 impl<T: Remote> PinnedDrop for ArrayOpHandle<T> {
     fn drop(mut self: Pin<&mut Self>) {
         match self.state {
-            OpState::Am(_) | OpState::Network(_) | OpState::Rdma(_) => {
+            OpState::Am(_) | OpState::Network(_) | OpState::Rdma(_) | OpState::Direct(Some(_)) => {
                 RuntimeWarning::DroppedHandle("an ArrayOpHandle").print();
             }
             _ => {}
@@ -88,6 +91,12 @@ impl<T: Dist> ArrayOpHandle<T> {
             OpState::Am(am_handle) => am_handle.spawn(),
             OpState::Rdma(op_handle) => op_handle.spawn(),
             OpState::Network(op_handle) => op_handle.spawn(),
+            OpState::Direct(op) => {
+                if let Some(op) = op {
+                    op.apply();
+                }
+                self.array.team().spawn(async {})
+            }
             // completed when it was created (e.g. a local-PE operation)
             OpState::Spawned => self.array.team().spawn(async {}),
         }
@@ -123,6 +132,11 @@ impl<T: Dist> ArrayOpHandle<T> {
             OpState::Network(op_handle) => {
                 op_handle.block();
             }
+            OpState::Direct(op) => {
+                if let Some(op) = op {
+                    op.apply();
+                }
+            }
             OpState::Spawned => {
                 // already completed
             }
@@ -138,6 +152,12 @@ impl<T: Dist> Future for ArrayOpHandle<T> {
             OpStateProj::Am(op_handle) => op_handle.poll(cx),
             OpStateProj::Network(op_handle) => op_handle.poll(cx),
             OpStateProj::Rdma(op_handle) => op_handle.poll(cx),
+            OpStateProj::Direct(op) => {
+                if let Some(op) = op.take() {
+                    op.apply();
+                }
+                Poll::Ready(())
+            }
             _ => Poll::Ready(()),
         };
         if res.is_ready() {
@@ -327,8 +347,8 @@ pub(crate) enum FetchOpState<R: Remote> {
     OneSidedMemoryRegionReq(#[pin] AmHandle<OneSidedMemoryRegion<u8>>),
     /// PERF-ATOM2: a single op on a scalar element type, whose reply carries the result (`ScalarSingleOpAmReturn`)
     Inline(#[pin] AmHandle<Vec<u8>>),
-    /// PERF-ATOM2: applied directly when the handle was made
-    Ready(Option<R>),
+    /// PERF-ATOM2: applied directly when first polled, blocked on or spawned
+    Direct(Option<DirectOp<R>>),
     Rdma(#[pin] RdmaGetHandle<R>, Option<OneSidedMemoryRegion<u8>>),
     Network(#[pin] AtomicFetchOpHandle<R>),
     AmLaunched(#[pin] LamellarTask<Vec<R>>),
@@ -370,9 +390,12 @@ impl<R: Dist> ArrayFetchOpHandle<R> {
                 self.state = FetchOpState::OneSidedMemoryRegionLaunched(op_handle.spawn());
                 self.array.team().spawn(self)
             }
-            FetchOpState::Ready(v) => self.array.team().spawn(async move {
-                v.expect("a direct op handle holds its result until it is taken")
-            }),
+            FetchOpState::Direct(op) => {
+                let v = op
+                    .expect("a direct op handle holds its op until it is applied")
+                    .fetch();
+                self.array.team().spawn(async move { v })
+            }
             FetchOpState::Inline(mut op_handle) => {
                 op_handle.launch();
                 self.state = FetchOpState::Inline(op_handle);
@@ -432,9 +455,9 @@ impl<R: Dist> ArrayFetchOpHandle<R> {
                 data
             }
             FetchOpState::Network(op_handle) => op_handle.block(),
-            FetchOpState::Ready(v) => {
-                v.expect("a direct op handle holds its result until it is taken")
-            }
+            FetchOpState::Direct(op) => op
+                .expect("a direct op handle holds its op until it is applied")
+                .fetch(),
             FetchOpState::Inline(req) => single_op_result::<R>(req.block())
                 .pop()
                 .expect("should have a single result"),
@@ -486,9 +509,10 @@ impl<R: Dist> Future for ArrayFetchOpHandle<R> {
             }
             FetchOpStateProj::Rdma(req, _mem_region) => req.poll(cx),
             FetchOpStateProj::Network(req) => req.poll(cx),
-            FetchOpStateProj::Ready(v) => Poll::Ready(
-                v.take()
-                    .expect("a direct op handle holds its result until it is taken"),
+            FetchOpStateProj::Direct(op) => Poll::Ready(
+                op.take()
+                    .expect("a direct op handle holds its op until it is applied")
+                    .fetch(),
             ),
             FetchOpStateProj::Inline(req) => {
                 let bytes = ready!(req.poll(cx));
@@ -546,8 +570,8 @@ pub(crate) enum FetchBatchOpState<R: AmDist + Dist> {
     OneSidedMemoryRegionReqs(VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)>),
     /// PERF-ATOM2: one op on one element of a scalar element type, whose reply carries the result
     Inline(AmHandle<Vec<u8>>),
-    /// PERF-ATOM2: applied directly when the handle was made (`results` holds the outcome)
-    Ready,
+    /// PERF-ATOM2: one op applied directly when first polled, blocked on or spawned
+    Direct(Option<DirectOp<R>>),
     Launched(VecDeque<(LamellarTask<Vec<R>>, Vec<usize>)>),
     // ByteLaunched(VecDeque<(LamellarTask<Vec<u8>>, Vec<usize>)>),
     OneSidedMemoryRegionLaunched(
@@ -579,6 +603,10 @@ impl<R: AmDist + Dist> PinnedDrop for ArrayFetchBatchOpHandle<R> {
             //     RuntimeWarning::enable_warnings();
             //     RuntimeWarning::DroppedHandle("an ArrayFetchBatchOpHandle").print();
             // }
+            FetchBatchOpState::Direct(Some(_)) => {
+                *this.state = FetchBatchOpState::Done;
+                RuntimeWarning::DroppedHandle("an ArrayFetchBatchOpHandle").print();
+            }
             FetchBatchOpState::Inline(req) if req.am.is_some() => {
                 RuntimeWarning::disable_warnings();
                 *this.state = FetchBatchOpState::Done;
@@ -632,7 +660,7 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
             //     self.state = FetchBatchOpState::ByteLaunched(launched);
             //     self.array.team().spawn(self)
             // }
-            FetchBatchOpState::Ready => self.array.team().spawn(self),
+            FetchBatchOpState::Direct(_) => self.array.team().spawn(self),
             FetchBatchOpState::Inline(req) => {
                 req.launch();
                 self.array.team().spawn(self)
@@ -694,7 +722,7 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
             //     self.state = FetchBatchOpState::ByteLaunched(launched);
             //     self.array.team().block_on(self)
             // }
-            FetchBatchOpState::Ready => self.array.team().block_on(self),
+            FetchBatchOpState::Direct(_) => self.array.team().block_on(self),
             FetchBatchOpState::Inline(req) => {
                 req.launch();
                 self.array.team().block_on(self)
@@ -722,13 +750,12 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
 
 impl<R: Dist> From<ArrayFetchBatchOpHandle<R>> for ArrayFetchOpHandle<R> {
     fn from(mut req: ArrayFetchBatchOpHandle<R>) -> Self {
-        if let FetchBatchOpState::Ready = req.state {
+        if let FetchBatchOpState::Direct(op) = &mut req.state {
+            let op = op.take();
             req.state = FetchBatchOpState::Done;
-            // SAFETY: a `Ready` handle was made with every entry of `results` written (`new_direct`).
-            let mut vals = unsafe { assume_init_vec(std::mem::take(&mut req.results)) };
             return Self {
                 array: req.array.clone(),
-                state: FetchOpState::Ready(vals.pop()),
+                state: FetchOpState::Direct(op),
             };
         }
         if let FetchBatchOpState::Inline(_) = req.state {
@@ -744,7 +771,7 @@ impl<R: Dist> From<ArrayFetchBatchOpHandle<R>> for ArrayFetchOpHandle<R> {
         }
         let handle = match &mut req.state {
             FetchBatchOpState::Inline(_) => unreachable!("taken above"),
-            FetchBatchOpState::Ready => unreachable!("taken above"),
+            FetchBatchOpState::Direct(_) => unreachable!("taken above"),
             FetchBatchOpState::Done => already_completed("ArrayFetchBatchOpHandle"),
             // FetchBatchOpState::Reqs(reqs) => Self {
             //     array: req.array.clone(),
@@ -813,13 +840,14 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
         }
     }
 
-    /// PERF-ATOM2: the handle of one op that was applied directly when it was issued (see `UnsafeArray::direct_elem`).
-    pub(crate) fn new_direct(array: LamellarByteArray, val: R) -> Self {
+    /// PERF-ATOM2: the handle of one op applied directly (see `UnsafeArray::direct_elem`); it is applied when
+    /// the handle is first polled, blocked on or spawned.
+    pub(crate) fn new_direct(array: LamellarByteArray, op: DirectOp<R>) -> Self {
         Self {
             array,
-            state: FetchBatchOpState::Ready,
-            results: vec![MaybeUninit::new(val)],
-            filled: 1,
+            state: FetchBatchOpState::Direct(Some(op)),
+            results: vec![MaybeUninit::uninit()],
+            filled: 0,
         }
     }
 
@@ -887,7 +915,13 @@ impl<R: AmDist + Dist> Future for ArrayFetchBatchOpHandle<R> {
             //     cx.waker().wake_by_ref();
             //     return Poll::Pending;
             // }
-            FetchBatchOpState::Ready => {}
+            FetchBatchOpState::Direct(op) => {
+                let op = op
+                    .take()
+                    .expect("a direct op handle holds its op until it is applied");
+                this.results[0].write(op.fetch());
+                *this.filled += 1;
+            }
             FetchBatchOpState::Inline(req) => {
                 let bytes = ready!(Future::poll(Pin::new(req), cx));
                 for (idx, val) in single_op_result(bytes).into_iter().enumerate() {
@@ -1025,8 +1059,8 @@ pub(crate) enum ResultOpState<R: Remote + PartialEq> {
     OneSidedMemoryRegionReq(#[pin] AmHandle<OneSidedMemoryRegion<u8>>),
     /// PERF-ATOM2: a single op on a scalar element type, whose reply carries the result (`ScalarSingleOpAmReturn`)
     Inline(#[pin] AmHandle<Vec<u8>>),
-    /// PERF-ATOM2: applied directly when the handle was made
-    Ready(Option<Result<R, R>>),
+    /// PERF-ATOM2: applied directly when first polled, blocked on or spawned
+    Direct(Option<DirectOp<R>>),
     Rdma(
         #[pin] RdmaGetHandle<Result<R, R>>,
         Option<OneSidedMemoryRegion<u8>>,
@@ -1071,9 +1105,12 @@ impl<R: Dist + PartialEq> ArrayResultOpHandle<R> {
                 self.state = ResultOpState::OneSidedMemoryRegionLaunched(op_handle.spawn());
                 self.array.team().spawn(self)
             }
-            ResultOpState::Ready(v) => self.array.team().spawn(async move {
-                v.expect("a direct op handle holds its result until it is taken")
-            }),
+            ResultOpState::Direct(op) => {
+                let v = op
+                    .expect("a direct op handle holds its op until it is applied")
+                    .result();
+                self.array.team().spawn(async move { v })
+            }
             ResultOpState::Inline(mut op_handle) => {
                 op_handle.launch();
                 self.state = ResultOpState::Inline(op_handle);
@@ -1130,9 +1167,9 @@ impl<R: Dist + PartialEq> ArrayResultOpHandle<R> {
                 data
             }
             ResultOpState::Network(handle) => handle.block(),
-            ResultOpState::Ready(v) => {
-                v.expect("a direct op handle holds its result until it is taken")
-            }
+            ResultOpState::Direct(op) => op
+                .expect("a direct op handle holds its op until it is applied")
+                .result(),
             ResultOpState::Inline(req) => single_op_result::<Result<R, R>>(req.block())
                 .pop()
                 .expect("should have a single result"),
@@ -1180,9 +1217,10 @@ impl<R: Dist + PartialEq> Future for ArrayResultOpHandle<R> {
             }
             ResultOpStateProj::Rdma(req, _mem_region) => req.poll(cx),
             ResultOpStateProj::Network(req) => req.poll(cx),
-            ResultOpStateProj::Ready(v) => Poll::Ready(
-                v.take()
-                    .expect("a direct op handle holds its result until it is taken"),
+            ResultOpStateProj::Direct(op) => Poll::Ready(
+                op.take()
+                    .expect("a direct op handle holds its op until it is applied")
+                    .result(),
             ),
             ResultOpStateProj::Inline(req) => {
                 let bytes = ready!(req.poll(cx));
@@ -1242,8 +1280,8 @@ pub(crate) enum BatchResultOpState<R> {
     OneSidedMemoryRegionReqs(VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)>),
     /// PERF-ATOM2: one op on one element of a scalar element type, whose reply carries the result
     Inline(AmHandle<Vec<u8>>),
-    /// PERF-ATOM2: applied directly when the handle was made (`results` holds the outcome)
-    Ready,
+    /// PERF-ATOM2: one op applied directly when first polled, blocked on or spawned
+    Direct(Option<DirectOp<R>>),
     Launched(VecDeque<(LamellarTask<Vec<Result<R, R>>>, Vec<usize>)>),
     // ByteLaunched(VecDeque<(LamellarTask<Vec<u8>>, Vec<usize>)>),
     OneSidedMemoryRegionLaunched(
@@ -1275,6 +1313,10 @@ impl<R: AmDist> PinnedDrop for ArrayResultBatchOpHandle<R> {
             //     RuntimeWarning::enable_warnings();
             //     RuntimeWarning::DroppedHandle("an ArrayResultBatchOpHandle").print();
             // }
+            BatchResultOpState::Direct(Some(_)) => {
+                *this.state = BatchResultOpState::Done;
+                RuntimeWarning::DroppedHandle("an ArrayResultBatchOpHandle").print();
+            }
             BatchResultOpState::Inline(req) if req.am.is_some() => {
                 RuntimeWarning::disable_warnings();
                 *this.state = BatchResultOpState::Done;
@@ -1328,7 +1370,7 @@ impl<R: AmDist + Dist> ArrayResultBatchOpHandle<R> {
             //     self.state = BatchResultOpState::ByteLaunched(launched);
             //     self.array.team().spawn(self)
             // }
-            BatchResultOpState::Ready => self.array.team().spawn(self),
+            BatchResultOpState::Direct(_) => self.array.team().spawn(self),
             BatchResultOpState::Inline(req) => {
                 req.launch();
                 self.array.team().spawn(self)
@@ -1389,7 +1431,7 @@ impl<R: AmDist + Dist> ArrayResultBatchOpHandle<R> {
             //     self.state = BatchResultOpState::ByteLaunched(launched);
             //     self.array.team().block_on(self)
             // }
-            BatchResultOpState::Ready => self.array.team().block_on(self),
+            BatchResultOpState::Direct(_) => self.array.team().block_on(self),
             BatchResultOpState::Inline(req) => {
                 req.launch();
                 self.array.team().block_on(self)
@@ -1418,13 +1460,12 @@ impl<R: AmDist + Dist> ArrayResultBatchOpHandle<R> {
 
 impl<R: Dist + PartialEq> From<ArrayResultBatchOpHandle<R>> for ArrayResultOpHandle<R> {
     fn from(mut req: ArrayResultBatchOpHandle<R>) -> Self {
-        if let BatchResultOpState::Ready = req.state {
+        if let BatchResultOpState::Direct(op) = &mut req.state {
+            let op = op.take();
             req.state = BatchResultOpState::Done;
-            // SAFETY: a `Ready` handle was made with every entry of `results` written (`new_direct`).
-            let mut vals = unsafe { assume_init_vec(std::mem::take(&mut req.results)) };
             return Self {
                 array: req.array.clone(),
-                state: ResultOpState::Ready(vals.pop()),
+                state: ResultOpState::Direct(op),
             };
         }
         if let BatchResultOpState::Inline(_) = req.state {
@@ -1441,7 +1482,7 @@ impl<R: Dist + PartialEq> From<ArrayResultBatchOpHandle<R>> for ArrayResultOpHan
         }
         let handle = match &mut req.state {
             BatchResultOpState::Inline(_) => unreachable!("taken above"),
-            BatchResultOpState::Ready => unreachable!("taken above"),
+            BatchResultOpState::Direct(_) => unreachable!("taken above"),
             BatchResultOpState::Done => already_completed("ArrayResultBatchOpHandle"),
             // BatchResultOpState::Reqs(reqs) => Self {
             //     array: req.array.clone(),
@@ -1495,13 +1536,14 @@ impl<R: AmDist> ArrayResultBatchOpHandle<R> {
     //     }
     // }
 
-    /// PERF-ATOM2: the handle of one op that was applied directly when it was issued (see `UnsafeArray::direct_elem`).
-    pub(crate) fn new_direct(array: LamellarByteArray, val: Result<R, R>) -> Self {
+    /// PERF-ATOM2: the handle of one op applied directly (see `UnsafeArray::direct_elem`); it is applied when
+    /// the handle is first polled, blocked on or spawned.
+    pub(crate) fn new_direct(array: LamellarByteArray, op: DirectOp<R>) -> Self {
         Self {
             array,
-            state: BatchResultOpState::Ready,
-            results: vec![MaybeUninit::new(val)],
-            filled: 1,
+            state: BatchResultOpState::Direct(Some(op)),
+            results: vec![MaybeUninit::uninit()],
+            filled: 0,
         }
     }
 
@@ -1571,7 +1613,13 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
             //     cx.waker().wake_by_ref();
             //     return Poll::Pending;
             // }
-            BatchResultOpState::Ready => {}
+            BatchResultOpState::Direct(op) => {
+                let op = op
+                    .take()
+                    .expect("a direct op handle holds its op until it is applied");
+                this.results[0].write(op.result());
+                *this.filled += 1;
+            }
             BatchResultOpState::Inline(req) => {
                 let bytes = ready!(Future::poll(Pin::new(req), cx));
                 for (idx, val) in single_op_result(bytes).into_iter().enumerate() {

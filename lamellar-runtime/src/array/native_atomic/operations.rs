@@ -1123,3 +1123,58 @@ pub(crate) unsafe fn direct_single_op<T: Dist>(
     on!(u8 => AtomicU8, u16 => AtomicU16, u32 => AtomicU32, u64 => AtomicU64, usize => AtomicUsize,
         i8 => AtomicI8, i16 => AtomicI16, i32 => AtomicI32, i64 => AtomicI64, isize => AtomicIsize)
 }
+
+/// PERF-ATOM2: one operation on one native-atomic element mapped in this process (see `UnsafeArray::direct_elem`),
+/// held by its handle and applied when the handle is first polled, blocked on or spawned, as an AM-based operation
+/// is launched then. A handle that is dropped unused applies nothing, as the handle docs say. (Boxed so that the
+/// handle state types need no extra bounds on their element type.)
+pub(crate) struct DirectOp<T>(Box<dyn FnOnce() -> DirectOpResult<T> + Send + Sync>);
+
+/// The element pointer a [`DirectOp`] carries to the thread that applies it.
+struct ElemPtr<T>(*mut T);
+// SAFETY: the pointer is into the array's memory, which the handle holding the op keeps alive (its `array` field), and
+// the element is only accessed through atomics, from whichever thread applies the op.
+unsafe impl<T> Send for ElemPtr<T> {}
+// SAFETY: as above; `&ElemPtr` only copies the pointer out.
+unsafe impl<T> Sync for ElemPtr<T> {}
+impl<T> ElemPtr<T> {
+    // a method, so that a closure captures the whole (`Send`) wrapper rather than its raw-pointer field
+    fn get(&self) -> *mut T {
+        self.0
+    }
+}
+
+impl<T: Dist> DirectOp<T> {
+    /// # Safety
+    /// As for [`direct_single_op`], and the array that `elem` belongs to must outlive this op.
+    pub(crate) unsafe fn new(elem: *mut T, op: ArrayOpCmd<T>, val: T) -> Self {
+        let elem = ElemPtr(elem);
+        Self(Box::new(move || {
+            // SAFETY: the contract of `new`.
+            unsafe { direct_single_op(elem.get(), op, val) }
+        }))
+    }
+}
+
+impl<T> DirectOp<T> {
+    /// Applies the op.
+    pub(crate) fn apply(self) -> DirectOpResult<T> {
+        (self.0)()
+    }
+
+    /// Applies an op that returns the old value (a fetch op, load or swap).
+    pub(crate) fn fetch(self) -> T {
+        match self.apply() {
+            DirectOpResult::Val(v) => v,
+            _ => unreachable!("a fetch op returns a value"),
+        }
+    }
+
+    /// Applies an op that returns a result (compare-exchange).
+    pub(crate) fn result(self) -> Result<T, T> {
+        match self.apply() {
+            DirectOpResult::Res(v) => v,
+            _ => unreachable!("a compare-exchange returns a result"),
+        }
+    }
+}
