@@ -4240,7 +4240,7 @@ impl MemoryRange for RangeTo<usize> {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 pub(crate) struct RemoteMemAddressInfo {
     /// The remote PE's virtual address of this (sub-)region.
     mem_address: *const u8,
@@ -4287,9 +4287,79 @@ impl RemoteMemAddressInfo {
         let end = start + self.len;
         *addr >= start && *addr < end
     }
+}
 
+/// AM-LAT-LF1: the remote regions of an allocation, one per PE it spans. Every sub- and runtime allocation of it shares
+/// the one table (an `Arc`) and records only its window into the regions (`offset`, `len`), as `UcxAlloc` does with its
+/// `key_offset`. It used to copy the table with every entry shifted: a `HashMap` of one entry per PE, rebuilt (hashing
+/// every key) for every runtime allocation and copied on every clone, that is several times for each active message, so
+/// a cost per message that grew with the number of PEs (about 1 us per PE per round trip at 32 PEs).
+#[derive(Clone)]
+pub(crate) struct RemoteTable {
+    /// The regions as exchanged, and the shortest of their lengths.
+    infos: Arc<(HashMap<usize, RemoteMemAddressInfo>, usize)>,
+    /// Bytes from the start of every region to this window.
+    offset: usize,
+    /// The window's length; `None` for the whole regions (each entry's own length, as exchanged).
+    len: Option<usize>,
+}
+
+impl RemoteTable {
+    // The entries hold remote addresses (raw pointers, never dereferenced locally), so the table is not `Send`/`Sync`
+    // by itself; it is only shared through `LibfabricAlloc`, which is `Send` and `Sync` (see its `unsafe impl`s), as
+    // the per-allocation `HashMap` it replaces was.
+    #[allow(clippy::arc_with_non_send_sync)]
+    fn new(infos: HashMap<usize, RemoteMemAddressInfo>) -> Self {
+        let min_len = infos.values().map(|info| info.len).min().unwrap_or(0);
+        Self {
+            infos: Arc::new((infos, min_len)),
+            offset: 0,
+            len: None,
+        }
+    }
+
+    fn window(&self, info: &RemoteMemAddressInfo) -> RemoteMemAddressInfo {
+        match self.len {
+            None => *info,
+            Some(len) => RemoteMemAddressInfo {
+                // SAFETY: only an address in the peer's registered region, never dereferenced locally; `sub_region`
+                // checked that the window lies inside every region.
+                mem_address: unsafe { info.mem_address.add(self.offset) },
+                len,
+                ..*info
+            },
+        }
+    }
+
+    /// `pe`'s region, narrowed to this window.
+    pub(crate) fn get(&self, pe: &usize) -> Option<RemoteMemAddressInfo> {
+        self.infos.0.get(pe).map(|info| self.window(info))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.infos.0.len()
+    }
+
+    pub(crate) fn keys(&self) -> impl Iterator<Item = &usize> {
+        self.infos.0.keys()
+    }
+
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&usize, RemoteMemAddressInfo)> {
+        self.infos
+            .0
+            .iter()
+            .map(|(pe, info)| (pe, self.window(info)))
+    }
+
+    /// The sub-region `range` of every region at once. The bounds and checks are those each entry's own sub-region
+    /// made before, made once against the window's length (for the whole regions, the shortest one, which fails exactly
+    /// when one of the regions would).
+    ///
+    /// # Safety
+    /// The window is an address range in the peers' regions, never dereferenced locally.
     pub(crate) unsafe fn sub_region(&self, range: impl MemoryRange) -> Self {
-        let (start, end) = range.bounds(self.len);
+        let cur_len = self.len.unwrap_or(self.infos.1);
+        let (start, end) = range.bounds(cur_len);
         // We can create a zero-length sub-region.
         assert!(
             start <= end,
@@ -4297,33 +4367,23 @@ impl RemoteMemAddressInfo {
             start,
             end
         );
-        let len = end - start;
-        let (start, end) = (
-            start * std::mem::size_of::<u8>(),
-            end * std::mem::size_of::<u8>(),
-        );
-
         // We can create a zero-length sub-region.
         assert!(
-            start <= self.len,
+            start <= cur_len,
             "Out of bounds access to remote memory sub-region start:{}  len: {}",
             start,
-            self.len
+            cur_len
         );
         assert!(
-            end - 1 < self.len,
+            end - 1 < cur_len,
             "Out of bounds access to remote memory sub-region start:{}  len: {}",
             start,
-            self.len
+            cur_len
         );
-
         Self {
-            mem_address: unsafe { self.mem_address.add(start) },
-            mr_base: self.mr_base,
-            virt_addr: self.virt_addr,
-            len,
-            key: self.key,
-            strict_key: self.strict_key,
+            infos: self.infos.clone(),
+            offset: self.offset + start,
+            len: Some(end - start),
         }
     }
 }
@@ -4333,6 +4393,9 @@ pub(crate) struct LibfabricAlloc {
     mem: LibfabricMem,
     #[cfg(feature = "enable-on-node-shmem")]
     same_node_bases: Arc<Vec<Option<usize>>>,
+    /// AM-LAT-LF1: added to every `same_node_bases` entry (a sub-allocation shares its parent's table, see `RemoteTable`).
+    #[cfg(feature = "enable-on-node-shmem")]
+    node_base_offset: usize,
     #[cfg(feature = "enable-on-node-shmem")]
     same_node_segments: Arc<Vec<Option<Arc<ShmemSegment>>>>,
     mr: *mut libfabric_sys::fid_mr,
@@ -4340,7 +4403,7 @@ pub(crate) struct LibfabricAlloc {
     strict_mr: *mut libfabric_sys::fid_mr,
     mr_desc: *mut std::ffi::c_void,
     range: std::ops::Range<usize>,
-    remote_allocs: HashMap<usize, RemoteMemAddressInfo>,
+    remote_allocs: RemoteTable,
     fabric_ref_cnt_offset: usize,
     rt_ref_cnt_offset: usize,
     id: usize,
@@ -4440,6 +4503,8 @@ impl Clone for LibfabricAlloc {
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_bases: self.same_node_bases.clone(),
             #[cfg(feature = "enable-on-node-shmem")]
+            node_base_offset: self.node_base_offset,
+            #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
             mr: self.mr,
             strict_mr: self.strict_mr,
@@ -4523,12 +4588,14 @@ impl LibfabricAlloc {
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_bases,
             #[cfg(feature = "enable-on-node-shmem")]
+            node_base_offset: 0,
+            #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments,
             mr,
             strict_mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(mr) },
             range: std::ops::Range { start, end },
-            remote_allocs: remote_allocs.clone(),
+            remote_allocs: RemoteTable::new(remote_allocs),
             fabric_ref_cnt_offset,
             rt_ref_cnt_offset: ref_cnt_offset,
             id,
@@ -4586,11 +4653,8 @@ impl LibfabricAlloc {
             return Err(AllocError::InvalidSubAlloc(offset, len));
         }
         let data_bytes = len - padding - std::mem::size_of::<AtomicUsize>();
-        let mut remote_allocs = HashMap::new();
-        for (pe, remote_info) in self.remote_allocs.iter() {
-            let new_remote_info = unsafe { remote_info.sub_region(offset..offset + len) };
-            remote_allocs.insert(*pe, new_remote_info);
-        }
+        // SAFETY: only addresses in the peers' registered regions, never dereferenced locally; bounds checked inside.
+        let remote_allocs = unsafe { self.remote_allocs.sub_region(offset..offset + len) };
         let id = ALLOC_ID.fetch_add(1, Ordering::SeqCst);
         self.increment_fabric_ref_count();
         let ref_cnt_offset = offset + data_bytes + padding;
@@ -4605,14 +4669,16 @@ impl LibfabricAlloc {
             ofi: self.ofi.clone(),
             mem: self.mem.clone(),
             #[cfg(feature = "enable-on-node-shmem")]
-            same_node_bases: self.shifted_same_node_bases(offset),
+            same_node_bases: self.same_node_bases.clone(),
+            #[cfg(feature = "enable-on-node-shmem")]
+            node_base_offset: self.node_base_offset + offset,
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
             mr: self.mr,
             strict_mr: self.strict_mr,
             mr_desc: unsafe { libfabric_sys::inlined_fi_mr_desc(self.mr) },
             range: self.range.start + offset..self.range.start + offset + data_bytes,
-            remote_allocs: remote_allocs.clone(),
+            remote_allocs,
             fabric_ref_cnt_offset: self.fabric_ref_cnt_offset,
             rt_ref_cnt_offset: ref_cnt_offset,
             id,
@@ -4665,6 +4731,8 @@ impl LibfabricAlloc {
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_bases: self.same_node_bases.clone(),
             #[cfg(feature = "enable-on-node-shmem")]
+            node_base_offset: self.node_base_offset,
+            #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
             mr: self.mr,
             strict_mr: self.strict_mr,
@@ -4695,11 +4763,8 @@ impl LibfabricAlloc {
         if offset + len > self.num_bytes() {
             return Err(AllocError::InvalidSubAlloc(offset, len));
         }
-        let mut remote_allocs = HashMap::new();
-        for (pe, remote_info) in self.remote_allocs.iter() {
-            let new_remote_info = unsafe { remote_info.sub_region(offset..offset + len) };
-            remote_allocs.insert(*pe, new_remote_info);
-        }
+        // SAFETY: only addresses in the peers' registered regions, never dereferenced locally; bounds checked inside.
+        let remote_allocs = unsafe { self.remote_allocs.sub_region(offset..offset + len) };
         let id = ALLOC_ID.fetch_add(1, Ordering::SeqCst);
 
         self.increment_fabric_ref_count();
@@ -4711,7 +4776,9 @@ impl LibfabricAlloc {
             ofi: self.ofi.clone(),
             mem: self.mem.clone(),
             #[cfg(feature = "enable-on-node-shmem")]
-            same_node_bases: self.shifted_same_node_bases(offset),
+            same_node_bases: self.same_node_bases.clone(),
+            #[cfg(feature = "enable-on-node-shmem")]
+            node_base_offset: self.node_base_offset + offset,
             #[cfg(feature = "enable-on-node-shmem")]
             same_node_segments: self.same_node_segments.clone(),
             mr: self.mr,
@@ -4847,20 +4914,10 @@ impl LibfabricAlloc {
     }
 
     #[cfg(feature = "enable-on-node-shmem")]
-    fn shifted_same_node_bases(&self, offset: usize) -> Arc<Vec<Option<usize>>> {
-        Arc::new(
-            self.same_node_bases
-                .iter()
-                .map(|base| base.map(|addr| addr + offset))
-                .collect(),
-        )
-    }
-
-    #[cfg(feature = "enable-on-node-shmem")]
     fn same_node_addr(&self, pe: usize, offset_bytes: usize) -> Option<CommAllocAddr> {
-        self.same_node_bases
-            .get(pe)
-            .and_then(|base| base.map(|addr| CommAllocAddr(addr + offset_bytes)))
+        self.same_node_bases.get(pe).and_then(|base| {
+            base.map(|addr| CommAllocAddr(addr + self.node_base_offset + offset_bytes))
+        })
     }
 
     /// `same_node_addr` for atomics: a same-node peer's word is updated directly with CPU atomics, which is only coherent with the
@@ -4922,7 +4979,7 @@ impl LibfabricAlloc {
 
     #[expect(dead_code)]
     pub(crate) fn remote_info(&self, remote_pe: &usize) -> Option<RemoteMemAddressInfo> {
-        self.remote_allocs.get(remote_pe).cloned()
+        self.remote_allocs.get(remote_pe)
     }
 
     #[expect(dead_code)]
