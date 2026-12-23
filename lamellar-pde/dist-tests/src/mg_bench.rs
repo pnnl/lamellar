@@ -13,7 +13,8 @@
 //! mg_bench [key=value ...] -- <launcher options>
 //!   local=L     weak scaling: L points per PE per dimension (grid n_d = L p_d - 1 on the most cubic p of the PEs)
 //!   n=N         strong scaling: an N^3 grid (N odd; 2^k - 1 coarsens fully), the balanced decomposition
-//!   smoother=rb|jacobi  coarse=50  pre=2  post=2  levels=20  tol=1e-8  maxcyc=60  reps=2  krylov=none|cg
+//!   smoother=rb|jacobi|cheb  (cheb: cheb_deg=2 cheb_lo=0.1 cheb_hi=1.1 cheb_steps=10 cheb_bound=lanczos|power)
+//!   coarse=50  pre=2  post=2  levels=20  tol=1e-8  maxcyc=60  reps=2  krylov=none|cg
 //!   par=T       rayon threads for the stencil interiors (default 1: serial)   check=0|1
 //!   agg=0|1     coarse-level agglomeration (GmgOpts::agglomerate), min_local=512 target_local=512 (the library's
 //!               defaults); the bench's own default is agg=0 direct=0, the opt-out, so that `agg` is explicit
@@ -32,7 +33,8 @@ use lamellar_pde::grid::{
 };
 use lamellar_pde::halo::{GridHaloOpts, HaloStats};
 use lamellar_pde::mg::{
-    AggLevel, Agglomeration, GmgOpts, LevelOp, Smoother, agglomerated_levels, serial_hierarchy,
+    AggLevel, Agglomeration, Chebyshev, ChebyshevBound, GmgOpts, LevelOp, Smoother,
+    agglomerated_levels, serial_hierarchy,
 };
 use lamellar_pde::stencil::{Laplacian, StencilOperator};
 use lamellar_solvers::comm::{Comm, ReduceOp, TeamComm};
@@ -253,10 +255,21 @@ fn parse(args: &[String]) -> Result<Opts, String> {
     let smoother = match get("smoother").unwrap_or(if cg { "jacobi" } else { "rb" }) {
         "rb" => Smoother::RedBlack,
         "jacobi" => Smoother::Jacobi { omega: 0.8 },
-        s => return Err(format!("smoother {s}: rb | jacobi")),
+        "cheb" => Smoother::Chebyshev(
+            Chebyshev::default()
+                .with_degree(num("cheb_deg", 2.0)? as u32)
+                .with_interval(num("cheb_lo", 0.1)?, num("cheb_hi", 1.1)?)
+                .with_steps(num("cheb_steps", 10.0)? as u32)
+                .with_bound(match get("cheb_bound").unwrap_or("lanczos") {
+                    "lanczos" => ChebyshevBound::Lanczos,
+                    "power" => ChebyshevBound::Power,
+                    b => return Err(format!("cheb_bound {b}: lanczos | power")),
+                }),
+        ),
+        s => return Err(format!("smoother {s}: rb | jacobi | cheb")),
     };
     if cg && smoother == Smoother::RedBlack {
-        return Err("krylov=cg needs smoother=jacobi (an HPD cycle)".into());
+        return Err("krylov=cg needs smoother=jacobi or cheb (an HPD cycle)".into());
     }
     let mut o = Opts {
         local: get("local")

@@ -12,6 +12,12 @@
 //!   red-black Gauss-Seidel (two applications per sweep, red then black; reversed after the coarse correction so the
 //!   cycle stays symmetric). Red-black is an exact Gauss-Seidel ordering for stencils that couple a point only to
 //!   points of the other colour (5- and 7-point); with diagonal couplings (9-point) it is a two-colour hybrid.
+//!   Chebyshev ([`Chebyshev`], an option): the Chebyshev polynomial of degree `k` in `D^{-1} A` on
+//!   `[lower λ, upper λ]` (`k` operator applications per sweep, no colouring, a symmetric smoother), with `λ` an
+//!   estimate of the largest eigenvalue of `D^{-1} A` made once per level at setup: a few Lanczos steps on
+//!   `D^{-1/2} A D^{-1/2}`, which needs a Hermitian level operator with a positive diagonal (otherwise the hierarchy
+//!   is refused), or power iteration on `D^{-1} A` when the caller asserts a real positive spectrum
+//!   ([`ChebyshevBound::Power`]).
 //! - **Coarsest level**: coarsening stops when a dimension cannot be halved, a coarse box would be empty, or
 //!   [`GmgOpts::max_levels`] is reached; the coarsest level is smoothed [`MgOpts::coarse_sweeps`] times, or solved
 //!   directly (dense LU, [`GmgOpts::coarse_direct`]) when it is on one PE and small enough.
@@ -48,6 +54,7 @@ use crate::halo::{GridHalo, GridHaloOpts};
 use crate::redist::Redistribute;
 #[cfg(feature = "lamellar")]
 use crate::stencil::Reach;
+use lamellar_solvers::comm::{Comm, CommError};
 use lamellar_solvers::linear::mg::{Hierarchy, Level};
 use lamellar_solvers::linear::{DistOperator, LinearOperator, OpProps};
 use std::convert::Infallible;
@@ -76,6 +83,84 @@ pub enum Smoother {
     /// red-black Gauss-Seidel: red points (even sum of global indices), then black; black then red after the coarse
     /// correction
     RedBlack,
+    /// a Chebyshev polynomial in `D^{-1} A` ([`Chebyshev`]); its eigenvalue bound is estimated at setup
+    Chebyshev(Chebyshev),
+}
+
+/// The Chebyshev smoother ([`Smoother::Chebyshev`]): per sweep, the degree-`degree` Chebyshev iteration for
+/// `D^{-1} A x = D^{-1} b` on the interval `[lower λ, upper λ]`, where `λ` estimates the largest eigenvalue of
+/// `D^{-1} A` on the level (one estimate per level, at setup, collective over the level's PEs). The defaults
+/// (degree 2, `[0.1 λ, 1.1 λ]`, 10 Lanczos steps) cost two operator applications per sweep, as a red-black sweep.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Chebyshev {
+    /// the polynomial degree, `>= 1` (operator applications per sweep); default 2
+    pub degree: u32,
+    /// the lower end of the interval as a fraction of the bound, in `(0, upper)`; default 0.1 (0.3 contracts less
+    /// on Poisson and on the 9-point Monge-Ampère Jacobian)
+    pub lower: f64,
+    /// the upper end as a multiple of the bound, `> lower`; default 1.1 (a margin over the estimate)
+    pub upper: f64,
+    /// the Lanczos (or power) steps of the estimate, `>= 1`; default 10
+    pub steps: u32,
+    /// how the bound is estimated; default [`ChebyshevBound::Lanczos`]
+    pub bound: ChebyshevBound,
+}
+
+/// How the Chebyshev smoother estimates the largest eigenvalue of `D^{-1} A` ([`Chebyshev::bound`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum ChebyshevBound {
+    /// Lanczos with full reorthogonalization on `D^{-1/2} A D^{-1/2}`, the largest Ritz value (default). Needs a
+    /// level operator that declares itself Hermitian, with a positive diagonal; other levels are refused
+    /// (`Invalid`), since the Chebyshev interval is then not justified.
+    #[default]
+    Lanczos,
+    /// Power iteration on `D^{-1} A`, the last growth factor. The caller asserts that `D^{-1} A` has a real
+    /// positive spectrum whose largest eigenvalue is the dominant one (for example `A = C S` with `C` a positive
+    /// diagonal and `S` Hermitian positive definite, as for a non-divergence operator `a(x) Δ`); nothing checks
+    /// it. Power iteration converges slowly, so its estimate is low; [`Chebyshev::upper`] is the margin.
+    Power,
+}
+
+impl Default for Chebyshev {
+    fn default() -> Self {
+        Self {
+            degree: 2,
+            lower: 0.1,
+            upper: 1.1,
+            steps: 10,
+            bound: ChebyshevBound::Lanczos,
+        }
+    }
+}
+
+impl Chebyshev {
+    /// Set [`Self::degree`].
+    #[must_use]
+    pub fn with_degree(mut self, v: u32) -> Self {
+        self.degree = v;
+        self
+    }
+    /// Set [`Self::lower`] and [`Self::upper`].
+    #[must_use]
+    pub fn with_interval(mut self, lower: f64, upper: f64) -> Self {
+        self.lower = lower;
+        self.upper = upper;
+        self
+    }
+    /// Set [`Self::steps`].
+    #[must_use]
+    pub fn with_steps(mut self, v: u32) -> Self {
+        self.steps = v;
+        self
+    }
+    /// Set [`Self::bound`].
+    #[must_use]
+    pub fn with_bound(mut self, v: ChebyshevBound) -> Self {
+        self.bound = v;
+        self
+    }
 }
 
 /// Options of a geometric hierarchy.
@@ -246,6 +331,10 @@ pub struct GridLevel<const D: usize> {
     tmp: Vec<f64>,
     halos: Option<(Halo<D>, Option<Halo<D>>)>,
     direct: Option<DenseLu>,
+    /// the Chebyshev estimate `λ` and the interval's centre and half-width (set by `chebyshev_setup`)
+    cheb: Option<(f64, f64, f64)>,
+    /// the Chebyshev direction
+    cheb_d: Vec<f64>,
     #[cfg(feature = "lamellar")]
     agg: Option<AggXfer<D>>,
 }
@@ -355,6 +444,71 @@ impl<const D: usize> std::fmt::Debug for GridLevel<D> {
     }
 }
 
+/// Abort on a broken invariant of the hierarchy (as `crate::error::fatal`, also without the `lamellar` feature).
+fn broken(what: &str) -> ! {
+    eprintln!("lamellar-pde: fatal: {what}");
+    std::process::abort()
+}
+
+/// The error of the serial all-reduce (it cannot fail).
+fn serial_comm_error(_: CommError) -> PdeLocalError {
+    PdeLocalError::Invalid("multigrid: the serial all-reduce failed")
+}
+
+/// The local dot product (summed in index order).
+fn dot(a: &[f64], b: &[f64]) -> f64 {
+    a.iter().zip(b).map(|(a, b)| a * b).sum()
+}
+
+/// The largest eigenvalue of the symmetric tridiagonal matrix with diagonal `alpha` and off-diagonal `beta`
+/// (`beta.len() + 1 == alpha.len()`, or fewer: the leading block), by Sturm bisection on its Gershgorin interval.
+fn tridiag_max(alpha: &[f64], beta: &[f64]) -> f64 {
+    let m = alpha.len();
+    if m == 0 {
+        return 0.0;
+    }
+    let off = |i: usize| -> f64 {
+        if i < beta.len() && i + 1 < m {
+            beta[i].abs()
+        } else {
+            0.0
+        }
+    };
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for (i, a) in alpha.iter().enumerate() {
+        let r = off(i) + if i > 0 { off(i - 1) } else { 0.0 };
+        lo = lo.min(a - r);
+        hi = hi.max(a + r);
+    }
+    // the number of eigenvalues below x (the negative pivots of T - x I)
+    let below = |x: f64| -> usize {
+        let (mut c, mut d) = (0usize, 1.0f64);
+        for (i, a) in alpha.iter().enumerate() {
+            let b2 = if i > 0 { off(i - 1).powi(2) } else { 0.0 };
+            d = a - x - if i > 0 { b2 / d } else { 0.0 };
+            if d == 0.0 {
+                d = -f64::EPSILON * (x.abs() + 1.0);
+            }
+            if d < 0.0 {
+                c += 1;
+            }
+        }
+        c
+    };
+    for _ in 0..200 {
+        let mid = 0.5 * (lo + hi);
+        if mid <= lo || mid >= hi {
+            break;
+        }
+        if below(mid) == m {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    hi
+}
+
 /// The red-black update of one colour on the box `lo + [0, ext)`: `x += D^{-1} (b - tmp)` at the points whose
 /// global coordinates have an even sum (`red`) or an odd one, row by row along the last (contiguous) axis, every
 /// other point from the row's first point of that colour (the same arithmetic per point as a pointwise test).
@@ -418,6 +572,23 @@ impl<const D: usize> GridLevel<D> {
         {
             return Err(PdeLocalError::Invalid("multigrid: Jacobi omega in (0, 1]"));
         }
+        if let Smoother::Chebyshev(c) = smoother {
+            if !(c.degree >= 1
+                && c.steps >= 1
+                && c.lower > 0.0
+                && c.upper > c.lower
+                && c.upper.is_finite())
+            {
+                return Err(PdeLocalError::Invalid(
+                    "multigrid: Chebyshev needs degree >= 1, steps >= 1 and 0 < lower < upper",
+                ));
+            }
+            if c.bound == ChebyshevBound::Lanczos && !props.hermitian {
+                return Err(PdeLocalError::Invalid(
+                    "multigrid: the Chebyshev smoother with Lanczos bounds needs Hermitian level operators",
+                ));
+            }
+        }
         let mut dinv = vec![0.0; lay.local_len()];
         op.diagonal(&mut dinv).ok_or(PdeLocalError::Invalid(
             "multigrid: a level operator without a diagonal",
@@ -428,7 +599,19 @@ impl<const D: usize> GridLevel<D> {
             ));
         }
         dinv.iter_mut().for_each(|d| *d = 1.0 / *d);
+        if let Smoother::Chebyshev(c) = smoother
+            && c.bound == ChebyshevBound::Lanczos
+            && dinv.iter().any(|d| *d < 0.0)
+        {
+            return Err(PdeLocalError::Invalid(
+                "multigrid: the Chebyshev smoother with Lanczos bounds needs a positive diagonal",
+            ));
+        }
         let tmp = vec![0.0; lay.local_len()];
+        let cheb_d = match smoother {
+            Smoother::Chebyshev(_) => vec![0.0; lay.local_len()],
+            _ => Vec::new(),
+        };
         Ok(Self {
             props,
             op,
@@ -439,9 +622,139 @@ impl<const D: usize> GridLevel<D> {
             tmp,
             halos: None,
             direct: None,
+            cheb: None,
+            cheb_d,
             #[cfg(feature = "lamellar")]
             agg: None,
         })
+    }
+
+    /// **Collective over the level's PEs** (`comm` is over them, in their order): estimate the Chebyshev bound of
+    /// this level (a no-op for the other smoothers and a directly solved level). The reductions give the same bits
+    /// on every PE, so every PE takes the same interval (and a non-positive estimate is an error on every PE).
+    /// `ce` maps a communication error.
+    fn chebyshev_setup<E: From<PdeLocalError>>(
+        &mut self,
+        comm: &mut dyn Comm,
+        ce: impl Fn(CommError) -> E,
+    ) -> Result<(), E> {
+        let Smoother::Chebyshev(c) = self.smoother else {
+            return Ok(());
+        };
+        if self.direct.is_some() {
+            return Ok(());
+        }
+        let steps = c.steps as usize;
+        let lam = match c.bound {
+            ChebyshevBound::Lanczos => self.lanczos_max(comm, steps),
+            ChebyshevBound::Power => self.power_max(comm, steps),
+        }
+        .map_err(ce)?;
+        if !(lam.is_finite() && lam > 0.0) {
+            return Err(E::from(PdeLocalError::Invalid(
+                "multigrid: a non-positive or non-finite Chebyshev eigenvalue estimate",
+            )));
+        }
+        let (a, b) = (c.lower * lam, c.upper * lam);
+        self.cheb = Some((lam, 0.5 * (b + a), 0.5 * (b - a)));
+        Ok(())
+    }
+
+    /// The Chebyshev estimate of the largest eigenvalue of `D^{-1} A` on this level, if the smoother is Chebyshev
+    /// and the level is not solved directly.
+    pub fn chebyshev_estimate(&self) -> Option<f64> {
+        self.cheb.map(|c| c.0)
+    }
+
+    /// The start vector of the estimates: a hash of the global row-major index, in `[-1, 1)` (independent of the
+    /// decomposition).
+    fn start_vector(&self) -> Vec<f64> {
+        let n = self.lay.grid().n;
+        let lo = self.lay.local_box().lo;
+        let mut v = vec![0.0; self.lay.local_len()];
+        for_each_local(self.lay.extent(), |k, i| {
+            let mut gidx = 0u64;
+            for d in 0..D {
+                gidx = gidx * n[d] + lo[d] + i[d] as u64;
+            }
+            let mut z = gidx.wrapping_add(0x9e37_79b9_7f4a_7c15);
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+            z ^= z >> 31;
+            v[k] = (z >> 11) as f64 * (2.0 / (1u64 << 53) as f64) - 1.0;
+        });
+        v
+    }
+
+    /// The largest Ritz value of `steps` Lanczos steps (full reorthogonalization, twice) on `D^{-1/2} A D^{-1/2}`.
+    fn lanczos_max(&mut self, comm: &mut dyn Comm, steps: usize) -> Result<f64, CommError> {
+        let s: Vec<f64> = self.dinv.iter().map(|d| d.sqrt()).collect();
+        let mut q = self.start_vector();
+        let mut nn = [dot(&q, &q)];
+        comm.allreduce_sum(&mut nn)?;
+        if nn[0] <= 0.0 {
+            return Ok(0.0);
+        }
+        let r = 1.0 / nn[0].sqrt();
+        q.iter_mut().for_each(|x| *x *= r);
+        let mut basis = vec![q];
+        let (mut alpha, mut beta) = (Vec::new(), Vec::new());
+        let n = s.len();
+        let (mut u, mut w) = (vec![0.0; n], vec![0.0; n]);
+        for j in 0..steps {
+            for i in 0..n {
+                u[i] = s[i] * basis[j][i];
+            }
+            let Ok(()) = self.op.apply(&u, &mut w);
+            w.iter_mut().zip(&s).for_each(|(w, s)| *w *= s);
+            let mut aj = 0.0;
+            for _ in 0..2 {
+                let mut c: Vec<f64> = basis.iter().map(|v| dot(v, &w)).collect();
+                comm.allreduce_sum(&mut c)?;
+                aj += c[j];
+                for (v, ci) in basis.iter().zip(&c) {
+                    w.iter_mut().zip(v).for_each(|(w, v)| *w -= ci * v);
+                }
+            }
+            alpha.push(aj);
+            let mut bb = [dot(&w, &w)];
+            comm.allreduce_sum(&mut bb)?;
+            let b = bb[0].max(0.0).sqrt();
+            if j + 1 == steps
+                || b.partial_cmp(&(1e-12 * aj.abs())) != Some(std::cmp::Ordering::Greater)
+            {
+                break;
+            }
+            beta.push(b);
+            basis.push(w.iter().map(|x| x / b).collect());
+        }
+        Ok(tridiag_max(&alpha, &beta))
+    }
+
+    /// The growth factor `|D^{-1} A q|` of the last of `steps` power steps from the normalized start vector.
+    fn power_max(&mut self, comm: &mut dyn Comm, steps: usize) -> Result<f64, CommError> {
+        let mut q = self.start_vector();
+        let mut nn = [dot(&q, &q)];
+        comm.allreduce_sum(&mut nn)?;
+        if nn[0] <= 0.0 {
+            return Ok(0.0);
+        }
+        let mut lam = nn[0].sqrt();
+        let mut w = vec![0.0; q.len()];
+        for _ in 0..steps {
+            let r = 1.0 / lam;
+            q.iter_mut().for_each(|x| *x *= r);
+            let Ok(()) = self.op.apply(&q, &mut w);
+            w.iter_mut().zip(&self.dinv).for_each(|(w, d)| *w *= d);
+            let mut ww = [dot(&w, &w)];
+            comm.allreduce_sum(&mut ww)?;
+            lam = ww[0].sqrt();
+            if !(lam > 0.0 && lam.is_finite()) {
+                return Ok(lam);
+            }
+            std::mem::swap(&mut q, &mut w);
+        }
+        Ok(lam)
     }
 
     /// Solve this level directly (it must be on one PE, and the coarsest).
@@ -717,6 +1030,31 @@ impl<const D: usize> Level<f64> for GridLevel<D> {
                         rb_update(lo, ext, red, x, b, &self.dinv, &self.tmp);
                     }
                 }
+                Smoother::Chebyshev(c) => {
+                    let Some((_, theta, delta)) = self.cheb else {
+                        broken("multigrid: the Chebyshev bound was not estimated")
+                    };
+                    let sigma = theta / delta;
+                    let mut rho = 1.0 / sigma;
+                    self.op.apply(x, &mut self.tmp)?;
+                    let d = &mut self.cheb_d;
+                    for i in 0..x.len() {
+                        d[i] = self.dinv[i] * (b[i] - self.tmp[i]) / theta;
+                    }
+                    for k in 1..=c.degree {
+                        x.iter_mut().zip(d.iter()).for_each(|(x, d)| *x += d);
+                        if k == c.degree {
+                            break;
+                        }
+                        self.op.apply(x, &mut self.tmp)?;
+                        let rn = 1.0 / (2.0 * sigma - rho);
+                        let (c1, c2) = (rn * rho, 2.0 * rn / delta);
+                        for i in 0..x.len() {
+                            d[i] = c1 * d[i] + c2 * self.dinv[i] * (b[i] - self.tmp[i]);
+                        }
+                        rho = rn;
+                    }
+                }
             }
         }
         Ok(())
@@ -815,6 +1153,7 @@ pub fn serial_hierarchy<const D: usize>(
         if l + 1 == nl && lay.local_len() <= opts.coarse_direct {
             lev.set_direct()?;
         }
+        lev.chebyshev_setup(&mut lamellar_solvers::comm::SerialComm, serial_comm_error)?;
         levels.push(Box::new(lev));
     }
     Hierarchy::new(levels).map_err(|_| PdeLocalError::Invalid("multigrid: inconsistent levels"))
@@ -892,6 +1231,11 @@ pub fn grid_levels<const D: usize>(
                 &mut comm,
                 lev.set_direct().map_err(PdeError::<Infallible>::from),
             )?;
+        }
+        // the Chebyshev bound (collective over the team; the smoother is the same on every PE)
+        if matches!(opts.smoother, Smoother::Chebyshev(_)) {
+            let est = lev.chebyshev_setup(&mut comm, PdeError::Comm);
+            lamellar_solvers::error::agree_result(&mut comm, est)?;
         }
         // the transfer halos (collective, in the same order on every PE; a local error is agreed)
         let fine =
@@ -1297,9 +1641,13 @@ fn agg_core<const D: usize>(
     }
     // the teams of the stages (collective over `team`, in order): None for one PE or a non-member
     let mut teams: Vec<Option<std::sync::Arc<lamellar::LamellarTeam>>> = vec![Some(team.clone())];
+    let cheb = matches!(opts.smoother, Smoother::Chebyshev(_));
+    // per stage, the communicator of the Chebyshev estimates on a multi-PE sub-team (stage 0 uses `comm`)
+    let mut stage_comms: Vec<Option<lamellar_solvers::comm::TeamComm>> = vec![None];
     for &k in &stages[1..] {
         if k == 1 {
             teams.push(None);
+            stage_comms.push(None);
             continue;
         }
         let sub = lamellar::LamellarTeam::create_subteam_from_arch(
@@ -1308,14 +1656,25 @@ fn agg_core<const D: usize>(
         );
         let member = sub.filter(|t| t.team_pe_id().is_ok());
         let ok = (me < k) == member.is_some();
+        // the Chebyshev estimates' communicator of the stage (collective over its members)
+        let sc = match (&member, cheb) {
+            (Some(t), true) => {
+                Some(lamellar_solvers::comm::TeamComm::new(t).map_err(PdeError::Comm))
+            }
+            _ => None,
+        };
+        let sc = sc.transpose();
         agree_result(
             &mut comm,
-            if ok {
-                Ok(())
-            } else {
-                Err(PdeError::<Infallible>::from(PdeLocalError::Invalid(
+            match (ok, sc) {
+                (false, _) => Err(PdeError::<Infallible>::from(PdeLocalError::Invalid(
                     "multigrid: sub-team membership differs from the plan",
-                )))
+                ))),
+                (true, Err(e)) => Err(e),
+                (true, Ok(c)) => {
+                    stage_comms.push(c);
+                    Ok(())
+                }
             },
         )?;
         teams.push(member);
@@ -1379,14 +1738,31 @@ fn agg_core<const D: usize>(
             if l + 1 == nl && serial && lev.lay.local_len() <= opts.coarse_direct {
                 lev.set_direct()?;
             }
+            if serial {
+                lev.chebyshev_setup(&mut lamellar_solvers::comm::SerialComm, serial_comm_error)?;
+            }
             Ok(lev)
         })();
         let mut lev = ag(&mut comm, &mut agreed, res)?;
         if let Some(t) = st {
-            // members of a multi-PE team: the transfer halos and, at a boundary, the agglomeration transfer
-            // (collective over the level's team, in the same order on its PEs; errors agreed over `team`)
+            // members of a multi-PE team: the Chebyshev bound (over the level's team), the transfer halos and, at
+            // a boundary, the agglomeration transfer (collective over the level's team, in the same order on its
+            // PEs; errors agreed over `team`)
+            let est = if !cheb {
+                Ok(())
+            } else if p.stage == 0 {
+                lev.chebyshev_setup(&mut comm, PdeError::Comm)
+            } else {
+                match stage_comms[p.stage].as_mut() {
+                    Some(c) => lev.chebyshev_setup(c, PdeError::Comm),
+                    None => {
+                        crate::error::fatal("multigrid: a sub-team member without its communicator")
+                    }
+                }
+            };
             let fine = GridHalo::new(t, &lev.lay, 1, Reach::All, 1, opts.halo.clone())
-                .map_err(PdeError::Dist);
+                .map_err(PdeError::Dist)
+                .and_then(|f| est.map(|()| f));
             let fine = ag(&mut comm, &mut agreed, fine)?;
             let ch = match &lev.coarse {
                 Some(cl) => {
@@ -1583,5 +1959,70 @@ mod tests {
         }
         check::<3>([0, 0, 0], [0, 4, 4]);
         check::<4>([1, 0, 2, 3], [3, 2, 2, 3]);
+    }
+
+    fn cheb_level(op: LevelOp, g: &Grid<2>, c: Chebyshev) -> Result<GridLevel<2>, PdeLocalError> {
+        let lay = GridLayout::new(g, &BoxDecomp::new([1; 2]), 0)?;
+        GridLevel::new(
+            op,
+            lay,
+            None,
+            &GmgOpts::default().with_smoother(Smoother::Chebyshev(c)),
+        )
+    }
+
+    #[test]
+    fn chebyshev_bounds_estimate_the_largest_eigenvalue() {
+        use crate::bc::Homogeneous;
+        use crate::stencil::{Laplacian, StencilOperator};
+        use lamellar_solvers::comm::SerialComm;
+        use lamellar_solvers::linear::Shifted;
+        let n = 31u64;
+        let g = Grid::<2>::cube(n, 0.0, 1.0, Boundary::Dirichlet).unwrap();
+        // D^{-1} A of -Δ_h (FD2): 1 - (cos θ_1 + cos θ_2) / 2, the largest 1 + cos(π / (n + 1))
+        let exact = 1.0 + (std::f64::consts::PI / (n as f64 + 1.0)).cos();
+        for (bound, steps, lo) in [
+            (ChebyshevBound::Lanczos, 10, 0.98),
+            (ChebyshevBound::Power, 30, 0.8),
+        ] {
+            let lap = StencilOperator::serial(g.clone(), Laplacian::fd2(&g), Homogeneous).unwrap();
+            let op: LevelOp = Box::new(Shifted::new(lap, -1.0, 0.0));
+            let c = Chebyshev::default().with_bound(bound).with_steps(steps);
+            let mut lev = cheb_level(op, &g, c).unwrap();
+            lev.chebyshev_setup(&mut SerialComm, serial_comm_error)
+                .unwrap();
+            let e = lev.chebyshev_estimate().unwrap();
+            assert!(
+                e <= exact * (1.0 + 1e-12) && e >= lo * exact,
+                "{bound:?}: estimate {e}, largest {exact}"
+            );
+        }
+    }
+
+    #[test]
+    fn chebyshev_with_lanczos_bounds_refuses_a_general_operator() {
+        use crate::bc::Homogeneous;
+        use crate::stencil::{StencilOperator, Taps};
+        let g = Grid::<2>::cube(15, 0.0, 1.0, Boundary::Dirichlet).unwrap();
+        let taps = || {
+            Taps::new(vec![
+                ([0, 0], 4.0),
+                ([1, 0], -1.0),
+                ([-1, 0], -1.5),
+                ([0, 1], -1.0),
+                ([0, -1], -0.5),
+            ])
+        };
+        let op: LevelOp =
+            Box::new(StencilOperator::serial(g.clone(), taps(), Homogeneous).unwrap());
+        assert!(cheb_level(op, &g, Chebyshev::default()).is_err());
+        let op: LevelOp =
+            Box::new(StencilOperator::serial(g.clone(), taps(), Homogeneous).unwrap());
+        let c = Chebyshev::default().with_bound(ChebyshevBound::Power);
+        assert!(cheb_level(op, &g, c).is_ok());
+        let op: LevelOp =
+            Box::new(StencilOperator::serial(g.clone(), taps(), Homogeneous).unwrap());
+        let c = Chebyshev::default().with_interval(1.2, 1.1);
+        assert!(cheb_level(op, &g, c.with_bound(ChebyshevBound::Power)).is_err());
     }
 }

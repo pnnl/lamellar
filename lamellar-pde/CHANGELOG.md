@@ -29,3 +29,8 @@ API may still change, and it is not published (`publish = false`).
   hierarchy for operators made from a fine-level field, which is injected onto every level (also onto sub-teams and
   one PE). `MongeAmpere9::gmg` uses it, so the 9-point Jacobian's hierarchy is agglomerated with the defaults and its
   V-cycle equals the serial one bitwise on every PE count.
+- `mg::Smoother::Chebyshev` (an option; the default smoother is unchanged): the degree-`k` Chebyshev polynomial in
+  `D^{-1} A` on `[lower λ, upper λ]` (defaults 2, 0.1, 1.1), with `λ` estimated once per level at setup by Lanczos on
+  `D^{-1/2} A D^{-1/2}` (Hermitian levels with a positive diagonal only; others are refused) or, when the caller
+  asserts a real positive spectrum, by power iteration (`ChebyshevBound::Power`). `mg_bench smoother=cheb`, and
+  `PDE_MA_SMOOTHER` for `pde-dist ma-scale`.

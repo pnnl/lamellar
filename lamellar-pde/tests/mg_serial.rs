@@ -5,11 +5,13 @@
 //!   and 3D (n = 15, 31), flat in `h` (within 0.05);
 //! - PCG with the damped-Jacobi cycle (declared HPD) converges to `rtol = 1e-10` in at most 12 iterations at every
 //!   size (the levels declared SPD with `GmgOpts::spd`);
+//! - the Chebyshev smoother (degree 2, Lanczos bounds) gives a V(2,2) factor `< 0.2`, flat in `h`, and its HPD
+//!   cycle preconditions CG to `rtol = 1e-10` in at most 12 iterations;
 //! - `coarsen`: n -> (n - 1) / 2, the coarse boxes follow the fine ones; even n, periodic or too-small grids stop.
 
 use lamellar_pde::bc::Homogeneous;
 use lamellar_pde::grid::{Boundary, BoxDecomp, Grid};
-use lamellar_pde::mg::{GmgOpts, LevelOp, Smoother, coarsen, serial_hierarchy};
+use lamellar_pde::mg::{Chebyshev, GmgOpts, LevelOp, Smoother, coarsen, serial_hierarchy};
 use lamellar_pde::stencil::{Laplacian, StencilOperator};
 use lamellar_solvers::comm::SerialComm;
 use lamellar_solvers::linear::mg::{MgOpts, Multigrid};
@@ -74,6 +76,39 @@ fn pcg_with_jacobi_cycle_is_flat_in_h() {
     for n in [31u64, 63, 127] {
         let g = Grid::<2>::cube(n, 0.0, 1.0, Boundary::Dirichlet).unwrap();
         let h = serial_hierarchy(&g, &GmgOpts::default().with_spd(true), build::<2>).unwrap();
+        let mut mg = Multigrid::new(h, MgOpts::default().with_hpd(true)).unwrap();
+        let mut a = minus_lap(&g);
+        let b = rhs(g.len() as usize);
+        let mut x = vec![0.0; b.len()];
+        let o = cg(
+            &mut a,
+            &mut mg,
+            &mut SerialComm,
+            &b,
+            &mut x,
+            &LinearOpts::new(1e-10, 100),
+        )
+        .unwrap();
+        assert!(
+            o.stats.counts.iters <= 12,
+            "n = {n}: {} iterations",
+            o.stats.counts.iters
+        );
+    }
+}
+
+#[test]
+fn chebyshev_v_cycle_factor_and_pcg() {
+    let c = Smoother::Chebyshev(Chebyshev::default());
+    let f2 = [31, 63, 127].map(|n| factor::<2>(n, c));
+    let f3 = [15, 31].map(|n| factor::<3>(n, c));
+    eprintln!("chebyshev V(2,2) factors 2d {f2:?} 3d {f3:?}");
+    flat(&f2);
+    flat(&f3);
+    for n in [31u64, 63, 127] {
+        let g = Grid::<2>::cube(n, 0.0, 1.0, Boundary::Dirichlet).unwrap();
+        let opts = GmgOpts::default().with_spd(true).with_smoother(c);
+        let h = serial_hierarchy(&g, &opts, build::<2>).unwrap();
         let mut mg = Multigrid::new(h, MgOpts::default().with_hpd(true)).unwrap();
         let mut a = minus_lap(&g);
         let b = rhs(g.len() as usize);

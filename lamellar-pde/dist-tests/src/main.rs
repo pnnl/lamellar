@@ -4,7 +4,7 @@
 //! ```text
 //! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | halo-fail | mg | mg-agg | ma | painleve1 [RESULTS.json] | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! pde-dist ma-tab IN OUT [nine|wide1|wide2|wide3] [bfo|laplace] -- <launcher options>
-//! pde-dist ma-scale N -- <launcher options>
+//! pde-dist ma-scale N [RTOL] -- <launcher options>
 //! ```
 //!
 //! `ma-tab` (not part of `all`) solves a Monge-Ampère case from tabulated node data ([`ma_tab`]).
@@ -1291,6 +1291,43 @@ fn gmg_default() -> lamellar_pde::mg::GmgOpts {
     }
 }
 
+/// [`gmg_default`] with the smoother of `PDE_MA_SMOOTHER` (the `ma-scale` comparisons): `jacobi` (unset: the
+/// default, damped Jacobi 0.8), `rb`, or `cheb[:degree[:lower[:upper[:steps[:lanczos|power]]]]]`.
+fn ma_gmg() -> Result<lamellar_pde::mg::GmgOpts, String> {
+    use lamellar_pde::mg::{Chebyshev, ChebyshevBound, Smoother};
+    let o = gmg_default();
+    let Ok(v) = std::env::var("PDE_MA_SMOOTHER") else {
+        return Ok(o);
+    };
+    let mut it = v.split(':');
+    let s = match it.next().unwrap_or("") {
+        "jacobi" => Smoother::Jacobi { omega: 0.8 },
+        "rb" => Smoother::RedBlack,
+        "cheb" => {
+            let mut num = |d: f64| -> Result<f64, String> {
+                it.next().map_or(Ok(d), |t| {
+                    t.parse().map_err(|_| format!("PDE_MA_SMOOTHER: bad {t}"))
+                })
+            };
+            let (deg, lo, hi, steps) = (num(2.0)?, num(0.1)?, num(1.1)?, num(10.0)?);
+            let bound = match it.next().unwrap_or("lanczos") {
+                "lanczos" => ChebyshevBound::Lanczos,
+                "power" => ChebyshevBound::Power,
+                b => return Err(format!("PDE_MA_SMOOTHER: bound {b}: lanczos | power")),
+            };
+            Smoother::Chebyshev(
+                Chebyshev::default()
+                    .with_degree(deg as u32)
+                    .with_interval(lo, hi)
+                    .with_steps(steps as u32)
+                    .with_bound(bound),
+            )
+        }
+        t => return Err(format!("PDE_MA_SMOOTHER {t}: jacobi | rb | cheb[:...]")),
+    };
+    Ok(o.with_smoother(s))
+}
+
 /// Geometric multigrid, distributed: Poisson `-Δ_h u = f` (FD2) on 31^3 under every decomposition of this PE count.
 /// Four red-black V(2,2) cycles: the gathered iterate equals bitwise that of the serial hierarchy with the same
 /// number of levels (the cycle has no reductions; coarsening stops earlier on more PEs), and the residual contracts
@@ -1634,8 +1671,9 @@ fn ma(cx: &mut Ctx) -> R {
     Ok(())
 }
 
-/// `ma-scale N` (not part of `all`; a measurement): the smooth 9-point Monge-Ampère case on an `N`-point grid
-/// (`N = 2^k - 1` coarsens fully) over the balanced decomposition of the PEs, solved by `run_with` with the
+/// `ma-scale N [RTOL]` (not part of `all`; a measurement): the smooth 9-point Monge-Ampère case on an `N`-point grid
+/// (`N = 2^k - 1` coarsens fully; Newton's relative tolerance `RTOL`, default the case's 1e-10, which is below the
+/// rounding floor from `N = 1023` on) over the balanced decomposition of the PEs, solved by `run_with` with the
 /// multigrid options of [`gmg_default`] (`PDE_GMG_OPTOUT=1`: the opt-out). PE 0 prints one `MASCALE {...}` line:
 /// the PE count, decomposition, set-up-plus-solve wall seconds and the case report (Newton and GMRES iterations,
 /// error).
@@ -1645,21 +1683,26 @@ fn ma_scale(cx: &mut Ctx, rest: &[String]) -> R {
         .first()
         .and_then(|v| v.parse().ok())
         .ok_or("ma-scale N: the grid size")?;
-    let sp = Spec::new(n, Exact::Smooth, MaScheme::NinePoint);
+    let mut sp = Spec::new(n, Exact::Smooth, MaScheme::NinePoint);
+    if let Some(t) = rest.get(1) {
+        sp = sp.with_rtol(t.parse().map_err(|_| format!("ma-scale: bad RTOL {t}"))?);
+    }
     let g = sp.grid().map_err(e2s)?;
     let dec = BoxDecomp::balanced(&g, cx.np, 1).map_err(e2s)?;
     let optout = std::env::var("PDE_GMG_OPTOUT").is_ok_and(|v| v == "1");
     cx.comm.barrier().map_err(e2s)?;
     let t0 = std::time::Instant::now();
     let mut p = CaseProblem::new(&cx.team, &sp, dec.clone()).map_err(e2s)?;
-    let (rep, _) = run_with(&mut p, &mut cx.comm, &sp, &gmg_default()).map_err(e2s)?;
+    let gmg = ma_gmg()?;
+    let (rep, _) = run_with(&mut p, &mut cx.comm, &sp, &gmg).map_err(e2s)?;
     cx.comm.barrier().map_err(e2s)?;
     let wall = t0.elapsed().as_secs_f64();
     if cx.me == 0 {
         println!(
-            "MASCALE {{\"n\":{n},\"np\":{},\"pes\":{:?},\"optout\":{optout},\"wall_s\":{wall:.4},\"report\":{}}}",
+            "MASCALE {{\"n\":{n},\"np\":{},\"pes\":{:?},\"optout\":{optout},\"smoother\":\"{:?}\",\"wall_s\":{wall:.4},\"report\":{}}}",
             cx.np,
             dec.pes,
+            gmg.smoother,
             rep.to_json()
         );
     }
