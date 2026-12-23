@@ -1,6 +1,16 @@
 use lamellar::array::prelude::*;
 use tracing_subscriber::fmt;
 
+/// `ArrayPrint::print` is collective and sleeps 100 ms per PE; this example prints 75 times, about 240 s of sleep
+/// at 32 PEs (PUTQ-HANG1). Print only up to 4 PEs, or always with `ARRAY_OPS_PRINT` set (same on every PE).
+macro_rules! show {
+    ($a:expr) => {
+        if $a.num_pes() <= 4 || std::env::var_os("ARRAY_OPS_PRINT").is_some() {
+            $a.print();
+        }
+    };
+}
+
 #[lamellar::AmData(
     Default,
     Debug,
@@ -90,14 +100,14 @@ fn test_add<T: std::fmt::Debug + ElementArithmeticOps + 'static>(
         .for_each(move |elem| elem.store(init_val))
         .block();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.add(i, add_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     let mut reqs = vec![];
     for i in 0..array.len() {
@@ -113,7 +123,7 @@ fn test_add<T: std::fmt::Debug + ElementArithmeticOps + 'static>(
         );
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 }
 
@@ -127,14 +137,14 @@ fn test_sub<T: std::fmt::Debug + ElementArithmeticOps + 'static>(
         .for_each(move |elem| elem.store(init_val))
         .block();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.sub(i, sub_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     let mut reqs = vec![];
     for i in 0..array.len() {
@@ -144,7 +154,7 @@ fn test_sub<T: std::fmt::Debug + ElementArithmeticOps + 'static>(
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 }
 
@@ -158,14 +168,14 @@ fn test_mul<T: std::fmt::Debug + ElementArithmeticOps + 'static>(
         .for_each(move |elem| elem.store(init_val))
         .block();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.mul(i, mul_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     let mut reqs = vec![];
     for i in 0..array.len() {
@@ -175,7 +185,7 @@ fn test_mul<T: std::fmt::Debug + ElementArithmeticOps + 'static>(
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 }
 
@@ -190,14 +200,14 @@ fn test_div<T: std::fmt::Debug + ElementArithmeticOps + 'static>(
         .block();
 
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.div(i, div_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     let mut reqs = vec![];
     for i in 0..array.len() {
@@ -207,7 +217,7 @@ fn test_div<T: std::fmt::Debug + ElementArithmeticOps + 'static>(
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 }
 
@@ -222,14 +232,14 @@ fn test_rem<T: std::fmt::Debug + ElementArithmeticOps + 'static>(
         .block();
 
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.rem(i, rem_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     let mut reqs = vec![];
     for i in 0..array.len() {
@@ -239,7 +249,7 @@ fn test_rem<T: std::fmt::Debug + ElementArithmeticOps + 'static>(
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 }
 
@@ -254,14 +264,14 @@ fn test_and<T: std::fmt::Debug + ElementArithmeticOps + ElementBitWiseOps + 'sta
         .block();
 
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.bit_and(i, and_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     array
         .dist_iter_mut()
@@ -277,7 +287,7 @@ fn test_and<T: std::fmt::Debug + ElementArithmeticOps + ElementBitWiseOps + 'sta
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 }
 
@@ -292,14 +302,14 @@ fn test_or<T: std::fmt::Debug + ElementBitWiseOps + 'static>(
         .block();
 
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.bit_or(i, or_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     array
         .dist_iter_mut()
@@ -315,7 +325,7 @@ fn test_or<T: std::fmt::Debug + ElementBitWiseOps + 'static>(
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 }
 
@@ -330,14 +340,14 @@ fn test_xor<T: std::fmt::Debug + ElementBitWiseOps + 'static>(
         .block();
 
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.bit_xor(i, xor_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     array
         .dist_iter_mut()
@@ -353,7 +363,7 @@ fn test_xor<T: std::fmt::Debug + ElementBitWiseOps + 'static>(
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 }
 
@@ -368,14 +378,14 @@ fn test_min<T: std::fmt::Debug + ElementMinMaxOps + 'static>(
         .block();
 
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.min(i, min_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     array
         .dist_iter_mut()
@@ -391,7 +401,7 @@ fn test_min<T: std::fmt::Debug + ElementMinMaxOps + 'static>(
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     // batch form: one value applied to many indices
     let indices: Vec<usize> = (0..array.len()).collect();
@@ -411,14 +421,14 @@ fn test_max<T: std::fmt::Debug + ElementMinMaxOps + 'static>(
         .block();
 
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.max(i, max_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     array
         .dist_iter_mut()
@@ -434,7 +444,7 @@ fn test_max<T: std::fmt::Debug + ElementMinMaxOps + 'static>(
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     // batch form: one value applied to many indices
     let indices: Vec<usize> = (0..array.len()).collect();
@@ -456,14 +466,14 @@ fn test_store_load<T: std::fmt::Debug + ElementOps + 'static>(
         .block();
 
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in (my_pe..array.len()).step_by(num_pes) {
         let _ = array.store(i, store_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 
     let mut reqs = vec![];
@@ -474,7 +484,7 @@ fn test_store_load<T: std::fmt::Debug + ElementOps + 'static>(
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 }
 
@@ -489,14 +499,14 @@ fn test_shl<T: std::fmt::Debug + ElementShiftOps + 'static>(
         .block();
 
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.shl(i, shl_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     let mut reqs = vec![];
     for i in 0..array.len() {
@@ -506,7 +516,7 @@ fn test_shl<T: std::fmt::Debug + ElementShiftOps + 'static>(
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 }
 
@@ -521,14 +531,14 @@ fn test_shr<T: std::fmt::Debug + ElementShiftOps + 'static>(
         .block();
 
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     for i in 0..array.len() {
         let _ = array.shr(i, shr_val).spawn();
     }
     array.wait_all();
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
     let mut reqs = vec![];
     for i in 0..array.len() {
@@ -538,7 +548,7 @@ fn test_shr<T: std::fmt::Debug + ElementShiftOps + 'static>(
         println!("i: {:?} {:?}", i, req.block());
     }
     array.barrier();
-    array.print();
+    show!(array);
     array.barrier();
 }
 
@@ -571,19 +581,19 @@ fn main() {
     let _ = (&array_u8).add(3, 1).spawn();
     array_u8.wait_all();
     array_u8.barrier();
-    array_u8.print();
+    show!(array_u8);
     array_u8.barrier();
 
     let _ = (&array_i128).add(3, 1).spawn();
     array_i128.wait_all();
     array_i128.barrier();
-    array_i128.print();
+    show!(array_i128);
     array_i128.barrier();
 
     let _ = (&array_f64).add(3, 1.0).spawn();
     array_f64.wait_all();
     array_f64.barrier();
-    array_f64.print();
+    show!(array_f64);
     array_f64.barrier();
 
     let _ = (&array_custom)
@@ -591,7 +601,7 @@ fn main() {
         .spawn();
     array_custom.wait_all();
     array_custom.barrier();
-    array_custom.print();
+    show!(array_custom);
     array_custom.barrier();
     println!("====================================================================");
     println!("SUB-----------------------");
@@ -609,19 +619,19 @@ fn main() {
     let _ = (&array_u8).sub(3, 1).spawn();
     array_u8.wait_all();
     array_u8.barrier();
-    array_u8.print();
+    show!(array_u8);
     array_u8.barrier();
 
     let _ = (&array_i128).sub(3, -1).spawn();
     array_i128.wait_all();
     array_i128.barrier();
-    array_i128.print();
+    show!(array_i128);
     array_i128.barrier();
 
     let _ = (&array_f64).sub(3, 1.0).spawn();
     array_f64.wait_all();
     array_f64.barrier();
-    array_f64.print();
+    show!(array_f64);
     array_f64.barrier();
 
     let _ = (&array_custom)
@@ -629,7 +639,7 @@ fn main() {
         .spawn();
     array_custom.wait_all();
     array_custom.barrier();
-    array_custom.print();
+    show!(array_custom);
     array_custom.barrier();
     println!("====================================================================");
 
@@ -645,19 +655,19 @@ fn main() {
     let _ = (&array_u8).mul(3, 2).spawn();
     array_u8.wait_all();
     array_u8.barrier();
-    array_u8.print();
+    show!(array_u8);
     array_u8.barrier();
 
     let _ = (&array_i128).mul(3, -2).spawn();
     array_i128.wait_all();
     array_i128.barrier();
-    array_i128.print();
+    show!(array_i128);
     array_i128.barrier();
 
     let _ = (&array_f64).mul(3, 2.5).spawn();
     array_f64.wait_all();
     array_f64.barrier();
-    array_f64.print();
+    show!(array_f64);
     array_f64.barrier();
 
     let _ = (&array_custom)
@@ -665,7 +675,7 @@ fn main() {
         .spawn();
     array_custom.wait_all();
     array_custom.barrier();
-    array_custom.print();
+    show!(array_custom);
     array_custom.barrier();
     println!("====================================================================");
 
@@ -684,19 +694,19 @@ fn main() {
     let _ = (&array_u8).div(3, 2).spawn();
     array_u8.wait_all();
     array_u8.barrier();
-    array_u8.print();
+    show!(array_u8);
     array_u8.barrier();
 
     let _ = (&array_i128).div(3, 2).spawn();
     array_i128.wait_all();
     array_i128.barrier();
-    array_i128.print();
+    show!(array_i128);
     array_i128.barrier();
 
     let _ = (&array_f64).div(3, 2.5).spawn();
     array_f64.wait_all();
     array_f64.barrier();
-    array_f64.print();
+    show!(array_f64);
     array_f64.barrier();
 
     let _ = (&array_custom)
@@ -704,7 +714,7 @@ fn main() {
         .spawn();
     array_custom.wait_all();
     array_custom.barrier();
-    array_custom.print();
+    show!(array_custom);
     array_custom.barrier();
     println!("====================================================================");
 
@@ -723,19 +733,19 @@ fn main() {
     let _ = (&array_u8).rem(3, 2).spawn();
     array_u8.wait_all();
     array_u8.barrier();
-    array_u8.print();
+    show!(array_u8);
     array_u8.barrier();
 
     let _ = (&array_i128).rem(3, 2).spawn();
     array_i128.wait_all();
     array_i128.barrier();
-    array_i128.print();
+    show!(array_i128);
     array_i128.barrier();
 
     let _ = (&array_f64).rem(3, 2.5).spawn();
     array_f64.wait_all();
     array_f64.barrier();
-    array_f64.print();
+    show!(array_f64);
     array_f64.barrier();
 
     let _ = (&array_custom)
@@ -743,7 +753,7 @@ fn main() {
         .spawn();
     array_custom.wait_all();
     array_custom.barrier();
-    array_custom.print();
+    show!(array_custom);
     array_custom.barrier();
     println!("====================================================================");
 
@@ -758,7 +768,7 @@ fn main() {
         .spawn();
     array_u8.wait_all();
     array_u8.barrier();
-    array_u8.print();
+    show!(array_u8);
     array_u8.barrier();
 
     let _ = (&array_i128)
@@ -766,7 +776,7 @@ fn main() {
         .spawn();
     array_i128.wait_all();
     array_i128.barrier();
-    array_i128.print();
+    show!(array_i128);
     array_i128.barrier();
 
     println!("====================================================================");
@@ -779,14 +789,14 @@ fn main() {
         .spawn();
     array_u8.wait_all();
     array_u8.barrier();
-    array_u8.print();
+    show!(array_u8);
     array_u8.barrier();
     let _ = (&array_i128)
         .bit_or(3, 1i128.wrapping_shl(num_pes as u32))
         .spawn();
     array_i128.wait_all();
     array_i128.barrier();
-    array_i128.print();
+    show!(array_i128);
     array_i128.barrier();
 
     println!("====================================================================");
@@ -799,14 +809,14 @@ fn main() {
         .spawn();
     array_u8.wait_all();
     array_u8.barrier();
-    array_u8.print();
+    show!(array_u8);
     array_u8.barrier();
     let _ = (&array_i128)
         .bit_xor(3, 1i128.wrapping_shl(num_pes as u32))
         .spawn();
     array_i128.wait_all();
     array_i128.barrier();
-    array_i128.print();
+    show!(array_i128);
     array_i128.barrier();
 
     println!("====================================================================");
@@ -860,19 +870,19 @@ fn main() {
     let _ = (&array_u8).store(3, num_pes as u8).spawn();
     array_u8.wait_all();
     array_u8.barrier();
-    array_u8.print();
+    show!(array_u8);
     array_u8.barrier();
 
     let _ = (&array_i128).store(3, num_pes as i128).spawn();
     array_i128.wait_all();
     array_i128.barrier();
-    array_i128.print();
+    show!(array_i128);
     array_i128.barrier();
 
     let _ = (&array_f64).store(3, num_pes as f64).spawn();
     array_f64.wait_all();
     array_f64.barrier();
-    array_f64.print();
+    show!(array_f64);
     array_f64.barrier();
 
     let _ = (&array_custom)
@@ -886,7 +896,7 @@ fn main() {
         .spawn();
     array_custom.wait_all();
     array_custom.barrier();
-    array_custom.print();
+    show!(array_custom);
     array_custom.barrier();
 
     println!("====================================================================");
@@ -907,13 +917,13 @@ fn main() {
     let _ = (&array_u8).shl(1, 3).spawn();
     array_u8.wait_all();
     array_u8.barrier();
-    array_u8.print();
+    show!(array_u8);
     array_u8.barrier();
 
     let _ = (&array_i128).shl(1, 63).spawn();
     array_i128.wait_all();
     array_i128.barrier();
-    array_i128.print();
+    show!(array_i128);
     array_i128.barrier();
 
     let _ = (&array_custom)
@@ -927,7 +937,7 @@ fn main() {
         .spawn();
     array_custom.wait_all();
     array_custom.barrier();
-    array_custom.print();
+    show!(array_custom);
     array_custom.barrier();
     println!("====================================================================");
     println!("SHR-----------------------");
@@ -947,13 +957,13 @@ fn main() {
     let _ = (&array_u8).shr(1, 3).spawn();
     array_u8.wait_all();
     array_u8.barrier();
-    array_u8.print();
+    show!(array_u8);
     array_u8.barrier();
 
     let _ = (&array_i128).shr(1, 63).spawn();
     array_i128.wait_all();
     array_i128.barrier();
-    array_i128.print();
+    show!(array_i128);
     array_i128.barrier();
 
     let _ = (&array_custom)
@@ -967,7 +977,7 @@ fn main() {
         .spawn();
     array_custom.wait_all();
     array_custom.barrier();
-    array_custom.print();
+    show!(array_custom);
     array_custom.barrier();
     println!("====================================================================");
 }

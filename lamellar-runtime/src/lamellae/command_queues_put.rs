@@ -11,9 +11,11 @@
 //!   flag in the same buffer as the data: a single write can be split across fragments, queue pairs or
 //!   (with ucx) workers, and nothing orders the pieces. Do not rely on "RDMA write ordering"
 //!   between separate writes either, for the same reason; the flush is what orders them.
-//! * `msg_hash` (the flag value) is a sentinel, not an integrity check: the receiver never verifies the data
-//!   against it. Completeness comes from the flush-then-flag ordering above. It is a per-sender sequence
-//!   number (`next_msg_hash`) so a stale flag in a recycled buffer can never match a later message.
+//! * The flag value (`flag_check::done_word`) is the low 32 bits of `msg_hash`, a per-sender sequence number
+//!   (`next_msg_hash`) so a stale flag in a recycled buffer can never match a later message, and a checksum of
+//!   the data. The flush-then-flag ordering above is not enough under PCIe relaxed ordering: a completed put's
+//!   data can become visible after the later flag (UCX-STAB1). So the receiver also checks the data against the
+//!   checksum, and keeps polling until it matches.
 //!   (The get-based queues have no flag: their receiver issues a GET and awaits it, which resolves once the
 //!   bytes have been placed in its buffer. Their `msg_hash` is a sequence number too, `lamellae::next_msg_hash`.)
 //! * The receiver zeroes the flag before telling the sender the buffer is ready, and issues an
@@ -23,6 +25,7 @@
 //! (`ActiveMessageEngine::send_data_to_user_handle`), so a message delivered with the wrong contents
 //! (or twice) is undefined behaviour there, not just a wrong answer.
 
+use super::command_queues_get_eager::flag_check;
 use super::{
     Comm, Lamellae, SerializedData,
     comm::{CmdQStatus, CommAlloc, CommInfo, CommMem, CommProgress, CommSlice},
@@ -452,6 +455,8 @@ impl InnerCQ {
                     send_buffer[dst].write()[0] = clear_cmd;
                     debug!("got ready from dst({dst}) {:?}", ready);
 
+                    // the done word carries the data's checksum: the receiver checks it (see `flag_check::done_word`)
+                    let done = flag_check::done_word(ready.msg_hash, &data);
                     let dst_data_full = comm.one_sided_alloc_from_remote_pe_and_addr(
                         dst,
                         ready.daddr,
@@ -469,7 +474,7 @@ impl InnerCQ {
                     // allocated as `data.len()` + 8 bytes; a by-value put needs no alignment (that word is unaligned
                     // when `data.len()` is not a multiple of 8, as the receiver expects: it polls it with unaligned
                     // reads).
-                    unsafe { magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
+                    unsafe { magic_data.put_unmanaged::<u64>(done, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;
@@ -568,6 +573,8 @@ impl InnerCQ {
                     // put the data, wait for it to complete (the awaited put is flushed, i.e.
                     // remotely complete), and only then put the flag as its own write.
                     let data_len = data.len();
+                    // the done word carries the data's checksum: the receiver checks it (see `flag_check::done_word`)
+                    let done = flag_check::done_word(ready.msg_hash, &data);
                     let dst_data_full = comm.one_sided_alloc_from_remote_pe_and_addr(
                         dst,
                         ready.daddr,
@@ -598,7 +605,7 @@ impl InnerCQ {
                     // SAFETY: `magic_data` is the `u64` word right after the `data_len` data bytes of the buffer `dst`
                     // allocated as `data_len` + 8 bytes; a by-value put needs no alignment (that word is unaligned when
                     // `data_len` is not a multiple of 8, as the receiver expects: it polls it with unaligned reads).
-                    unsafe { magic_data.put_unmanaged::<u64>(ready.msg_hash as u64, dst, 0) };
+                    unsafe { magic_data.put_unmanaged::<u64>(done, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     return;
@@ -1111,7 +1118,10 @@ impl CQPut {
                                     // alive. The sender's NIC writes it remotely; the flush/yield calls in the loop keep this read in the loop.
                                     let val =
                                         unsafe { (done_flag_addr as *const u64).read_unaligned() };
-                                    if val == magic {
+                                    // SAFETY: `ser_data` keeps the `size` data bytes at `data_addr` alive (see the flag read above).
+                                    if unsafe {
+                                        flag_check::done_ok(val, cmd.msg_hash, data_addr, size)
+                                    } {
                                         break;
                                     }
                                     if timer.elapsed().as_secs_f64() > 10.0 {

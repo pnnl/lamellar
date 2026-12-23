@@ -39,6 +39,131 @@ const EAGER_DATA_SIZE: usize = 4096;
 const EAGER_RING_SIZE: usize = 8;
 const EAGER_SLOT_SIZE: usize = EAGER_DATA_SIZE + std::mem::size_of::<u64>();
 
+/// The magic word that ends an eager slot (UCX-STAB1): the message length (bits 0-15), the low 16 bits of the
+/// sender's ring sequence number (bits 16-31) and a checksum of the message bytes (bits 32-63). The receiver takes a
+/// slot only when the sequence is the one it expects next and the slot's bytes match the checksum. The flag alone
+/// cannot guarantee that: under PCIe relaxed ordering a completed put's data can become visible after a later flag,
+/// and a slot can show an older round's flag again, and either way the receiver would run a stale message (a stale
+/// AM reply takes back a request's reference twice: use-after-free in `send_data_to_user_handle`).
+pub(crate) mod flag_check {
+    /// A fast non-cryptographic checksum; it only has to tell a slot's current message from an older or partial one.
+    #[inline]
+    pub(crate) fn checksum(data: &[u8]) -> u32 {
+        const K: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut h = K ^ data.len() as u64;
+        let (words, rest) = data.as_chunks::<8>();
+        for w in words {
+            h = (h ^ u64::from_le_bytes(*w)).wrapping_mul(K).rotate_left(29);
+        }
+        if !rest.is_empty() {
+            let mut w = [0u8; 8];
+            w[..rest.len()].copy_from_slice(rest);
+            h = (h ^ u64::from_le_bytes(w)).wrapping_mul(K).rotate_left(29);
+        }
+        ((h >> 32) ^ h) as u32
+    }
+
+    /// The magic word for message number `seq` (of its sender's ring to this receiver) with bytes `data`.
+    #[inline]
+    pub(crate) fn encode(seq: usize, data: &[u8]) -> u64 {
+        debug_assert!(!data.is_empty() && data.len() < 1 << 16);
+        data.len() as u64 | ((seq as u64 & 0xffff) << 16) | ((checksum(data) as u64) << 32)
+    }
+
+    /// The message length a magic word carries.
+    #[inline]
+    pub(crate) fn len(m: u64) -> usize {
+        (m & 0xffff) as usize
+    }
+
+    /// Whether magic word `m` belongs to message number `seq`.
+    #[inline]
+    pub(crate) fn is_seq(m: u64, seq: usize) -> bool {
+        (m >> 16) & 0xffff == seq as u64 & 0xffff
+    }
+
+    /// The done word of a put-queue message (`command_queues_put*`): the low 32 bits of its `msg_hash` and the
+    /// (never zero) checksum of its bytes. The receiver zeroes the word before its Ready, so a done word that matches
+    /// also proves the data in front of it is this message's, complete.
+    #[inline]
+    pub(crate) fn done_word(msg_hash: usize, data: &[u8]) -> u64 {
+        (msg_hash as u64 & 0xffff_ffff) | (((checksum(data) | 1) as u64) << 32)
+    }
+
+    /// Whether `val`, read from the done word after the `len` bytes at `data`, completes message `msg_hash`.
+    ///
+    /// # Safety
+    /// `data` must be valid for reads of `len` bytes.
+    #[inline]
+    pub(crate) unsafe fn done_ok(val: u64, msg_hash: usize, data: usize, len: usize) -> bool {
+        if val & 0xffff_ffff != msg_hash as u64 & 0xffff_ffff {
+            return false;
+        }
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        // SAFETY: the caller guarantees `data` is readable for `len` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(data as *const u8, len) };
+        val == done_word(msg_hash, bytes)
+    }
+
+    /// Whether the `len(m)` bytes at `data` match the checksum in `m`.
+    ///
+    /// # Safety
+    /// `data` must be valid for reads of `len(m)` bytes.
+    #[inline]
+    pub(crate) unsafe fn data_ok(m: u64, data: usize) -> bool {
+        // SAFETY: the caller guarantees `data` is readable for `len(m)` bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(data as *const u8, len(m)) };
+        (m >> 32) as u32 == checksum(bytes)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::checksum;
+
+        /// The `chunks_exact` form `checksum` had before the `as_chunks` rewrite; the value must not change.
+        fn checksum_chunks_exact(data: &[u8]) -> u32 {
+            const K: u64 = 0x9E37_79B9_7F4A_7C15;
+            let mut h = K ^ data.len() as u64;
+            let mut words = data.chunks_exact(8);
+            for w in &mut words {
+                let w = u64::from_le_bytes(w.try_into().expect("8-byte chunk"));
+                h = (h ^ w).wrapping_mul(K).rotate_left(29);
+            }
+            let rest = words.remainder();
+            if !rest.is_empty() {
+                let mut w = [0u8; 8];
+                w[..rest.len()].copy_from_slice(rest);
+                h = (h ^ u64::from_le_bytes(w)).wrapping_mul(K).rotate_left(29);
+            }
+            ((h >> 32) ^ h) as u32
+        }
+
+        #[test]
+        fn checksum_matches_chunks_exact_form() {
+            let buf: Vec<u8> = (0..70_000u32)
+                .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+                .collect();
+            let lens = (0..=33).chain([63, 64, 65, 1000, 4095, 4096, 4097, 65_535, 70_000]);
+            for len in lens {
+                for off in [0, 1, 7] {
+                    let d = &buf[off..off + len.min(buf.len() - off)];
+                    assert_eq!(
+                        checksum(d),
+                        checksum_chunks_exact(d),
+                        "len {} off {off}",
+                        d.len()
+                    );
+                }
+            }
+            // Fixed values (from an independent model of the hash), so a change to both forms is caught too.
+            assert_eq!(checksum(&[]), 0xe17d_05ac);
+            assert_eq!(checksum(b"lamellar"), 0xa711_31ff);
+            let seq: Vec<u8> = (0..33).collect();
+            assert_eq!(checksum(&seq), 0x2a9b_6019);
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct CmdMsg {
@@ -709,7 +834,8 @@ impl InnerCQ {
         ser_data
     }
 
-    // Try to claim an eager ring slot for dst. Returns slot index on success, None if ring is full.
+    // Try to claim an eager ring slot for dst. Returns the claimed sequence number (slot `seq % EAGER_RING_SIZE`) on
+    // success, None if the ring is full.
     fn try_claim_eager_slot(&self, dst: usize) -> Option<usize> {
         loop {
             let head = self.eager_send_head[dst].load(Ordering::Acquire);
@@ -726,15 +852,17 @@ impl InnerCQ {
                 .compare_exchange(head, head + 1, Ordering::SeqCst, Ordering::Relaxed)
                 .is_ok()
             {
-                return Some(head % EAGER_RING_SIZE);
+                return Some(head);
             }
         }
     }
 
     // Eager send: PUT data into dst's ring slot, then PUT size as magic terminator.
     // Uses eager_recv_comm_alloc whose remote_keys[dst].addr is dst's actual recv ring VA.
-    async fn send_eager(&self, data: CommSlice<u8>, dst: usize, slot_idx: usize) {
+    async fn send_eager(&self, data: CommSlice<u8>, dst: usize, seq: usize) {
         let size = data.len();
+        let slot_idx = seq % EAGER_RING_SIZE;
+        let magic = flag_check::encode(seq, &data);
         let byte_offset = (self.my_pe * EAGER_RING_SIZE + slot_idx) * EAGER_SLOT_SIZE;
 
         let dst_data = self
@@ -753,20 +881,22 @@ impl InnerCQ {
                 .put_buffer::<u8>(&self.scheduler, None, data, dst, 0)
                 .await
         };
-        // The awaited put above is flushed (remotely complete) before this flag write is issued; that, not
-        // RDMA write ordering, is what guarantees the data is in place before the receiver can see the flag.
-        // Separate writes may travel on different queue pairs/workers and are not ordered with each other.
+        // The awaited put above is flushed (remotely complete) before this flag write is issued, but under PCIe
+        // relaxed ordering that does not make the data visible before the flag; the receiver checks the magic's
+        // sequence number and checksum before it takes the slot (see `flag_check`).
         // SAFETY: `dst_magic` is the `u64` magic word after the data of this PE's reserved ring slot in `dst`'s eager
         // ring (range asserted by `comm_slice_at_byte_offset`); `dst` polls it, and the by-value put needs no alignment.
-        unsafe { dst_magic.put_unmanaged::<u64>(size as u64, dst, 0) };
+        unsafe { dst_magic.put_unmanaged::<u64>(magic, dst, 0) };
 
         stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
         stats!(self.sent_cnt.fetch_add(1, Ordering::SeqCst));
     }
 
     // Eager send for Vec<u8>: stage into registered memory then PUT, or PUT directly.
-    async fn send_eager_vec(&self, data: Vec<u8>, dst: usize, slot_idx: usize) {
+    async fn send_eager_vec(&self, data: Vec<u8>, dst: usize, seq: usize) {
         let size = data.len();
+        let slot_idx = seq % EAGER_RING_SIZE;
+        let magic = flag_check::encode(seq, &data);
         let byte_offset = (self.my_pe * EAGER_RING_SIZE + slot_idx) * EAGER_SLOT_SIZE;
 
         let dst_data = self
@@ -794,7 +924,7 @@ impl InnerCQ {
         }
         // SAFETY: `dst_magic` is the `u64` magic word after the data of this PE's reserved ring slot in `dst`'s eager
         // ring (range asserted by `comm_slice_at_byte_offset`); `dst` polls it, and the by-value put needs no alignment.
-        unsafe { dst_magic.put_unmanaged::<u64>(size as u64, dst, 0) };
+        unsafe { dst_magic.put_unmanaged::<u64>(magic, dst, 0) };
 
         stats!(PE_SENDS[1][dst].fetch_add(1, Ordering::SeqCst));
         stats!(self.sent_cnt.fetch_add(1, Ordering::SeqCst));
@@ -957,10 +1087,10 @@ impl CQGetEager {
     pub(crate) async fn send_data(&self, data: SerializedData, dst: usize) {
         if data.len() > 0
             && data.len() <= EAGER_DATA_SIZE
-            && let Some(slot_idx) = self.cq.try_claim_eager_slot(dst)
+            && let Some(seq) = self.cq.try_claim_eager_slot(dst)
         {
             self.cq
-                .send_eager(data.ser_data_bytes.clone(), dst, slot_idx)
+                .send_eager(data.ser_data_bytes.clone(), dst, seq)
                 .await;
             // send_eager awaits the PUT — data is safe to drop here, no Free ack needed
             return;
@@ -981,9 +1111,9 @@ impl CQGetEager {
         );
         if !vec_data.is_empty()
             && vec_data.len() <= EAGER_DATA_SIZE
-            && let Some(slot_idx) = self.cq.try_claim_eager_slot(dst)
+            && let Some(seq) = self.cq.try_claim_eager_slot(dst)
         {
-            self.cq.send_eager_vec(vec_data, dst, slot_idx).await;
+            self.cq.send_eager_vec(vec_data, dst, seq).await;
             return;
         }
         // Rendezvous fallback: copy into registered memory and send via GET.
@@ -1128,49 +1258,53 @@ impl CQGetEager {
                         // receive ring `InnerCQ` owns; its magic word, at `EAGER_DATA_SIZE` (a multiple of 8) into the slot, is aligned.
                         // `src` writes it remotely, hence the volatile read.
                         let magic = unsafe { (magic_addr as *const u64).read_volatile() };
-                        if magic != 0 {
-                            // The flag is the sender's last write, so the slot data is in place; the fence
-                            // keeps the reads of that data from being ordered before this read.
+                        // The slot is taken only when its magic carries the expected sequence number and the data
+                        // matches the magic's checksum (see `flag_check`); otherwise it is polled again later.
+                        if magic != 0 && flag_check::is_seq(magic, head) {
+                            // the fence keeps the reads of the data from being ordered before the flag's read
                             std::sync::atomic::fence(Ordering::Acquire);
-                            let size = magic as usize;
+                            let size = flag_check::len(magic);
                             // the size comes from the peer: never copy past the slot
                             assert!(
                                 size <= EAGER_DATA_SIZE,
                                 "eager message of {size} bytes from PE {src} exceeds its slot"
                             );
                             let data_addr = self.cq.eager_recv_alloc_addr + byte_offset;
-
-                            // Allocate output SerializedData and copy from ring slot.
-                            let ser_data = loop {
-                                match self.cq.comm.new_serialized_data(size) {
-                                    Ok(sd) => break sd,
-                                    Err(_) => {
-                                        self.cq.send_alloc(size).await;
-                                        self.cq.comm.thread_flush();
-                                        crate::utils::yield_now().await;
+                            // SAFETY: `data_addr` is the start of the slot's `EAGER_DATA_SIZE` data bytes in the receive ring, and
+                            // `size <= EAGER_DATA_SIZE` (asserted).
+                            if unsafe { flag_check::data_ok(magic, data_addr) } {
+                                // Allocate output SerializedData and copy from ring slot.
+                                let ser_data = loop {
+                                    match self.cq.comm.new_serialized_data(size) {
+                                        Ok(sd) => break sd,
+                                        Err(_) => {
+                                            self.cq.send_alloc(size).await;
+                                            self.cq.comm.thread_flush();
+                                            crate::utils::yield_now().await;
+                                        }
                                     }
+                                };
+                                // SAFETY: the slot data is `size <= EAGER_DATA_SIZE` bytes at `data_addr` (asserted), in place since the magic was
+                                // seen (fence above); `ser_data` is a fresh `size`-byte allocation, so it is valid for the writes and disjoint.
+                                unsafe {
+                                    std::ptr::copy_nonoverlapping(
+                                        data_addr as *const u8,
+                                        ser_data.ser_data_bytes.usize_addr() as *mut u8,
+                                        size,
+                                    );
                                 }
-                            };
-                            // SAFETY: the slot data is `size <= EAGER_DATA_SIZE` bytes at `data_addr` (asserted), in place since the magic was
-                            // seen (fence above); `ser_data` is a fresh `size`-byte allocation, so it is valid for the writes and disjoint.
-                            unsafe {
-                                std::ptr::copy_nonoverlapping(
-                                    data_addr as *const u8,
-                                    ser_data.ser_data_bytes.usize_addr() as *mut u8,
-                                    size,
-                                );
+                                // Zero the magic field so the slot can be reused.
+                                // SAFETY: the magic word read above (in bounds, aligned); `src` does not reuse the slot until our ack.
+                                unsafe { (magic_addr as *mut u64).write_volatile(0u64) };
+                                self.cq.eager_recv_head[src].fetch_add(1, Ordering::SeqCst);
+                                let processed = self.cq.eager_recv_processed[src]
+                                    .fetch_add(1, Ordering::SeqCst)
+                                    + 1;
+                                self.cq.send_eager_ack(src, processed);
+                                stats!(self.cq.recv_cnt.fetch_add(1, Ordering::SeqCst));
+                                stats!(PE_RECVS[1][src].fetch_add(1, Ordering::SeqCst));
+                                self.scheduler.submit_remote_am(ser_data, &lamellae);
                             }
-                            // Zero the magic field so the slot can be reused.
-                            // SAFETY: the magic word read above (in bounds, aligned); `src` does not reuse the slot until our ack.
-                            unsafe { (magic_addr as *mut u64).write_volatile(0u64) };
-                            self.cq.eager_recv_head[src].fetch_add(1, Ordering::SeqCst);
-                            let processed = self.cq.eager_recv_processed[src]
-                                .fetch_add(1, Ordering::SeqCst)
-                                + 1;
-                            self.cq.send_eager_ack(src, processed);
-                            stats!(self.cq.recv_cnt.fetch_add(1, Ordering::SeqCst));
-                            stats!(PE_RECVS[1][src].fetch_add(1, Ordering::SeqCst));
-                            self.scheduler.submit_remote_am(ser_data, &lamellae);
                         }
                     }
 
