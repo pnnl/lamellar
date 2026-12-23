@@ -1,7 +1,9 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 use crate::AmHandle;
 use crate::active_messaging::LamellarArcAm;
-use crate::array::native_atomic::operations::{DirectOpResult, direct_single_op};
+use crate::array::native_atomic::operations::{
+    DirectOpResult, direct_single_op, is_native_atomic_type,
+};
 use crate::array::operations::handle::*;
 use crate::array::operations::*;
 use crate::array::scalar_impls::{
@@ -1242,6 +1244,7 @@ impl<T: Dist> UnsafeArray<T> {
     /// other array type, element, backend or configuration, and with `LAMELLAR_ATOMIC_ARRAY_DIRECT=off`: those use the AM.
     fn direct_elem(&self, byte_array: &LamellarByteArray, index: usize) -> Option<*mut T> {
         if !matches!(byte_array, LamellarByteArray::NativeAtomicArray(_))
+            || !is_native_atomic_type::<T>()
             || !crate::env_var::atomic_array_direct()
         {
             return None;

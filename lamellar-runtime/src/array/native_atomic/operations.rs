@@ -1076,6 +1076,26 @@ fn direct_single_op_on<T: Dist, A: NativeAtomicOps<T, A>>(
     }
 }
 
+/// Whether `T` is one of the integer types [`direct_single_op`] handles (those of `NATIVE_ATOMICS`).
+#[inline]
+pub(crate) fn is_native_atomic_type<T: 'static>() -> bool {
+    use std::any::TypeId;
+    let t = TypeId::of::<T>();
+    [
+        TypeId::of::<u8>(),
+        TypeId::of::<u16>(),
+        TypeId::of::<u32>(),
+        TypeId::of::<u64>(),
+        TypeId::of::<usize>(),
+        TypeId::of::<i8>(),
+        TypeId::of::<i16>(),
+        TypeId::of::<i32>(),
+        TypeId::of::<i64>(),
+        TypeId::of::<isize>(),
+    ]
+    .contains(&t)
+}
+
 /// PERF-ATOM2: applies one array operation to the element of a native-atomic array at `elem`, with the same CPU atomic
 /// (`NativeAtomicOps`) that the owning PE's operation AM applies, so it is coherent with the owner's local accessors
 /// and with every other PE's operations. Used when `elem` is this PE's own element, or a same-node PE's element mapped
