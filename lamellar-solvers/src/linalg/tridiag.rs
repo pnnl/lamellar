@@ -231,6 +231,20 @@ pub(crate) struct SteqrStats {
 pub(crate) fn steqr(
     d: &mut [f64],
     e: &mut [f64],
+    z: Option<&mut [f64]>,
+    max_sweeps: u64,
+) -> Result<SteqrStats, TridiagError> {
+    // two specialised copies, so that the values-only sweeps carry no test for the vectors
+    match z {
+        Some(z) => steqr_impl(d, e, Some(z), max_sweeps),
+        None => steqr_impl(d, e, None, max_sweeps),
+    }
+}
+
+#[inline(always)]
+fn steqr_impl(
+    d: &mut [f64],
+    e: &mut [f64],
     mut z: Option<&mut [f64]>,
     max_sweeps: u64,
 ) -> Result<SteqrStats, TridiagError> {
