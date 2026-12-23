@@ -199,14 +199,8 @@ pub fn run(comm: &mut TeamComm, args: &[String]) -> R<()> {
     if n > u32::MAX as u64 {
         return Err("grid too large for u32 columns".into());
     }
-    let threads: usize = std::env::var("S1_RAYON_THREADS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build_global()
-        .map_err(e2s)?;
+    let threads = crate::pool::threads("S1_RAYON_THREADS");
+    crate::pool::check(threads)?;
     let m = match method {
         "chfsi" => Method::ChFsi(ChFsiOpts::new()),
         "lobpcg" => Method::Lobpcg(

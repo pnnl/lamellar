@@ -5,6 +5,12 @@
 **Experimental.** lamellar-solvers ships with the Lamellar 0.9.x repository and release tag as an experimental
 preview. Its API may still change, and it is not published on crates.io until the API is final.
 
+### Rayon pool affinity (RAYON-AFF1)
+
+- **The `solvers-dist` drivers build their rayon pool before the world**, so its threads keep the PE's cores instead
+  of the one core the world builder pins the main thread to (1.9-3.2x on dense kernels at 16 PEs per node). The
+  README's new section on threads per PE states the rule and the recommended PE shapes.
+
 ### Faster default all-reduce (S1-PERF-GRAM1)
 
 - **`TeamComm`'s default all-reduce changed; the results are bitwise the same.** `CommOpts::default()` (and so
