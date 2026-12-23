@@ -6,7 +6,7 @@ use crate::array::operations::*;
 use crate::array::scalar_impls::{
     PackedIdxVal, PackedIndicies, ScalarMultiIdxMultiValAm, ScalarMultiIdxMultiValAmReturn,
     ScalarMultiIdxSingleValAm, ScalarMultiIdxSingleValAmReturn, ScalarSingleIdxMultiValAm,
-    ScalarSingleIdxMultiValAmReturn, ScalarValBuf,
+    ScalarSingleIdxMultiValAmReturn, ScalarSingleOpAmReturn, ScalarValBuf,
 };
 use crate::array::r#unsafe::UnsafeArray;
 use crate::array::{AmDist, Dist, LamellarArray, LamellarByteArray, ScalarType};
@@ -460,6 +460,11 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         if let LamellarByteArray::NetworkAtomicArray(_) = &byte_array {
             crate::array::network_atomic::operations::check_network_atomic_cmd(self, &op);
         }
+        if i_len == 1 && ScalarType::get_type::<T>().is_some() {
+            let operand = self.load_operand_bytes();
+            let req = self.single_op_inline(byte_array.clone(), &operand, indices[0].first(), op);
+            return ArrayFetchBatchOpHandle::new_inline(byte_array, req);
+        }
         let res: VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)> = if i_len == 0 {
             VecDeque::new()
         } else {
@@ -615,6 +620,15 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             }
             IndexType::Static => std::mem::size_of::<usize>(),
         };
+        if v_len == 1 && i_len == 1 && ScalarType::get_type::<T>().is_some() {
+            let val = vals[0].first();
+            // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
+            let val_bytes = unsafe {
+                std::slice::from_raw_parts((&raw const val).cast::<u8>(), std::mem::size_of::<T>())
+            };
+            let req = self.single_op_inline(byte_array.clone(), val_bytes, indices[0].first(), op);
+            return ArrayFetchBatchOpHandle::new_inline(byte_array, req);
+        }
         let res: VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)> =
             if v_len == 1 && i_len == 1 {
                 //one to one
@@ -691,6 +705,15 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             IndexType::Static => std::mem::size_of::<usize>(),
         };
 
+        if v_len == 1 && i_len == 1 && ScalarType::get_type::<T>().is_some() {
+            let val = vals[0].first();
+            // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
+            let val_bytes = unsafe {
+                std::slice::from_raw_parts((&raw const val).cast::<u8>(), std::mem::size_of::<T>())
+            };
+            let req = self.single_op_inline(byte_array.clone(), val_bytes, indices[0].first(), op);
+            return ArrayResultBatchOpHandle::new_inline(byte_array, req);
+        }
         let res: VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)> =
             if v_len == 1 && i_len == 1 {
                 //one to one
@@ -1166,6 +1189,46 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         let mut res = VecDeque::new();
         res.push_back((req, res_buff));
         res
+    }
+}
+
+impl<T: Dist> UnsafeArray<T> {
+    /// One value-returning operation on one element of a scalar element type (PERF-ATOM2): the (index, value) pair goes
+    /// in the AM and the result comes back in its reply (`ScalarSingleOpAmReturn`). Before, a single op went through the
+    /// batch path, whose reply is a result region on the owner that the requester reads with an RDMA get and then
+    /// releases with one more message.
+    fn single_op_inline(
+        &self,
+        byte_array: LamellarByteArray,
+        val_bytes: &[u8],
+        index: usize,
+        op: ArrayOpCmd<T>,
+    ) -> AmHandle<Vec<u8>> {
+        let (pe, local_index) = match self.pe_and_offset_for_global_index(index) {
+            Some((pe, local_index)) => (pe, local_index),
+            None => panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            ),
+        };
+        let (scalar_type, opt) = ScalarType::get_type::<T>()
+            .expect("single_op_inline is only used for scalar element types");
+        let index_size = std::mem::size_of::<usize>();
+        let mut idx_val = PackedIdxVal::new_with_capacity::<T>(index_size, 1);
+        idx_val.push_bytes(local_index, val_bytes);
+        let am: LamellarArcAm = Arc::new(ScalarSingleOpAmReturn {
+            array: byte_array,
+            idx_val: idx_val.into_bytes(),
+            idx_size: index_size,
+            scalar_type,
+            opt,
+            op: op.into(),
+        });
+        self.inner.data.team.exec_arc_am_pe::<Vec<u8>>(
+            pe,
+            am,
+            Some(self.inner.data.array_counters.clone()),
+        )
     }
 }
 

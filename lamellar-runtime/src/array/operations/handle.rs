@@ -1,10 +1,12 @@
 use crate::{
     AmHandle, Dist, RdmaHandle,
+    array::operations::scalar_impls::single_op_result,
     array::{AmDist, LamellarByteArray},
     lamellae::{
         AtomicCompareExchangeOpHandle, AtomicFetchOpHandle, AtomicOpHandle, RdmaGetHandle, Remote,
         comm::already_completed,
     },
+    lamellar_request::LamellarRequest,
     memregion::one_sided::OneSidedMemoryRegion,
     scheduler::LamellarTask,
     warnings::RuntimeWarning,
@@ -323,6 +325,8 @@ pub(crate) enum FetchOpState<R: Remote> {
     // Req(#[pin] AmHandle<Vec<R>>),
     // ByteReq(#[pin] AmHandle<Vec<u8>>),
     OneSidedMemoryRegionReq(#[pin] AmHandle<OneSidedMemoryRegion<u8>>),
+    /// PERF-ATOM2: a single op on a scalar element type, whose reply carries the result (`ScalarSingleOpAmReturn`)
+    Inline(#[pin] AmHandle<Vec<u8>>),
     Rdma(#[pin] RdmaGetHandle<R>, Option<OneSidedMemoryRegion<u8>>),
     Network(#[pin] AtomicFetchOpHandle<R>),
     AmLaunched(#[pin] LamellarTask<Vec<R>>),
@@ -362,6 +366,11 @@ impl<R: Dist> ArrayFetchOpHandle<R> {
             // }
             FetchOpState::OneSidedMemoryRegionReq(op_handle) => {
                 self.state = FetchOpState::OneSidedMemoryRegionLaunched(op_handle.spawn());
+                self.array.team().spawn(self)
+            }
+            FetchOpState::Inline(mut op_handle) => {
+                op_handle.launch();
+                self.state = FetchOpState::Inline(op_handle);
                 self.array.team().spawn(self)
             }
             FetchOpState::Rdma(op_handle, mem_region) => {
@@ -418,6 +427,9 @@ impl<R: Dist> ArrayFetchOpHandle<R> {
                 data
             }
             FetchOpState::Network(op_handle) => op_handle.block(),
+            FetchOpState::Inline(req) => single_op_result::<R>(req.block())
+                .pop()
+                .expect("should have a single result"),
             FetchOpState::AmLaunched(req) => {
                 req.block().pop().expect("should have a single request")
             }
@@ -466,6 +478,14 @@ impl<R: Dist> Future for ArrayFetchOpHandle<R> {
             }
             FetchOpStateProj::Rdma(req, _mem_region) => req.poll(cx),
             FetchOpStateProj::Network(req) => req.poll(cx),
+            FetchOpStateProj::Inline(req) => {
+                let bytes = ready!(req.poll(cx));
+                Poll::Ready(
+                    single_op_result::<R>(bytes)
+                        .pop()
+                        .expect("should have a single result"),
+                )
+            }
             FetchOpStateProj::AmLaunched(req) => {
                 let mut result = ready!(req.poll(cx));
                 Poll::Ready(result.pop().unwrap())
@@ -512,6 +532,8 @@ pub(crate) enum FetchBatchOpState<R: AmDist + Dist> {
     // Reqs(VecDeque<(AmHandle<Vec<R>>, Vec<usize>)>),
     // ByteReqs(VecDeque<(AmHandle<Vec<u8>>, Vec<usize>)>),
     OneSidedMemoryRegionReqs(VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)>),
+    /// PERF-ATOM2: one op on one element of a scalar element type, whose reply carries the result
+    Inline(AmHandle<Vec<u8>>),
     Launched(VecDeque<(LamellarTask<Vec<R>>, Vec<usize>)>),
     // ByteLaunched(VecDeque<(LamellarTask<Vec<u8>>, Vec<usize>)>),
     OneSidedMemoryRegionLaunched(
@@ -543,6 +565,12 @@ impl<R: AmDist + Dist> PinnedDrop for ArrayFetchBatchOpHandle<R> {
             //     RuntimeWarning::enable_warnings();
             //     RuntimeWarning::DroppedHandle("an ArrayFetchBatchOpHandle").print();
             // }
+            FetchBatchOpState::Inline(req) if req.am.is_some() => {
+                RuntimeWarning::disable_warnings();
+                *this.state = FetchBatchOpState::Done;
+                RuntimeWarning::enable_warnings();
+                RuntimeWarning::DroppedHandle("an ArrayFetchBatchOpHandle").print();
+            }
             FetchBatchOpState::OneSidedMemoryRegionReqs(reqs) => {
                 RuntimeWarning::disable_warnings();
                 for _ in reqs.drain(0..) {}
@@ -590,6 +618,10 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
             //     self.state = FetchBatchOpState::ByteLaunched(launched);
             //     self.array.team().spawn(self)
             // }
+            FetchBatchOpState::Inline(req) => {
+                req.launch();
+                self.array.team().spawn(self)
+            }
             FetchBatchOpState::OneSidedMemoryRegionReqs(reqs) => {
                 let launched = reqs
                     .drain(..)
@@ -647,6 +679,10 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
             //     self.state = FetchBatchOpState::ByteLaunched(launched);
             //     self.array.team().block_on(self)
             // }
+            FetchBatchOpState::Inline(req) => {
+                req.launch();
+                self.array.team().block_on(self)
+            }
             FetchBatchOpState::OneSidedMemoryRegionReqs(reqs) => {
                 let launched = reqs
                     .drain(..)
@@ -670,7 +706,19 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
 
 impl<R: Dist> From<ArrayFetchBatchOpHandle<R>> for ArrayFetchOpHandle<R> {
     fn from(mut req: ArrayFetchBatchOpHandle<R>) -> Self {
+        if let FetchBatchOpState::Inline(_) = req.state {
+            let FetchBatchOpState::Inline(am) =
+                std::mem::replace(&mut req.state, FetchBatchOpState::Launched(VecDeque::new()))
+            else {
+                unreachable!()
+            };
+            return Self {
+                array: req.array.clone(),
+                state: FetchOpState::Inline(am),
+            };
+        }
         let handle = match &mut req.state {
+            FetchBatchOpState::Inline(_) => unreachable!("taken above"),
             FetchBatchOpState::Done => already_completed("ArrayFetchBatchOpHandle"),
             // FetchBatchOpState::Reqs(reqs) => Self {
             //     array: req.array.clone(),
@@ -739,6 +787,16 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
         }
     }
 
+    /// PERF-ATOM2: the handle of one op on one element of a scalar element type (see `UnsafeArray::single_op_inline`).
+    pub(crate) fn new_inline(array: LamellarByteArray, req: AmHandle<Vec<u8>>) -> Self {
+        Self {
+            array,
+            state: FetchBatchOpState::Inline(req),
+            results: vec![MaybeUninit::uninit()],
+            filled: 0,
+        }
+    }
+
     /// A handle whose results are already known (LI-07: a `batch_load` of local elements only). It goes through the
     /// same states as a launched batch with no requests left, so `block`, `spawn`, `.await` and dropping it unpolled
     /// (the dropped-handle warning) behave as for any other batch handle.
@@ -793,6 +851,13 @@ impl<R: AmDist + Dist> Future for ArrayFetchBatchOpHandle<R> {
             //     cx.waker().wake_by_ref();
             //     return Poll::Pending;
             // }
+            FetchBatchOpState::Inline(req) => {
+                let bytes = ready!(Future::poll(Pin::new(req), cx));
+                for (idx, val) in single_op_result(bytes).into_iter().enumerate() {
+                    this.results[idx].write(val);
+                    *this.filled += 1;
+                }
+            }
             FetchBatchOpState::OneSidedMemoryRegionReqs(reqs) => {
                 let launched = reqs
                     .drain(..)
@@ -921,6 +986,8 @@ pub(crate) enum ResultOpState<R: Remote + PartialEq> {
     // Req(AmHandle<Vec<Result<R, R>>>),
     // ByteReq(AmHandle<Vec<u8>>),
     OneSidedMemoryRegionReq(#[pin] AmHandle<OneSidedMemoryRegion<u8>>),
+    /// PERF-ATOM2: a single op on a scalar element type, whose reply carries the result (`ScalarSingleOpAmReturn`)
+    Inline(#[pin] AmHandle<Vec<u8>>),
     Rdma(
         #[pin] RdmaGetHandle<Result<R, R>>,
         Option<OneSidedMemoryRegion<u8>>,
@@ -963,6 +1030,11 @@ impl<R: Dist + PartialEq> ArrayResultOpHandle<R> {
             // }
             ResultOpState::OneSidedMemoryRegionReq(op_handle) => {
                 self.state = ResultOpState::OneSidedMemoryRegionLaunched(op_handle.spawn());
+                self.array.team().spawn(self)
+            }
+            ResultOpState::Inline(mut op_handle) => {
+                op_handle.launch();
+                self.state = ResultOpState::Inline(op_handle);
                 self.array.team().spawn(self)
             }
             ResultOpState::Rdma(op_handle, mem_region) => {
@@ -1016,6 +1088,9 @@ impl<R: Dist + PartialEq> ArrayResultOpHandle<R> {
                 data
             }
             ResultOpState::Network(handle) => handle.block(),
+            ResultOpState::Inline(req) => single_op_result::<Result<R, R>>(req.block())
+                .pop()
+                .expect("should have a single result"),
             ResultOpState::Launched(ref _req) => self.array.team().block_on(self),
             // ResultOpState::ByteLaunched(ref _req) => {
             //     self.array.team().block_on(self)
@@ -1060,6 +1135,14 @@ impl<R: Dist + PartialEq> Future for ArrayResultOpHandle<R> {
             }
             ResultOpStateProj::Rdma(req, _mem_region) => req.poll(cx),
             ResultOpStateProj::Network(req) => req.poll(cx),
+            ResultOpStateProj::Inline(req) => {
+                let bytes = ready!(req.poll(cx));
+                Poll::Ready(
+                    single_op_result::<Result<R, R>>(bytes)
+                        .pop()
+                        .expect("should have a single result"),
+                )
+            }
             ResultOpStateProj::Launched(req) => {
                 let mut res = ready!(req.poll(cx));
                 Poll::Ready(res.pop().expect("should have a single request"))
@@ -1108,6 +1191,8 @@ pub(crate) enum BatchResultOpState<R> {
     // Reqs(VecDeque<(AmHandle<Vec<Result<R, R>>>, Vec<usize>)>),
     // ByteReqs(VecDeque<(AmHandle<Vec<u8>>, Vec<usize>)>),
     OneSidedMemoryRegionReqs(VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)>),
+    /// PERF-ATOM2: one op on one element of a scalar element type, whose reply carries the result
+    Inline(AmHandle<Vec<u8>>),
     Launched(VecDeque<(LamellarTask<Vec<Result<R, R>>>, Vec<usize>)>),
     // ByteLaunched(VecDeque<(LamellarTask<Vec<u8>>, Vec<usize>)>),
     OneSidedMemoryRegionLaunched(
@@ -1139,6 +1224,12 @@ impl<R: AmDist> PinnedDrop for ArrayResultBatchOpHandle<R> {
             //     RuntimeWarning::enable_warnings();
             //     RuntimeWarning::DroppedHandle("an ArrayResultBatchOpHandle").print();
             // }
+            BatchResultOpState::Inline(req) if req.am.is_some() => {
+                RuntimeWarning::disable_warnings();
+                *this.state = BatchResultOpState::Done;
+                RuntimeWarning::enable_warnings();
+                RuntimeWarning::DroppedHandle("an ArrayResultBatchOpHandle").print();
+            }
             BatchResultOpState::OneSidedMemoryRegionReqs(reqs) => {
                 RuntimeWarning::disable_warnings();
                 for _ in reqs.drain(0..) {}
@@ -1186,6 +1277,10 @@ impl<R: AmDist + Dist> ArrayResultBatchOpHandle<R> {
             //     self.state = BatchResultOpState::ByteLaunched(launched);
             //     self.array.team().spawn(self)
             // }
+            BatchResultOpState::Inline(req) => {
+                req.launch();
+                self.array.team().spawn(self)
+            }
             BatchResultOpState::OneSidedMemoryRegionReqs(reqs) => {
                 let launched = reqs
                     .drain(..)
@@ -1242,6 +1337,10 @@ impl<R: AmDist + Dist> ArrayResultBatchOpHandle<R> {
             //     self.state = BatchResultOpState::ByteLaunched(launched);
             //     self.array.team().block_on(self)
             // }
+            BatchResultOpState::Inline(req) => {
+                req.launch();
+                self.array.team().block_on(self)
+            }
             BatchResultOpState::OneSidedMemoryRegionReqs(reqs) => {
                 let launched = reqs
                     .drain(..)
@@ -1266,7 +1365,20 @@ impl<R: AmDist + Dist> ArrayResultBatchOpHandle<R> {
 
 impl<R: Dist + PartialEq> From<ArrayResultBatchOpHandle<R>> for ArrayResultOpHandle<R> {
     fn from(mut req: ArrayResultBatchOpHandle<R>) -> Self {
+        if let BatchResultOpState::Inline(_) = req.state {
+            let BatchResultOpState::Inline(am) = std::mem::replace(
+                &mut req.state,
+                BatchResultOpState::Launched(VecDeque::new()),
+            ) else {
+                unreachable!()
+            };
+            return Self {
+                array: req.array.clone(),
+                state: ResultOpState::Inline(am),
+            };
+        }
         let handle = match &mut req.state {
+            BatchResultOpState::Inline(_) => unreachable!("taken above"),
             BatchResultOpState::Done => already_completed("ArrayResultBatchOpHandle"),
             // BatchResultOpState::Reqs(reqs) => Self {
             //     array: req.array.clone(),
@@ -1319,6 +1431,16 @@ impl<R: AmDist> ArrayResultBatchOpHandle<R> {
     //         results,
     //     }
     // }
+
+    /// PERF-ATOM2: the handle of one op on one element of a scalar element type (see `UnsafeArray::single_op_inline`).
+    pub(crate) fn new_inline(array: LamellarByteArray, req: AmHandle<Vec<u8>>) -> Self {
+        Self {
+            array,
+            state: BatchResultOpState::Inline(req),
+            results: vec![MaybeUninit::uninit()],
+            filled: 0,
+        }
+    }
 
     pub(crate) fn new_one_sided_memory_region(
         array: LamellarByteArray,
@@ -1376,6 +1498,13 @@ impl<R: AmDist + Dist> Future for ArrayResultBatchOpHandle<R> {
             //     cx.waker().wake_by_ref();
             //     return Poll::Pending;
             // }
+            BatchResultOpState::Inline(req) => {
+                let bytes = ready!(Future::poll(Pin::new(req), cx));
+                for (idx, val) in single_op_result(bytes).into_iter().enumerate() {
+                    this.results[idx].write(val);
+                    *this.filled += 1;
+                }
+            }
             BatchResultOpState::OneSidedMemoryRegionReqs(reqs) => {
                 let launched = reqs
                     .drain(..)
