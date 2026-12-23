@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::{error, trace};
 
 pub(crate) fn rofi_c_init(provider: &str, domain: &str) -> Result<(), &'static str> {
-    let prov_str = CString::new(provider).unwrap();
-    let domain_str = CString::new(domain).unwrap();
+    let prov_str = CString::new(provider).expect("rofi_c provider name contains a NUL byte");
+    let domain_str = CString::new(domain).expect("rofi_c domain name contains a NUL byte");
     let retval = unsafe {
         rofisys::rofi_init(prov_str.as_ptr().cast_mut(), domain_str.as_ptr().cast_mut()) as i32
     };
@@ -145,7 +145,7 @@ pub(crate) fn rofi_c_wait() -> i32 {
     // covers every put they belong to (rofi_wait completes everything posted so far), so they can be freed once it returns. Buffers
     // parked while the wait runs stay parked for the next one.
     let completed = {
-        let mut parked = PARKED.lock().unwrap();
+        let mut parked = PARKED.lock().expect("rofi_c parked-buffer mutex poisoned");
         parked.bytes = 0;
         std::mem::take(&mut parked.bufs)
     };
@@ -202,7 +202,7 @@ pub(crate) fn rofi_c_park(owner: Box<dyn Any + Send>, heap_bytes: usize) {
 pub(crate) fn rofi_c_park_pinned(owner: std::pin::Pin<Box<dyn Any + Send>>, heap_bytes: usize) {
     let cap = park_cap_bytes();
     let over_cap = {
-        let mut parked = PARKED.lock().unwrap();
+        let mut parked = PARKED.lock().expect("rofi_c parked-buffer mutex poisoned");
         parked.bufs.push(owner);
         if cap > 0 {
             parked.bytes += heap_bytes;
@@ -503,7 +503,7 @@ pub(crate) fn rofi_c_compare_atomic<T: Copy + 'static>(
 // data is a reference, user must ensure lifetime is valid until underlying put is complete, thus is unsafe
 pub(crate) unsafe fn rofi_c_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaResult {
     let src_addr = src.as_ptr().cast::<std::ffi::c_void>().cast_mut();
-    let size = src.len() * std::mem::size_of::<T>();
+    let size = std::mem::size_of_val(src);
 
     // SAFETY: src_addr/size describe the live `src` slice, which the fn contract requires to stay valid until the put completes; dst is a remote address supplied by the caller.
     let mut ret =
@@ -528,7 +528,7 @@ pub(crate) unsafe fn rofi_c_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaResu
 #[expect(dead_code)]
 pub(crate) fn rofi_c_blocking_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaResult {
     let src_addr = src.as_ptr().cast::<std::ffi::c_void>().cast_mut();
-    let size = src.len() * std::mem::size_of::<T>();
+    let size = std::mem::size_of_val(src);
     let mut ret =
         unsafe { rofisys::rofi_iput(dst as *mut std::ffi::c_void, src_addr, size, pe as u32, 0) };
     //FI_EAGAIN should this be handled here, at c-rofi_c layer, or application layer?
@@ -551,7 +551,7 @@ pub(crate) fn rofi_c_blocking_put<T>(src: &[T], dst: usize, pe: usize) -> RdmaRe
 pub(crate) unsafe fn rofi_c_get<T>(src: usize, dst: &mut [T], pe: usize) -> RdmaResult {
     let src_addr = src as *mut std::ffi::c_void;
     let dst_addr = dst.as_ptr().cast::<std::ffi::c_void>().cast_mut();
-    let size = dst.len() * std::mem::size_of::<T>();
+    let size = std::mem::size_of_val(dst);
     // SAFETY: dst_addr/size describe the live `dst` slice, which must stay valid until the get completes (fn contract); src is a remote address supplied by the caller.
     let mut ret = unsafe { rofisys::rofi_get(dst_addr, src_addr, size, pe as u32, 0) };
     while ret == -11 {
@@ -570,7 +570,7 @@ pub(crate) unsafe fn rofi_c_get<T>(src: usize, dst: &mut [T], pe: usize) -> Rdma
 pub(crate) fn rofi_c_blocking_get<T>(src: usize, dst: &mut [T], pe: usize) -> RdmaResult {
     let src_addr = src as *mut std::ffi::c_void;
     let dst_addr = dst.as_ptr().cast::<std::ffi::c_void>().cast_mut();
-    let size = dst.len() * std::mem::size_of::<T>();
+    let size = std::mem::size_of_val(dst);
     // println!(
     //     "[{:?}] ({:?}{:?}) rofi_c_iget src: {:x} dst: {:?} pe: {:?} size: {:?}",
     //     rofi_c_get_id(),
@@ -1088,12 +1088,12 @@ pub(crate) fn rofi_c_collective_avail<T: 'static>(kind: &CollectiveOpKind) -> bo
         return false;
     };
     let reduce_op = reduce.map(rofi_c_reduce_op);
-    let key = (
-        TypeId::of::<T>(),
-        op as u32,
-        reduce_op.map(|r| r as u32 + 1).unwrap_or(0),
-    );
-    if let Some(avail) = COLLECTIVE_AVAIL.lock().unwrap().get(&key) {
+    let key = (TypeId::of::<T>(), op, reduce_op.map(|r| r + 1).unwrap_or(0));
+    if let Some(avail) = COLLECTIVE_AVAIL
+        .lock()
+        .expect("rofi_c collective table mutex poisoned")
+        .get(&key)
+    {
         return *avail;
     }
     let avail = unsafe {
@@ -1103,7 +1103,10 @@ pub(crate) fn rofi_c_collective_avail<T: 'static>(kind: &CollectiveOpKind) -> bo
             reduce_op.unwrap_or(rofisys::rofi_atomic_op_t_ROFI_ATOMIC_OP_MIN),
         ) == 0
     };
-    COLLECTIVE_AVAIL.lock().unwrap().insert(key, avail);
+    COLLECTIVE_AVAIL
+        .lock()
+        .expect("rofi_c collective table mutex poisoned")
+        .insert(key, avail);
     avail
 }
 

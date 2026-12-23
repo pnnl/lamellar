@@ -398,9 +398,7 @@ impl Pmi for Pmi1 {
     /// used.
     fn get(&self, key: &str, rank: &usize) -> Result<Vec<u8>, crate::pmi::PmiError> {
         if self.ranks.len() > 1 {
-            let kvs_key = std::ffi::CString::new(format!("rlibfab-{}-{}", rank, key))
-                .unwrap()
-                .into_raw();
+            let kvs_key = std::ffi::CString::new(format!("rlibfab-{}-{}", rank, key)).unwrap();
             let mut kvs_val_len_max = 0;
             check_error!(unsafe { pmi_sys::PMI_KVS_Get_value_length_max(&mut kvs_val_len_max) });
 
@@ -409,7 +407,7 @@ impl Pmi for Pmi1 {
             check_error!(unsafe {
                 pmi_sys::PMI_KVS_Get(
                     self.kvs_name.as_ptr(),
-                    kvs_key,
+                    kvs_key.as_ptr(),
                     kvs_val.as_mut_ptr() as *mut i8,
                     kvs_val.len() as i32,
                 )
@@ -433,15 +431,14 @@ impl Pmi for Pmi1 {
     /// inserted into the KVS. For singleton runs a local store is used.
     fn put(&self, key: &str, value: &[u8]) -> Result<(), crate::pmi::PmiError> {
         if self.ranks.len() > 1 {
-            let kvs_key = std::ffi::CString::new(format!("rlibfab-{}-{}", self.my_rank, key))
-                .unwrap()
-                .into_raw();
+            let kvs_key =
+                std::ffi::CString::new(format!("rlibfab-{}-{}", self.my_rank, key)).unwrap();
             let kvs_val = self.encode(value);
 
             check_error!(unsafe {
                 pmi_sys::PMI_KVS_Put(
                     self.kvs_name.as_ptr(),
-                    kvs_key,
+                    kvs_key.as_ptr(),
                     kvs_val.as_ptr() as *const i8,
                 )
             });

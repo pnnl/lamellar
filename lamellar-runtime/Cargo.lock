@@ -1137,8 +1137,6 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 [[package]]
 name = "pmi"
 version = "0.1.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "956af0a652a1d86e829c6aa600e73083d6b18b47d64540e8aaa8af41e8194749"
 dependencies = [
  "libc",
  "pmi-sys",

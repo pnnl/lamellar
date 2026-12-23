@@ -1840,21 +1840,33 @@ impl OptOfi {
             // for), in the requested domain if one was given.
             let mut curr_info = info;
             while !curr_info.is_null() {
-                if !std::ffi::CStr::from_ptr((*curr_info).fabric_attr.as_ref().unwrap().prov_name)
-                    .to_str()
-                    .unwrap()
-                    .split(';')
-                    .any(|p| p == family.name())
+                if !std::ffi::CStr::from_ptr(
+                    (*curr_info)
+                        .fabric_attr
+                        .as_ref()
+                        .expect("fi_getinfo entry without fabric attributes")
+                        .prov_name,
+                )
+                .to_str()
+                .expect("libfabric provider name is not UTF-8")
+                .split(';')
+                .any(|p| p == family.name())
                 {
                     curr_info = (*curr_info).next;
                     continue;
                 }
                 if !domain.is_none()
-                    && !std::ffi::CStr::from_ptr((*curr_info).domain_attr.as_ref().unwrap().name)
-                        .to_str()
-                        .unwrap()
-                        .split(';')
-                        .any(|d| d == domain.unwrap())
+                    && !std::ffi::CStr::from_ptr(
+                        (*curr_info)
+                            .domain_attr
+                            .as_ref()
+                            .expect("fi_getinfo entry without domain attributes")
+                            .name,
+                    )
+                    .to_str()
+                    .expect("libfabric domain name is not UTF-8")
+                    .split(';')
+                    .any(|d| Some(d) == domain)
                 {
                     curr_info = (*curr_info).next;
                     continue;
@@ -1872,8 +1884,14 @@ impl OptOfi {
             }
             // `curr_info` is a non-null entry of the list returned by `fi_getinfo`, whose provider name is a valid C string.
             crate::lamellae::record_libfabric_provider(
-                &std::ffi::CStr::from_ptr((*curr_info).fabric_attr.as_ref().unwrap().prov_name)
-                    .to_string_lossy(),
+                &std::ffi::CStr::from_ptr(
+                    (*curr_info)
+                        .fabric_attr
+                        .as_ref()
+                        .expect("fi_getinfo entry without fabric attributes")
+                        .prov_name,
+                )
+                .to_string_lossy(),
             );
             let ret: *mut libfabric_sys::fi_info = libfabric_sys::fi_dupinfo(curr_info);
             libfabric_sys::fi_freeinfo(hints);
@@ -2759,7 +2777,10 @@ impl OptOfi {
         #[cfg(feature = "enable-on-node-shmem")]
         {
             let (info, tok) = chunk.split_at(chunk.len() - 8);
-            (info, u64::from_ne_bytes(tok.try_into().unwrap()))
+            (
+                info,
+                u64::from_ne_bytes(tok.try_into().expect("split_at(len - 8) leaves 8 bytes")),
+            )
         }
         #[cfg(not(feature = "enable-on-node-shmem"))]
         (chunk, 0)
@@ -2883,7 +2904,7 @@ impl OptOfi {
                 all_mem_info_bytes.as_mut_ptr().cast(),
                 std::ptr::null_mut(),
                 mcast_group.coll_addr,
-                rust_type_to_fi_type::<u8>().unwrap(),
+                rust_type_to_fi_type::<u8>().expect("libfabric has a datatype for u8"),
                 0,
                 std::ptr::null_mut(),
             )

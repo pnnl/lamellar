@@ -3,18 +3,12 @@
  "clippy::cast_ptr_alignment|src/lamellae/rofi_c_lamellae": 9,
  "clippy::cast_sign_loss|src/launch_env": 1,
  "clippy::enum_variant_names|src/lamellae/comm": 1,
- "clippy::expect_fun_call|src/lamellae/rofi_c_lamellae": 3,
  "clippy::large_enum_variant|src/lamellae/comm": 4,
- "clippy::let_and_return|src/lamellae/rofi_c_lamellae": 1,
- "clippy::manual_slice_size_calculation|src/lamellae/rofi_c_lamellae": 4,
  "clippy::mem_forget|src/lamellae/rofi_c_lamellae": 1,
  "clippy::multiple_unsafe_ops_per_block|src/lamellae/rofi_c_lamellae": 13,
  "clippy::multiple_unsafe_ops_per_block|src/launch_env": 1,
- "clippy::redundant_pattern_matching|src/lamellae/rofi_c_lamellae": 5,
  "clippy::too_many_arguments|src/lamellae/rofi_c_lamellae": 2,
  "clippy::type_complexity|src/lamellae/rofi_c_lamellae": 1,
  "clippy::undocumented_unsafe_blocks|src/lamellae/rofi_c_lamellae": 68,
- "clippy::unnecessary_cast|src/lamellae/rofi_c_lamellae": 2,
- "clippy::unwrap_used|src/lamellae/rofi_c_lamellae": 14,
  "clippy::wrong_self_convention|src/lamellae/rofi_c_lamellae": 1
 }

@@ -194,6 +194,8 @@ impl<T: Remote> LibfabricPutFuture<T> {
             src.len(),
             std::mem::size_of_val(src)
         );
+        // SAFETY: the contract of the `CommAllocRdma::put*` call that created this future (range, access, sources);
+        // `src` is the caller's source or `self.staging`, and both outlive the returned tickets (see `staging`).
         unsafe { LibfabricAlloc::inner_put_ticketed(&self.alloc, pe, self.offset, src) }
     }
 
@@ -948,7 +950,7 @@ impl CommAllocRdma for LibfabricAlloc {
         LibfabricPutFuture {
             my_pe: self.ofi.my_pe,
             alloc: self.clone(),
-            offset: offset,
+            offset,
             op: ProviderBuf::new(AllocOp::Put(pe, Box::new(src))),
             spawned: false,
             scheduler: scheduler.clone(),
@@ -965,18 +967,22 @@ impl CommAllocRdma for LibfabricAlloc {
         pe: usize,
         offset: usize,
     ) {
-        unsafe { LibfabricAlloc::inner_put(&self, pe, offset, std::slice::from_ref(&src), true) };
+        // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe method
+        // upholds; `self` keeps the allocation live.
+        unsafe { LibfabricAlloc::inner_put(self, pe, offset, std::slice::from_ref(&src), true) };
     }
     unsafe fn put_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
         trace!(
             "put unamanaged dst: {pe}  offset: {offset} size_of<T> {}",
             std::mem::size_of::<T>()
         );
+        // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe method
+        // upholds; `self` keeps the allocation live.
         unsafe {
             // `src` is a stack local: only the inject path (< inject_size) copies it at
             // post time, so anything larger must complete before we return.
             let blocking = std::mem::size_of::<T>() >= self.ofi.inject_size();
-            LibfabricAlloc::inner_put(&self, pe, offset, std::slice::from_ref(&src), blocking);
+            LibfabricAlloc::inner_put(self, pe, offset, std::slice::from_ref(&src), blocking);
         };
     }
     unsafe fn put_flag_unmanaged<T: Remote>(&self, src: T, pe: usize, offset: usize) {
@@ -1011,8 +1017,10 @@ impl CommAllocRdma for LibfabricAlloc {
         offset: usize,
     ) {
         let src = src.into();
+        // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe method
+        // upholds; `self` keeps the allocation live.
         unsafe {
-            put_buffer_unmanaged_impl(&self, std::iter::once(pe), offset, &src);
+            put_buffer_unmanaged_impl(self, std::iter::once(pe), offset, &src);
         };
     }
     unsafe fn put_all<T: Remote>(
@@ -1039,9 +1047,11 @@ impl CommAllocRdma for LibfabricAlloc {
     unsafe fn put_all_unmanaged<T: Remote>(&self, src: T, offset: usize) {
         let ofi_inject_size = self.ofi.inject_size();
         for pe in self.all_pes() {
+            // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe
+            // method upholds; `self` keeps the allocation live.
             unsafe {
                 LibfabricAlloc::inner_put(
-                    &self,
+                    self,
                     pe,
                     offset,
                     std::slice::from_ref(&src),
@@ -1077,8 +1087,10 @@ impl CommAllocRdma for LibfabricAlloc {
         offset: usize,
     ) {
         let src = src.into();
+        // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe method
+        // upholds; `self` keeps the allocation live.
         unsafe {
-            put_buffer_unmanaged_impl(&self, self.all_pes().into_iter(), offset, &src);
+            put_buffer_unmanaged_impl(self, self.all_pes().into_iter(), offset, &src);
         };
     }
 
@@ -1099,6 +1111,8 @@ impl CommAllocRdma for LibfabricAlloc {
     ) -> T {
         let mut val = MaybeUninit::<T>::uninit();
         let val_slice = std::slice::from_mut(&mut val);
+        // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe method
+        // upholds; `self` keeps the allocation live.
         unsafe { blocking_get_staged(self, pe, offset, val_slice, true) };
         // SAFETY: the blocking get above has returned, so every byte of `val` was written, by the local or same-node
         // copy or by the network get (straight into `val` or copied out of its staging block after completion). A
@@ -1174,8 +1188,12 @@ impl CommAllocRdma for LibfabricAlloc {
         mut dst: LamellarBuffer<T, B>,
     ) {
         if dst.is_registered() {
-            unsafe { LibfabricAlloc::inner_get(&self, pe, offset, dst.as_mut_slice(), true) };
+            // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe
+            // method upholds; `self` keeps the allocation live.
+            unsafe { LibfabricAlloc::inner_get(self, pe, offset, dst.as_mut_slice(), true) };
         } else {
+            // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe
+            // method upholds; `self` keeps the allocation live.
             unsafe { blocking_get_staged(self, pe, offset, dst.as_mut_slice(), false) };
         }
     }
@@ -1186,7 +1204,9 @@ impl CommAllocRdma for LibfabricAlloc {
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) {
-        unsafe { get_into_buffer_unmanaged_impl(&self, pe, offset, dst) };
+        // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe method
+        // upholds; `self` keeps the allocation live.
+        unsafe { get_into_buffer_unmanaged_impl(self, pe, offset, dst) };
     }
 }
 
@@ -1208,7 +1228,7 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
         LibfabricPutFuture {
             my_pe: self.alloc.ofi.my_pe,
             alloc: self.alloc.clone(),
-            offset: offset,
+            offset,
             op: ProviderBuf::new(AllocOp::Put(pe, Box::new(src))),
             spawned: false,
             scheduler: scheduler.clone(),
@@ -1230,6 +1250,8 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
             "put_blocking called on OneSidedLibfabricSafeBasicAlloc with incorrect pe: {} expected pe: {}",
             pe, self.remote_pe
         );
+        // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe method
+        // upholds; `self` keeps the allocation live.
         unsafe {
             LibfabricAlloc::inner_put(&self.alloc, pe, offset, std::slice::from_ref(&src), true)
         };
@@ -1241,6 +1263,8 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
             pe, self.remote_pe
         );
         let ofi_inject_size = self.alloc.ofi.inject_size();
+        // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe method
+        // upholds; `self` keeps the allocation live.
         unsafe {
             LibfabricAlloc::inner_put(
                 &self.alloc,
@@ -1299,6 +1323,8 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
             pe, self.remote_pe
         );
         let src = src.into();
+        // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe method
+        // upholds; `self` keeps the allocation live.
         unsafe {
             put_buffer_unmanaged_impl(&self.alloc, std::iter::once(pe), offset, &src);
         };
@@ -1367,6 +1393,8 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
         );
         let mut val = MaybeUninit::<T>::uninit();
         let val_slice = std::slice::from_mut(&mut val);
+        // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe method
+        // upholds; `self` keeps the allocation live.
         unsafe { blocking_get_staged(&self.alloc, pe, offset, val_slice, true) };
         // SAFETY: the blocking get above has returned, so every byte of `val` was written, by the local or same-node
         // copy or by the network get (straight into `val` or copied out of its staging block after completion). A
@@ -1452,8 +1480,12 @@ impl CommAllocRdma for OneSidedLibfabricAlloc {
             pe, self.remote_pe
         );
         if dst.is_registered() {
+            // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe
+            // method upholds; `self` keeps the allocation live.
             unsafe { LibfabricAlloc::inner_get(&self.alloc, pe, offset, dst.as_mut_slice(), true) };
         } else {
+            // SAFETY: forwards the `CommAllocRdma` contract (range, access, sources) that the caller of this unsafe
+            // method upholds; `self` keeps the allocation live.
             unsafe { blocking_get_staged(&self.alloc, pe, offset, dst.as_mut_slice(), false) };
         }
     }

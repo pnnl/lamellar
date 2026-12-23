@@ -295,9 +295,7 @@ impl Pmi for Pmi2 {
     /// single-rank execution.
     fn get(&self, key: &str, rank: &usize) -> Result<Vec<u8>, PmiError> {
         if self.ranks.len() > 1 {
-            let kvs_key = std::ffi::CString::new(format!("rlibfab-{}-{}", rank, key))
-                .unwrap()
-                .into_raw();
+            let kvs_key = std::ffi::CString::new(format!("rlibfab-{}-{}", rank, key)).unwrap();
 
             let mut len = 0i32;
             let kvs_val_max_len = pmi2_sys::PMI2_MAX_VALLEN;
@@ -306,7 +304,7 @@ impl Pmi for Pmi2 {
                 pmi2_sys::PMI2_KVS_Get(
                     std::ptr::null(),
                     pmi2_sys::PMI2_ID_NULL,
-                    kvs_key,
+                    kvs_key.as_ptr(),
                     kvs_val.as_mut_ptr().cast(),
                     kvs_val.len() as i32,
                     &mut len,
@@ -333,12 +331,13 @@ impl Pmi for Pmi2 {
     /// required to make the value visible to peers.
     fn put(&self, key: &str, value: &[u8]) -> Result<(), PmiError> {
         if self.ranks.len() > 1 {
-            let kvs_key = std::ffi::CString::new(format!("rlibfab-{}-{}", self.my_rank, key))
-                .unwrap()
-                .into_raw();
+            let kvs_key =
+                std::ffi::CString::new(format!("rlibfab-{}-{}", self.my_rank, key)).unwrap();
             let kvs_val = self.encode(value);
 
-            check_error!(unsafe { pmi2_sys::PMI2_KVS_Put(kvs_key, kvs_val.as_ptr().cast()) });
+            check_error!(unsafe {
+                pmi2_sys::PMI2_KVS_Put(kvs_key.as_ptr(), kvs_val.as_ptr().cast())
+            });
             check_error!(unsafe { pmi2_sys::PMI2_KVS_Fence() });
         } else {
             self.put_singleton(key, value)?;

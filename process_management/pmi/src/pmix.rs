@@ -89,6 +89,7 @@ impl PmiX {
             )
         });
         let size = unsafe { (*val).data.uint32 };
+        unsafe { pmix_sys::PMIx_Value_free(val, 1) };
 
         // get node rank for this process
         let myproc = pmix_sys::pmix_proc { nspace, rank };
@@ -103,6 +104,7 @@ impl PmiX {
             )
         });
         let raw_node_id = unsafe { (*node_val).data.uint16 } as usize;
+        unsafe { pmix_sys::PMIx_Value_free(node_val, 1) };
 
         // build node map and compute num_nodes
         let mut node_map_store_temp: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -284,18 +286,36 @@ impl Pmi for PmiX {
             // (`pmix_value__bindgen_ty_N`), whose number changes between PMIx releases.
             let mut val: pmix_sys::pmix_value = unsafe { std::mem::zeroed() };
 
-            let kvs_key = std::ffi::CString::new(format!("rlibfab-{}-{}", rank, key))
-                .unwrap()
-                .into_raw();
+            // The key stays owned here: PMIx only reads it during the call.
+            let kvs_key = std::ffi::CString::new(format!("rlibfab-{}-{}", rank, key)).unwrap();
 
             check_error!(unsafe {
-                pmix_sys::PMIx_Get(&proc, kvs_key, std::ptr::null(), 0, &mut recv_val)
+                pmix_sys::PMIx_Get(&proc, kvs_key.as_ptr(), std::ptr::null(), 0, &mut recv_val)
             });
+            if recv_val.is_null() {
+                return Err(PmiError {
+                    c_err: pmix_sys::PMIX_ERR_INVALID_VAL,
+                    kind: ErrorKind::InvalidVal,
+                });
+            }
+            // PMIx_Get hands us a value allocated with PMIx_Value_create; the copy made by
+            // PMIx_Value_xfer owns its own string. Both are released below (PMI-LEAK1).
             unsafe { pmix_sys::PMIx_Value_xfer(&mut val, recv_val) };
-            let byte_array =
-                unsafe { std::ffi::CStr::from_ptr(val.data.string) }.to_bytes_with_nul();
-
-            Ok(self.decode(byte_array))
+            unsafe { pmix_sys::PMIx_Value_free(recv_val, 1) };
+            let res = if val.type_ == pmix_sys::PMIX_STRING as u16
+                && !unsafe { val.data.string }.is_null()
+            {
+                let byte_array =
+                    unsafe { std::ffi::CStr::from_ptr(val.data.string) }.to_bytes_with_nul();
+                Ok(self.decode(byte_array))
+            } else {
+                Err(PmiError {
+                    c_err: pmix_sys::PMIX_ERR_INVALID_VAL,
+                    kind: ErrorKind::InvalidVal,
+                })
+            };
+            unsafe { pmix_sys::PMIx_Value_destruct(&mut val) };
+            res
         } else {
             self.get_singleton(key)
         }
@@ -307,11 +327,12 @@ impl Pmi for PmiX {
             // Zero-initialise rather than naming the anonymous `data` union type
             // (`pmix_value__bindgen_ty_N`), whose number changes between PMIx releases.
             let mut val: pmix_sys::pmix_value = unsafe { std::mem::zeroed() };
-            let kvs_key = std::ffi::CString::new(format!("rlibfab-{}-{}", self.my_rank, key))
-                .unwrap()
-                .into_raw();
+            // PMIx_Put copies both the key and the value, so both stay owned here (PMI-LEAK1).
+            let kvs_key =
+                std::ffi::CString::new(format!("rlibfab-{}-{}", self.my_rank, key)).unwrap();
             let mut kvs_val = self.encode(value);
 
+            // PMIX_STRING: PMIx_Value_load strdup's the string into `val`.
             unsafe {
                 pmix_sys::PMIx_Value_load(
                     &mut val,
@@ -319,9 +340,11 @@ impl Pmi for PmiX {
                     pmix_sys::PMIX_STRING as u16,
                 )
             };
-            check_error!(unsafe {
-                pmix_sys::PMIx_Put(pmix_sys::PMIX_GLOBAL as u8, kvs_key, &mut val)
-            });
+            let rc = unsafe {
+                pmix_sys::PMIx_Put(pmix_sys::PMIX_GLOBAL as u8, kvs_key.as_ptr(), &mut val)
+            };
+            unsafe { pmix_sys::PMIx_Value_destruct(&mut val) };
+            check_error!(rc);
             check_error!(unsafe { pmix_sys::PMIx_Commit() });
             // check_error!(unsafe { pmix_sys::PMIx_Commit() });
         } else {

@@ -59,7 +59,7 @@ impl RofiCComm {
             install_rofi_peer_check(ms, alloc_info.start(), rofi_c.my_pe, num_pes);
         }
 
-        let rofi_c_comm = RofiCComm {
+        RofiCComm {
             rofi_c: rofi_c.clone(),
             runtime_allocs: RwLock::new(vec![(alloc_info.clone(), first_alloc)]),
             _init: AtomicBool::new(true),
@@ -67,8 +67,7 @@ impl RofiCComm {
             my_pe: rofi_c.my_pe,
             put_cnt: Arc::new(AtomicUsize::new(0)),
             get_cnt: Arc::new(AtomicUsize::new(0)),
-        };
-        rofi_c_comm
+        }
     }
 
     #[expect(dead_code)]

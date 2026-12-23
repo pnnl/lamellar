@@ -54,7 +54,7 @@ impl<T: Remote> RofiCPutFuture<T> {
         if pe != self.my_pe {
             unsafe {
                 rofi_c_put(std::slice::from_ref(val), dst, pe)
-                    .expect(&format!("rofi_c_put failed {}", pe))
+                    .unwrap_or_else(|e| panic!("rofi_c_put failed {}: {e:?}", pe))
             }
         } else {
             unsafe { std::ptr::copy(std::ptr::from_ref::<T>(val), dst as *mut T, 1) }
@@ -65,13 +65,15 @@ impl<T: Remote> RofiCPutFuture<T> {
         let dst = (self.addr.0 + self.offset * std::mem::size_of::<T>()) as usize;
         if pe != self.my_pe {
             unsafe {
-                rofi_c_put(src.as_slice(), dst, pe).expect(&format!(
-                    "rofi_c_put failed dst: {} offset: {} addr: 0x{:x} len: {}",
-                    pe,
-                    self.offset,
-                    dst,
-                    src.len()
-                ))
+                rofi_c_put(src.as_slice(), dst, pe).unwrap_or_else(|e| {
+                    panic!(
+                        "rofi_c_put failed dst: {} offset: {} addr: 0x{:x} len: {}: {e:?}",
+                        pe,
+                        self.offset,
+                        dst,
+                        src.len()
+                    )
+                })
             }
         } else {
             unsafe { std::ptr::copy(src.as_ptr(), dst as *mut T, src.len()) }

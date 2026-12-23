@@ -40,7 +40,7 @@ impl RofiC {
         crate::lamellae::comm::ofi_mr_cache::configure_mr_cache_monitor(
             crate::lamellae::comm::ofi_mr_cache::launcher_rank(),
         );
-        if let Err(_) = crate::lamellae::rofi_c_lamellae::rofi::rofi_c_init(prov, dom) {
+        if crate::lamellae::rofi_c_lamellae::rofi::rofi_c_init(prov, dom).is_err() {
             return Err(FabricError::InitError(1));
         }
         // every PE is in startup here: join the world's collective group now, not at the first collective (see rofi_c_collective_join)
@@ -105,7 +105,10 @@ impl RofiC {
         )?;
 
         // register in mem_regions
-        let mut regions = self.mem_regions.lock().unwrap();
+        let mut regions = self
+            .mem_regions
+            .lock()
+            .expect("rofi_c memory region table mutex poisoned");
         regions.push(alloc_info.clone());
         Ok(alloc_info)
     }
@@ -123,12 +126,18 @@ impl RofiC {
             self.wait_cnt_cur.clone(),
             self.wait_cnt_fin.clone(),
         );
-        let mut regions = self.mem_regions.lock().unwrap();
+        let mut regions = self
+            .mem_regions
+            .lock()
+            .expect("rofi_c memory region table mutex poisoned");
         regions.push(alloc.clone());
         Ok(alloc)
     }
     pub(crate) fn get_alloc_from_start_addr(&self, addr: CommAllocAddr) -> AllocResult<RofiCAlloc> {
-        let regions = self.mem_regions.lock().unwrap();
+        let regions = self
+            .mem_regions
+            .lock()
+            .expect("rofi_c memory region table mutex poisoned");
         for a in regions.iter() {
             if a.start() == addr.0 {
                 return Ok(a.clone());
@@ -138,7 +147,10 @@ impl RofiC {
     }
     #[expect(dead_code)]
     pub(crate) fn clear_allocs(&self) -> Result<(), ()> {
-        let mut allocs = self.mem_regions.lock().unwrap();
+        let mut allocs = self
+            .mem_regions
+            .lock()
+            .expect("rofi_c memory region table mutex poisoned");
         // RofiCAlloc's Drop impl will handle freeing
         allocs.clear();
         Ok(())
@@ -161,7 +173,10 @@ impl RofiC {
         if let Ok(local_addr) =
             crate::lamellae::rofi_c_lamellae::rofi::rofi_c_local_addr(remote_pe, remote_addr)
         {
-            let regions = self.mem_regions.lock().unwrap();
+            let regions = self
+                .mem_regions
+                .lock()
+                .expect("rofi_c memory region table mutex poisoned");
             for a in regions.iter() {
                 let start = a.start();
                 if start <= local_addr && local_addr + num_bytes <= start + a.num_bytes() {
@@ -186,7 +201,10 @@ impl RofiC {
         if let Ok(local_addr) =
             crate::lamellae::rofi_c_lamellae::rofi::rofi_c_local_addr(remote_pe, remote_addr)
         {
-            let regions = self.mem_regions.lock().unwrap();
+            let regions = self
+                .mem_regions
+                .lock()
+                .expect("rofi_c memory region table mutex poisoned");
             for a in regions.iter() {
                 let start = a.start();
                 if start <= local_addr && local_addr < start + a.num_bytes() {
@@ -204,9 +222,10 @@ impl RofiC {
 
     pub(crate) fn wait_all(&self) -> Result<(), ()> {
         let my_cnt = self.wait_cnt_cur.fetch_add(1, Ordering::SeqCst);
-        while let Err(_) =
-            self.wait_flag
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        while self
+            .wait_flag
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
         {
             std::thread::yield_now();
         }
@@ -227,9 +246,10 @@ impl RofiC {
     #[expect(dead_code)]
     pub(crate) fn thread_wait(&self) -> Result<(), ()> {
         let my_cnt = self.wait_cnt_cur.fetch_add(1, Ordering::SeqCst);
-        while let Err(_) =
-            self.wait_flag
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        while self
+            .wait_flag
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
         {
             std::thread::yield_now();
         }
@@ -684,9 +704,10 @@ impl RofiCAlloc {
 
     pub(crate) fn wait(&self) -> RdmaResult {
         let my_cnt = self.wait_cnt_cur.fetch_add(1, Ordering::SeqCst);
-        while let Err(_) =
-            self.wait_flag
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        while self
+            .wait_flag
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
         {
             std::thread::yield_now();
         }
@@ -718,9 +739,10 @@ impl RofiCAlloc {
             Some(cnt) => *cnt,
             None => self.wait_cnt_cur.fetch_add(1, Ordering::SeqCst),
         };
-        if let Err(_) =
-            self.wait_flag
-                .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        if self
+            .wait_flag
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
         {
             *my_cnt_val = Some(my_cnt);
         } else {
@@ -765,7 +787,9 @@ impl Drop for RofiCAlloc {
                         "RofiCAlloc::drop freeing fabric alloc base={:p}",
                         self.base_data
                     );
-                    let mut allocs = allocs.lock().unwrap();
+                    let mut allocs = allocs
+                        .lock()
+                        .expect("rofi_c allocation table mutex poisoned");
                     let len = allocs.len();
                     allocs.retain(|a| a.base_data != self.base_data);
                     if len == allocs.len() {
@@ -783,18 +807,22 @@ impl Drop for RofiCAlloc {
                 );
                 if rt_ref_count == 1 {
                     trace!("RofiCAlloc::drop freeing runtime alloc addr={:x}", addr);
-                    rt_alloc_table.free(*addr).expect(&format!(
-                        "[{:?}] Error removing from runtime alloc table {:x}",
-                        std::thread::current().id(),
-                        addr
-                    ));
+                    rt_alloc_table.free(*addr).unwrap_or_else(|e| {
+                        panic!(
+                            "[{:?}] Error removing from runtime alloc table {:x}: {e:?}",
+                            std::thread::current().id(),
+                            addr
+                        )
+                    });
                 }
                 if fabric_ref_count == 2 {
                     trace!(
                         "RofiCAlloc::drop freeing fabric alloc (runtime) base={:p}",
                         self.base_data
                     );
-                    let mut allocs = allocs.lock().unwrap();
+                    let mut allocs = allocs
+                        .lock()
+                        .expect("rofi_c allocation table mutex poisoned");
                     let len = allocs.len();
                     allocs.retain(|a| a.base_data != self.base_data);
                     if len == allocs.len() {

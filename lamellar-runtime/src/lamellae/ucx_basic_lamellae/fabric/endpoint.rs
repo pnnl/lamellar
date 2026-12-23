@@ -126,6 +126,12 @@ impl Drop for UcxBasicRequest {
         if UCS_PTR_IS_PTR(self.request) {
             unsafe { ucp_request_free(self.request.cast()) };
         }
+        // UCX-HARD2: a managed put's flush still pending (the future was dropped mid-flush) is released too; see
+        // `AllocFlushState`'s drop.
+        if let FlushState::Pending(request) = std::mem::take(&mut self.flush_state) {
+            // SAFETY: a live flush request that `poll_wait_all` has not freed (it leaves `Pending` once it frees one).
+            unsafe { ucp_request_free(request.cast()) };
+        }
         trace!(target: "drop", "end drop UcxBasicRequest");
     }
 }
