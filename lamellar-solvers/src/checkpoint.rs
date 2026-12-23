@@ -11,7 +11,12 @@
 //! - **Shared directory.** `dir` must be the same path on every PE and on a file system shared by all of them;
 //!   [`Checkpointer::new`] checks that every PE sees a file the root wrote. `ident` must be the same on every PE
 //!   (checked too). The library creates `dir` (root only) and touches only the names it owns: `LATEST`,
-//!   `LATEST.tmp`, `step-NNNNNN/`, `.step-NNNNNN.tmp/` and `.probe-*`.
+//!   `LATEST.tmp`, `step-NNNNNN/`, `.step-NNNNNN.tmp/` and `.probe-*`. The other PEs open `dir` before they use a
+//!   name the root has just created (close-to-open revalidation on NFS: a client must not resolve the name from a
+//!   lookup it cached before the root removed or renamed it).
+//! - **Numbering.** A checkpoint number is not reused: the next write gets a number after every `step-*` and
+//!   `.step-*.tmp` name present when the checkpointer was created, also after a resume (an interrupted write leaves
+//!   `.step-N.tmp`, or `step-N` without `LATEST`, beyond the checkpoint that `LATEST` names).
 //! - **Atomicity.** The protocol relies on `rename` being atomic within one directory (POSIX) and on the ordering the
 //!   collective agreements give; readers read only at resume time. Directories are fsynced after every rename (unless
 //!   [`CheckpointConfig::sync`] is off, for tests on tmpfs).
@@ -783,6 +788,13 @@ fn sync_dir(dir: &Path, on: bool) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Open `dir` and close it: on NFS this fetches its attributes (close-to-open), so this client revalidates the
+/// lookups it cached in `dir` (another client may have removed and re-created, or renamed, a name in it since).
+/// Advisory: an error here shows up in the access that follows.
+fn revalidate_dir(dir: &Path) {
+    let _ = File::open(dir);
+}
+
 fn write_file(path: &Path, data: &[u8], sync: bool) -> std::io::Result<()> {
     let mut f = File::create(path)?;
     f.write_all(data)?;
@@ -1123,7 +1135,11 @@ impl Checkpointer {
             Ok(())
         };
         agree(comm, r)?;
-        // 2. every block, and the root's manifest and blob
+        // 2. every block, and the root's manifest and blob (the other PEs first revalidate `dir`: on a shared file
+        //    system they may have cached `.step-N.tmp` as the directory an interrupted run created under this name)
+        if !root {
+            revalidate_dir(&dir);
+        }
         let mut r = self.write_block(&tmp, block, sync);
         if root && r.is_ok() {
             let app = app_state.unwrap_or(&[]);
@@ -1305,6 +1321,8 @@ impl Checkpointer {
                 ))
             },
         )?;
+        // every PE revalidates `dir` (this run may be on other nodes than the one that wrote the checkpoint)
+        revalidate_dir(&dir);
         // root reads LATEST; 0 = fresh, 1 = no valid, 2 = found (code, step)
         let r = if self.me == 0 {
             match fs::read_to_string(dir.join("LATEST")) {
@@ -1367,7 +1385,9 @@ impl Checkpointer {
             Ok(Vec::new())
         };
         let app_state = agree(comm, r)?;
-        self.next = n + 1;
+        // after the loaded checkpoint and after every name present at creation: an interrupted write may have left
+        // `.step-(n+1).tmp` or `step-(n+1)`, which must not be written again under the same name
+        self.next = self.next.max(n + 1);
         Ok(BlockResume::Resumed {
             state,
             app_state,
