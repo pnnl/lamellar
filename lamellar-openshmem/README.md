@@ -5,7 +5,9 @@ build against a generated `shmem.h` and run on any Lamellar backend (libfabric, 
 programs that use global/static data as remote targets.
 
 This crate is versioned on its own (not with `lamellar`): version 0.2.1 builds against `lamellar` 0.9.1, the version in
-`Cargo.toml`.
+`Cargo.toml`. Inside this repository it builds against the in-tree `lamellar-runtime` (a path dependency, with the
+runtime's own `[patch.crates-io]` lines), so its tests exercise the runtime it is checked out with; `ci/local-checks.sh`
+runs them.
 
 The design rule for this crate is that **the shim stays thin**: it maps SHMEM calls onto runtime operations
 (RMA, atomics, collectives, progress) and holds as little logic of its own as possible. Where the runtime is slow
@@ -345,6 +347,12 @@ Other checks: `tests/check_header.sh` (every declared function is exported), `te
 temporary prefix and builds and runs programs through the wrappers, static link, pkg-config and CMake;
 `SHIM_FEATURES=<backend features>` selects the backend), and `make check` runs both.
 
+Pre-release checks against the in-tree runtime: `ci/local-checks.sh` (format, that every Lamellar crate resolves to this
+checkout, the build with every transport feature, the tools' unit tests, the header check, and the single-node CTest
+suite on `shmem`; also reachable as `lamellar-runtime/ci/local-checks.sh --only openshmem`), and, inside a 2-node
+allocation after staging a network backend, `ci/two-node.sh <backend> [PEs per node] [threads per PE]` (the backend's
+whole CTest suite, then the test programs at 2 x 16 PEs with `LAMELLAR_THREADS=4` by default).
+
 `tests/bench/shmem_bench.c` is a micro-benchmark that uses only the public API, so the same source builds against other
 OpenSHMEM implementations (for example Open MPI's OSHMEM) for comparison:
 
@@ -458,5 +466,6 @@ lamellar-openshmem-tools/   a separate small crate: shmemcc, oshcc, shmemcxx, os
 tests/      CMakeLists.txt and c/, cxx/ programs; stage.sh (install a backend and build the tests); bench/ micro-benchmark
 tools/      build-static.sh (self-contained static libshmem.a), helpers that copy libfabric.so / UCX libraries next to
             libshmem.so, and one that builds the vendored PRRTE
+ci/         local-checks.sh (pre-release checks against the in-tree runtime), two-node.sh (network backends, 2 nodes)
 Makefile    wrappers, header, prrte and check targets
 ```
