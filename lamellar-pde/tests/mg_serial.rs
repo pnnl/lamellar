@@ -132,3 +132,37 @@ fn coarsening_rules() {
         .is_none()
     );
 }
+
+/// `GmgOpts::coarse_direct`: a one-level hierarchy whose only level is solved directly is an exact solve (residual
+/// at rounding), and a full hierarchy with the direct coarsest solve keeps the red-black factor below 0.2.
+#[test]
+fn direct_coarsest_solve() {
+    let g = Grid::<3>::cube(7, 0.0, 1.0, Boundary::Dirichlet).unwrap();
+    let opts = GmgOpts::default()
+        .with_max_levels(1)
+        .with_coarse_direct(512);
+    let h = serial_hierarchy(&g, &opts, build::<3>).unwrap();
+    let mut mg = Multigrid::new(h, MgOpts::default()).unwrap();
+    let len = g.len() as usize;
+    let b = rhs(len);
+    let mut x = vec![0.0; len];
+    mg.apply_inv(&b, &mut x).unwrap();
+    let mut r = vec![0.0; len];
+    minus_lap(&g).apply(&x, &mut r).unwrap();
+    r.iter_mut().zip(&b).for_each(|(r, b)| *r = b - *r);
+    assert!(norm(&r) <= 1e-12 * norm(&b), "direct residual {}", norm(&r));
+    let g = Grid::<3>::cube(31, 0.0, 1.0, Boundary::Dirichlet).unwrap();
+    let h = serial_hierarchy(&g, &GmgOpts::default().with_coarse_direct(512), build::<3>).unwrap();
+    let mut mg = Multigrid::new(h, MgOpts::default()).unwrap();
+    let len = g.len() as usize;
+    let b = rhs(len);
+    let (mut x, mut r, mut z) = (vec![0.0; len], b.clone(), vec![0.0; len]);
+    for _ in 0..4 {
+        mg.apply_inv(&r, &mut z).unwrap();
+        x.iter_mut().zip(&z).for_each(|(a, b)| *a += b);
+        minus_lap(&g).apply(&x, &mut r).unwrap();
+        r.iter_mut().zip(&b).for_each(|(r, b)| *r = b - *r);
+    }
+    let f = (norm(&r) / norm(&b)).powf(0.25);
+    assert!(f < 0.2, "factor {f}");
+}

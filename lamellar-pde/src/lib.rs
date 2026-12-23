@@ -31,6 +31,8 @@ pub mod halo;
 mod kernels;
 pub mod mg;
 pub mod prelude;
+#[cfg(feature = "lamellar")]
+mod redist;
 pub mod report;
 pub mod stencil;
 

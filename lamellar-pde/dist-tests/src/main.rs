@@ -2,7 +2,7 @@
 //! line on PE 0, and `DIGEST` lines (bit-pattern hashes of results) that a driver script compares across backends.
 //!
 //! ```text
-//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | halo-fail | mg | ma | painleve1 [RESULTS.json] | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
+//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | halo-fail | mg | mg-agg | ma | painleve1 [RESULTS.json] | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! pde-dist ma-tab IN OUT [nine|wide1|wide2|wide3] [bfo|laplace] -- <launcher options>
 //! ```
 //!
@@ -1383,6 +1383,127 @@ fn mg(cx: &mut Ctx) -> R {
     Ok(())
 }
 
+/// Coarse-level agglomeration (C4b), distributed: Poisson (FD2) on 31^3 and on 63x31x31 under every decomposition
+/// of this PE count, with agglomeration forced early (`min_local` 64, `target_local` 128, so that 8 or more PEs pass
+/// through a sub-team before one PE) and the coarsest grid solved directly. Four red-black V(2,2) cycles: the
+/// gathered iterate equals bitwise that of the serial hierarchy with the same levels (all of them: agglomeration
+/// coarsens to the end on every PE count), so the digest is the same for every PE count and decomposition; the
+/// factor is < 0.2. Jacobi PCG reaches 1e-10 in at most 12 iterations.
+fn mg_agg(cx: &mut Ctx) -> R {
+    use lamellar_pde::mg::{
+        Agglomeration, GmgOpts, Smoother, agglomerated_hierarchy, serial_hierarchy,
+    };
+    use lamellar_solvers::linear::cg;
+    use lamellar_solvers::linear::mg::{MgOpts, Multigrid};
+    let cycles = 4;
+    let agg = Agglomeration::default()
+        .with_min_local(64)
+        .with_target_local(128);
+    for g in [
+        Grid::<3>::cube(31, 0.0, 1.0, Boundary::Dirichlet).map_err(e2s)?,
+        Grid::<3>::new(
+            [63, 31, 31],
+            [0.0; 3],
+            [1.0, 0.5, 0.5],
+            [Boundary::Dirichlet; 3],
+        )
+        .map_err(e2s)?,
+    ] {
+        for dec in decomps(&g, cx.np, 1) {
+            for (smoother, hpd) in [
+                (Smoother::RedBlack, false),
+                (Smoother::Jacobi { omega: 0.8 }, true),
+            ] {
+                let opts = GmgOpts::default()
+                    .with_smoother(smoother)
+                    .with_spd(hpd)
+                    .with_agglomerate(Some(agg))
+                    .with_coarse_direct(512);
+                let team = cx.team.clone();
+                let h = agglomerated_hierarchy(&cx.team, &g, &dec, &opts, mg_op).map_err(e2s)?;
+                let levels = h.len();
+                let mopts = MgOpts::default().with_hpd(hpd);
+                let mut m = Multigrid::new(h, mopts.clone()).map_err(e2s)?;
+                let mut a = mg_op(Some(&team), &g, &dec).map_err(e2s)?;
+                let lay = GridLayout::new(&g, &dec, cx.me).map_err(e2s)?;
+                let mut b = vec![0.0; lay.local_len()];
+                field::fill_indexed(&lay, &mut b, |k, _| seed::normal(17, 0, k)).map_err(e2s)?;
+                let (x, its) = if hpd {
+                    let mut x = vec![0.0; b.len()];
+                    let o = cg(
+                        &mut *a,
+                        &mut m,
+                        &mut cx.comm,
+                        &b,
+                        &mut x,
+                        &LinearOpts::new(1e-10, 100),
+                    )
+                    .map_err(e2s)?;
+                    (x, vec![o.stats.counts.iters as f64])
+                } else {
+                    mg_cycles(&mut a, &mut m, &mut cx.comm, &b, cycles)?
+                };
+                let gx = gather_grid(&mut cx.comm, &lay, &x).map_err(e2s)?;
+                let gb = gather_grid(&mut cx.comm, &lay, &b).map_err(e2s)?;
+                let tag = format!("{:?}", g.n)
+                    .replace([' ', '[', ']'], "")
+                    .replace(',', "x");
+                on_root(cx, || {
+                    let (Some(x), Some(b)) = (&gx, &gb) else {
+                        return Err("gather".into());
+                    };
+                    let dec1 = BoxDecomp::new([1; 3]);
+                    let sopts = opts.clone().with_max_levels(levels);
+                    let hs = serial_hierarchy(&g, &sopts, |g, _| {
+                        mg_op(None, g, &dec1).map_err(|_| {
+                            lamellar_pde::error::PdeLocalError::Invalid("serial level")
+                        })
+                    })
+                    .map_err(e2s)?;
+                    ensure!(hs.len() == levels, "serial levels {} vs {levels}", hs.len());
+                    let mut ms = Multigrid::new(hs, mopts.clone()).map_err(e2s)?;
+                    let mut a1 = mg_op(None, &g, &dec1).map_err(e2s)?;
+                    if hpd {
+                        let mut xs = vec![0.0; b.len()];
+                        let o = cg(
+                            &mut *a1,
+                            &mut ms,
+                            &mut SerialComm,
+                            b,
+                            &mut xs,
+                            &LinearOpts::new(1e-10, 100),
+                        )
+                        .map_err(e2s)?;
+                        let d = rel_diff(&mut SerialComm, x, &xs).map_err(e2s)?;
+                        println!(
+                            "  mg-agg {tag} pes {:?} {levels} levels Jacobi PCG: {} iterations (serial {}), vs serial rel diff {d:.3e}",
+                            dec.pes, its[0], o.stats.counts.iters
+                        );
+                        ensure!(its[0] <= 12.0, "PCG: {} iterations", its[0]);
+                        ensure!(d <= 1e-7, "PCG: distributed vs serial {d:e}");
+                    } else {
+                        let (xs, _) = mg_cycles(&mut a1, &mut ms, &mut SerialComm, b, cycles)?;
+                        let f = (its[cycles] / its[0]).powf(1.0 / cycles as f64);
+                        let bitwise = digest(x) == digest(&xs);
+                        println!(
+                            "  mg-agg {tag} pes {:?} {levels} levels red-black V(2,2): factor {f:.3} bitwise {bitwise}",
+                            dec.pes
+                        );
+                        ensure!(f < 0.2, "V-cycle factor {f}");
+                        ensure!(bitwise, "V-cycle: distributed differs from serial");
+                    }
+                    Ok(())
+                })?;
+                if !hpd && let Some(x) = &gx {
+                    // the same digest for every decomposition and PE count (one hierarchy)
+                    cx.digest(&format!("mg-agg-{tag}-redblack"), digest(x));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 // ------------------------------------------------------------------------------------------------ Monge-Ampère
 
 /// Case 2, distributed, under every decomposition of this PE count (boxes at least 2 wide): the residual and the
@@ -1759,6 +1880,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "wave" => wave(cx),
         "halo-fail" => halo_fail(cx),
         "mg" => mg(cx),
+        "mg-agg" => mg_agg(cx),
         "ma" => ma(cx),
         "ma-tab" => ma_tab::run(cx, rest),
         "restart" => restart(cx, &dir, rest.get(1).map(String::as_str).unwrap_or("")),

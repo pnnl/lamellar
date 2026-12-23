@@ -15,6 +15,8 @@
 //!   n=N         strong scaling: an N^3 grid (N odd; 2^k - 1 coarsens fully), the balanced decomposition
 //!   smoother=rb|jacobi  coarse=50  pre=2  post=2  levels=20  tol=1e-8  maxcyc=60  reps=2  krylov=none|cg
 //!   par=T       rayon threads for the stencil interiors (default 1: serial)   check=0|1
+//!   agg=0|1     coarse-level agglomeration (GmgOpts::agglomerate), min_local=512 target_local=4096
+//!   direct=N    direct coarsest solve on one PE up to N points (GmgOpts::coarse_direct; default 0, off)
 //! ```
 
 #![allow(clippy::neg_cmp_op_on_partial_ord, clippy::manual_div_ceil)]
@@ -25,7 +27,9 @@ use lamellar_pde::grid::{
     Boundary, BoxDecomp, Grid, GridLayout, factorizations, field, gather_grid,
 };
 use lamellar_pde::halo::{GridHaloOpts, HaloStats};
-use lamellar_pde::mg::{GmgOpts, GridLevel, LevelOp, Smoother, grid_levels, serial_hierarchy};
+use lamellar_pde::mg::{
+    AggLevel, Agglomeration, GmgOpts, LevelOp, Smoother, agglomerated_levels, serial_hierarchy,
+};
 use lamellar_pde::stencil::{Laplacian, StencilOperator};
 use lamellar_solvers::comm::{Comm, ReduceOp, TeamComm};
 use lamellar_solvers::layout::DistOperator;
@@ -126,7 +130,7 @@ struct Times {
 
 /// A pde grid level with its wall times.
 struct TimedLevel {
-    inner: GridLevel<3>,
+    inner: AggLevel<3>,
     coarsest: bool,
     t: Arc<Mutex<Times>>,
 }
@@ -206,6 +210,7 @@ struct Probe {
     n: [u64; 3],
     pes: [usize; 3],
     local: usize,
+    direct: bool,
     t: Arc<Mutex<Times>>,
     op_halo: Arc<Mutex<Hs>>,
     /// the transfer halos' counters (the level copies them out after every transfer)
@@ -228,6 +233,8 @@ struct Opts {
     cg: bool,
     par: usize,
     check: bool,
+    agg: Option<Agglomeration>,
+    direct: usize,
 }
 
 fn parse(args: &[String]) -> Result<Opts, String> {
@@ -265,6 +272,12 @@ fn parse(args: &[String]) -> Result<Opts, String> {
         cg,
         par: num("par", 1.0)? as usize,
         check: num("check", 0.0)? != 0.0,
+        agg: (num("agg", 0.0)? != 0.0).then(|| {
+            Agglomeration::default()
+                .with_min_local(num("min_local", 512.0).unwrap_or(512.0) as usize)
+                .with_target_local(num("target_local", 4096.0).unwrap_or(4096.0) as usize)
+        }),
+        direct: num("direct", 0.0)? as usize,
     };
     if o.local.is_some() == o.n.is_some() {
         return Err("give exactly one of local=L (weak) or n=N (strong)".into());
@@ -341,14 +354,20 @@ fn timed_hierarchy(
     let e2s = |e: &dyn std::fmt::Display| e.to_string();
     let mut op_halos = Vec::new();
     let mut shapes = Vec::new();
-    let levels = grid_levels(team, g, dec, gopts, |g, d| {
+    // build is called for the levels this PE takes part in (a prefix of the levels: PE 0 takes part in all)
+    let levels = agglomerated_levels(team, g, dec, gopts, |t, g, d| {
         let halo = Arc::new(Mutex::new(Hs::default()));
         op_halos.push(halo.clone());
         shapes.push((g.n, d.pes));
-        Ok(Box::new(TimedOp {
-            inner: lap_op(team, g, d, par)?,
-            halo,
-        }) as LevelOp)
+        let inner = match t {
+            Some(t) => lap_op(t, g, d, par)?,
+            None => Shifted::new(
+                StencilOperator::serial(g.clone(), Laplacian::fd2(g), Homogeneous)?,
+                -1.0,
+                0.0,
+            ),
+        };
+        Ok(Box::new(TimedOp { inner, halo }) as LevelOp)
     })
     .map_err(|e| e2s(&e))?;
     let nl = levels.len();
@@ -358,11 +377,12 @@ fn timed_hierarchy(
         let t = Arc::new(Mutex::new(Times::default()));
         let xfer = Arc::new(Mutex::new(Hs::default()));
         probes.push(Probe {
-            n: shapes[l].0,
-            pes: shapes[l].1,
+            n: shapes.get(l).map_or([0; 3], |s| s.0),
+            pes: shapes.get(l).map_or([0; 3], |s| s.1),
             local: lev.local_len(),
+            direct: lev.member().is_some_and(|m| m.is_direct()),
             t: t.clone(),
-            op_halo: op_halos[l].clone(),
+            op_halo: op_halos.get(l).cloned().unwrap_or_default(),
             xfer_halo: xfer.clone(),
         });
         boxed.push(Box::new(XferProbe {
@@ -386,9 +406,17 @@ struct XferProbe {
 
 impl XferProbe {
     fn snap(&self) {
-        if let (Some((f, c)), Ok(mut x)) = (self.lev.inner.transfer_halo_stats(), self.xfer.lock())
-        {
-            *x = Hs::of(f).add(c.map(Hs::of).unwrap_or_default());
+        let Some(m) = self.lev.inner.member() else {
+            return;
+        };
+        if let (Some((f, c)), Ok(mut x)) = (m.transfer_halo_stats(), self.xfer.lock()) {
+            let mut h = Hs::of(f).add(c.map(Hs::of).unwrap_or_default());
+            if let Some((d, u)) = m.agglomerate_stats() {
+                h = h.add(Hs::of(d)).add(Hs::of(u));
+            }
+            *x = h;
+        } else if let (Some((d, u)), Ok(mut x)) = (m.agglomerate_stats(), self.xfer.lock()) {
+            *x = Hs::of(d).add(Hs::of(u));
         }
     }
 }
@@ -535,7 +563,9 @@ fn run(world: &LamellarWorld, o: &Opts) -> Result<(Vec<String>, bool), String> {
     let gopts = GmgOpts::default()
         .with_smoother(o.smoother)
         .with_spd(o.cg)
-        .with_max_levels(o.levels);
+        .with_max_levels(o.levels)
+        .with_agglomerate(o.agg)
+        .with_coarse_direct(o.direct);
     let mopts = MgOpts::default()
         .with_sweeps(o.pre, o.post)
         .with_coarse_sweeps(o.coarse)
@@ -678,7 +708,7 @@ fn run(world: &LamellarWorld, o: &Opts) -> Result<(Vec<String>, bool), String> {
                 .enumerate()
                 .map(|(l, p)| {
                     format!(
-                        "{{\"l\":{l},\"n\":{},\"pes\":{},\"local_min\":{},\"local_max\":{},\"zero_pes\":{},\"halo_ex\":{},\"halo_bytes\":{},\"sweeps\":{}}}",
+                        "{{\"l\":{l},\"n\":{},\"pes\":{},\"local_min\":{},\"local_max\":{},\"zero_pes\":{},\"halo_ex\":{},\"halo_bytes\":{},\"sweeps\":{},\"direct\":{}}}",
                         fmt_arr(&p.n),
                         fmt_arr(&p.pes),
                         lmin[l],
@@ -686,7 +716,8 @@ fn run(world: &LamellarWorld, o: &Opts) -> Result<(Vec<String>, bool), String> {
                         zero_pes[l],
                         exs[l].0,
                         exs[l].1,
-                        exs[l].2
+                        exs[l].2,
+                        p.direct
                     )
                 })
                 .collect();
@@ -694,7 +725,7 @@ fn run(world: &LamellarWorld, o: &Opts) -> Result<(Vec<String>, bool), String> {
             let threads = std::env::var("LAMELLAR_THREADS").unwrap_or_default();
             let backend = std::env::var("LAMELLAR_BACKEND").unwrap_or_default();
             let mut s = format!(
-                "{{\"case\":\"poisson3d_gmg\",\"mode\":\"{}\",\"rep\":{rep},\"backend\":\"{backend}\",\"pes\":{np},\"threads\":\"{threads}\",\"par\":{},\"n\":{},\"dec\":{},\"points\":{},\"local\":{},\"levels\":{nl},\"smoother\":\"{:?}\",\"pre\":{},\"post\":{},\"coarse_sweeps\":{},\"krylov\":\"{}\",\"tol\":{:e},\"cycles\":{cyc},\"rel_res\":{rel:e},\"factor\":{factor:.5},\"factor_last\":{last:.5},\"reductions\":{reductions},\"t_setup\":{t_setup:.6},\"wall\":{:.6},\"wall_max\":{:.6},\"t_vcycles\":{:.6},\"t_vcycles_max\":{:.6},\"t_per_cycle\":{:.6e},\"t_outer_halo\":{:.6e},\"hist\":{},",
+                "{{\"case\":\"poisson3d_gmg\",\"mode\":\"{}\",\"rep\":{rep},\"backend\":\"{backend}\",\"pes\":{np},\"threads\":\"{threads}\",\"par\":{},\"n\":{},\"dec\":{},\"points\":{},\"local\":{},\"levels\":{nl},\"smoother\":\"{:?}\",\"pre\":{},\"post\":{},\"coarse_sweeps\":{},\"krylov\":\"{}\",\"agg\":{},\"coarse_direct\":{},\"tol\":{:e},\"cycles\":{cyc},\"rel_res\":{rel:e},\"factor\":{factor:.5},\"factor_last\":{last:.5},\"reductions\":{reductions},\"t_setup\":{t_setup:.6},\"wall\":{:.6},\"wall_max\":{:.6},\"t_vcycles\":{:.6},\"t_vcycles_max\":{:.6},\"t_per_cycle\":{:.6e},\"t_outer_halo\":{:.6e},\"hist\":{},",
                 if o.local.is_some() { "weak" } else { "strong" },
                 o.par,
                 fmt_arr(&g.n),
@@ -706,6 +737,11 @@ fn run(world: &LamellarWorld, o: &Opts) -> Result<(Vec<String>, bool), String> {
                 o.post,
                 o.coarse,
                 if o.cg { "cg" } else { "none" },
+                o.agg.map_or("null".to_string(), |a| format!(
+                    "{{\"min_local\":{},\"target_local\":{}}}",
+                    a.min_local, a.target_local
+                )),
+                o.direct,
                 o.tol,
                 wall,
                 mx[base],

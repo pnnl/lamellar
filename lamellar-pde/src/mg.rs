@@ -13,9 +13,18 @@
 //!   cycle stays symmetric). Red-black is an exact Gauss-Seidel ordering for stencils that couple a point only to
 //!   points of the other colour (5- and 7-point); with diagonal couplings (9-point) it is a two-colour hybrid.
 //! - **Coarsest level**: coarsening stops when a dimension cannot be halved, a coarse box would be empty, or
-//!   [`GmgOpts::max_levels`] is reached; the coarsest level is smoothed [`MgOpts::coarse_sweeps`] times. At large PE
-//!   counts the coarsest grid stays large (one point per box at least); agglomerating it onto fewer PEs is a later
-//!   addition.
+//!   [`GmgOpts::max_levels`] is reached; the coarsest level is smoothed [`MgOpts::coarse_sweeps`] times, or solved
+//!   directly (dense LU, [`GmgOpts::coarse_direct`]) when it is on one PE and small enough.
+//! - **Agglomeration** ([`GmgOpts::agglomerate`], off by default; [`agglomerated_levels`]): when the next coarse
+//!   level would leave fewer than [`Agglomeration::min_local`] points on the largest box, or a coarse box would be
+//!   empty, the coarse levels move onto the first `k` PEs (a sub-team, `k` the largest of `P/2, P/4, ...` that keeps
+//!   [`Agglomeration::target_local`] points per PE, or one PE) with an inter-layout transfer
+//!   (`redist::Redistribute`: each fine PE packs the coarse values it computed, the owning coarse PE pulls them;
+//!   publish-pull with the two-slot rule). On the sub-team the hierarchy coarsens on as before and agglomerates
+//!   again; on one PE it coarsens serially to the end and the coarsest grid is solved directly
+//!   ([`GmgOpts::coarse_direct`]). PEs outside a sub-team hold idle levels ([`AggLevel::Idle`]): every level call is
+//!   a no-op on them, and they rejoin at the prolongation of the last level they own. The transfers copy values, so
+//!   the result is bitwise that of the serial hierarchy with the same levels (every PE count gives the same levels).
 //!
 //! Every level operator is `Infallible`; a transfer's halo exchange cannot fail with the lengths the hierarchy
 //! allocates (an unexpected transport error aborts, as in [`crate::stencil::StencilOperator`]). Results equal the
@@ -28,9 +37,13 @@
 #[cfg(feature = "lamellar")]
 use crate::error::PdeError;
 use crate::error::PdeLocalError;
+#[cfg(feature = "lamellar")]
+use crate::grid::IndexBox;
 use crate::grid::{Boundary, BoxDecomp, Centring, Grid, GridLayout};
 #[cfg(feature = "lamellar")]
 use crate::halo::{GridHalo, GridHaloOpts};
+#[cfg(feature = "lamellar")]
+use crate::redist::Redistribute;
 #[cfg(feature = "lamellar")]
 use crate::stencil::Reach;
 use lamellar_solvers::linear::mg::{Hierarchy, Level};
@@ -79,6 +92,45 @@ pub struct GmgOpts {
     /// the halo options of the transfers (distributed hierarchies)
     #[cfg(feature = "lamellar")]
     pub halo: GridHaloOpts,
+    /// coarse-level agglomeration ([`agglomerated_levels`]); default `None` (off)
+    pub agglomerate: Option<Agglomeration>,
+    /// solve the coarsest level directly (dense LU with partial pivoting, factored once at setup) when it lies on
+    /// one PE and has at most this many points; default 0 (off: smoothed `coarse_sweeps` times)
+    pub coarse_direct: usize,
+}
+
+/// When and where coarse levels are agglomerated ([`GmgOpts::agglomerate`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Agglomeration {
+    /// agglomerate before a coarse level whose largest box would have fewer points than this (default `8^3`)
+    pub min_local: usize,
+    /// the points per PE the agglomerated level keeps at least (the sub-team size), default `16^3`; below it one PE
+    pub target_local: usize,
+}
+
+impl Default for Agglomeration {
+    fn default() -> Self {
+        Self {
+            min_local: 512,
+            target_local: 4096,
+        }
+    }
+}
+
+impl Agglomeration {
+    /// Set [`Self::min_local`].
+    #[must_use]
+    pub fn with_min_local(mut self, v: usize) -> Self {
+        self.min_local = v;
+        self
+    }
+    /// Set [`Self::target_local`].
+    #[must_use]
+    pub fn with_target_local(mut self, v: usize) -> Self {
+        self.target_local = v;
+        self
+    }
 }
 
 impl Default for GmgOpts {
@@ -89,6 +141,8 @@ impl Default for GmgOpts {
             spd: false,
             #[cfg(feature = "lamellar")]
             halo: GridHaloOpts::default(),
+            agglomerate: None,
+            coarse_direct: 0,
         }
     }
 }
@@ -112,6 +166,18 @@ impl GmgOpts {
         self.max_levels = v;
         self
     }
+    /// Set [`Self::agglomerate`].
+    #[must_use]
+    pub fn with_agglomerate(mut self, v: Option<Agglomeration>) -> Self {
+        self.agglomerate = v;
+        self
+    }
+    /// Set [`Self::coarse_direct`].
+    #[must_use]
+    pub fn with_coarse_direct(mut self, v: usize) -> Self {
+        self.coarse_direct = v;
+        self
+    }
 }
 
 /// The next coarser grid and decomposition, if `grid` can be coarsened: vertex-centred, Dirichlet in every
@@ -120,6 +186,13 @@ pub fn coarsen<const D: usize>(
     grid: &Grid<D>,
     decomp: &BoxDecomp<D>,
 ) -> Option<(Grid<D>, BoxDecomp<D>)> {
+    let g = coarsen_grid(grid)?;
+    let dec = coarsen_decomp(grid, decomp)?;
+    Some((g, dec))
+}
+
+/// The next coarser grid alone (vertex-centred, Dirichlet, odd `n >= 3` in every dimension).
+fn coarsen_grid<const D: usize>(grid: &Grid<D>) -> Option<Grid<D>> {
     if grid.centring != Centring::Vertex
         || (0..D).any(|d| {
             grid.bc[d] != Boundary::Dirichlet || grid.n[d] < 3 || grid.n[d].is_multiple_of(2)
@@ -127,15 +200,34 @@ pub fn coarsen<const D: usize>(
     {
         return None;
     }
+    let n: [u64; D] = std::array::from_fn(|d| (grid.n[d] - 1) / 2);
+    Grid::new(n, grid.lo, grid.hi, grid.bc).ok()
+}
+
+/// The coarse decomposition that follows `decomp` on `grid`, if every coarse box is nonempty.
+fn coarsen_decomp<const D: usize>(grid: &Grid<D>, decomp: &BoxDecomp<D>) -> Option<BoxDecomp<D>> {
     let fine = decomp.splits_on(grid);
     // coarse point i is owned by the owner of fine point 2 i + 1: the slab boundary s becomes floor(s / 2)
     let splits: [Vec<u64>; D] = std::array::from_fn(|d| fine[d].iter().map(|s| s / 2).collect());
     if splits.iter().any(|s| s.windows(2).any(|w| w[0] >= w[1])) {
         return None;
     }
-    let n: [u64; D] = std::array::from_fn(|d| (grid.n[d] - 1) / 2);
-    let g = Grid::new(n, grid.lo, grid.hi, grid.bc).ok()?;
-    Some((g, BoxDecomp::from_splits(splits)))
+    Some(BoxDecomp::from_splits(splits))
+}
+
+/// The largest box of `decomp` on `grid`, in points.
+#[cfg(feature = "lamellar")]
+fn max_local<const D: usize>(grid: &Grid<D>, decomp: &BoxDecomp<D>) -> usize {
+    decomp
+        .splits_on(grid)
+        .iter()
+        .map(|s| {
+            s.windows(2)
+                .map(|w| (w[1] - w[0]) as usize)
+                .max()
+                .unwrap_or(0)
+        })
+        .product()
 }
 
 /// One level of a geometric hierarchy ([`Level`]).
@@ -148,6 +240,104 @@ pub struct GridLevel<const D: usize> {
     smoother: Smoother,
     tmp: Vec<f64>,
     halos: Option<(Halo<D>, Option<Halo<D>>)>,
+    direct: Option<DenseLu>,
+    #[cfg(feature = "lamellar")]
+    agg: Option<AggXfer<D>>,
+}
+
+/// The inter-layout transfer of the last level a team owns before an agglomeration (feature `lamellar`).
+#[cfg(feature = "lamellar")]
+struct AggXfer<const D: usize> {
+    /// the coarse points this PE computes in the restriction (those whose fine point `2 i + 1` it owns)
+    cb: IndexBox<D>,
+    /// the coarse points this PE's prolongation reads (its fine box's interpolation stencil, clipped to the grid)
+    nb: IndexBox<D>,
+    /// the coarse grid's points per dimension
+    cn: [u64; D],
+    down: Redistribute<D>,
+    up: Redistribute<D>,
+    ctmp: Vec<f64>,
+    etmp: Vec<f64>,
+    dst_len: usize,
+}
+
+/// A dense LU factorization with partial pivoting (the direct coarsest solve).
+#[derive(Debug)]
+struct DenseLu {
+    n: usize,
+    lu: Vec<f64>,
+    piv: Vec<usize>,
+}
+
+impl DenseLu {
+    /// Factor the matrix of `op` (`n` local points, one PE), formed column by column from `op` applied to the unit
+    /// vectors. Deterministic: the pivot is the first largest magnitude.
+    fn new(op: &mut LevelOp, n: usize) -> Result<Self, PdeLocalError> {
+        let mut a = vec![0.0; n * n];
+        let (mut e, mut col) = (vec![0.0; n], vec![0.0; n]);
+        for j in 0..n {
+            e[j] = 1.0;
+            let Ok(()) = op.apply(&e, &mut col);
+            e[j] = 0.0;
+            for i in 0..n {
+                a[i * n + j] = col[i];
+            }
+        }
+        let mut piv = vec![0usize; n];
+        for k in 0..n {
+            let mut p = k;
+            for i in k + 1..n {
+                if a[i * n + k].abs() > a[p * n + k].abs() {
+                    p = i;
+                }
+            }
+            piv[k] = p;
+            if a[p * n + k] == 0.0 || !a[p * n + k].is_finite() {
+                return Err(PdeLocalError::Invalid(
+                    "multigrid: the coarsest operator is singular",
+                ));
+            }
+            if p != k {
+                for j in 0..n {
+                    a.swap(k * n + j, p * n + j);
+                }
+            }
+            let d = a[k * n + k];
+            for i in k + 1..n {
+                let l = a[i * n + k] / d;
+                a[i * n + k] = l;
+                if l != 0.0 {
+                    for j in k + 1..n {
+                        a[i * n + j] -= l * a[k * n + j];
+                    }
+                }
+            }
+        }
+        Ok(Self { n, lu: a, piv })
+    }
+
+    /// `x = A^{-1} b`.
+    fn solve(&self, b: &[f64], x: &mut [f64]) {
+        let n = self.n;
+        x.copy_from_slice(b);
+        for (k, &p) in self.piv.iter().enumerate() {
+            x.swap(k, p);
+        }
+        for i in 0..n {
+            let mut s = x[i];
+            for j in 0..i {
+                s -= self.lu[i * n + j] * x[j];
+            }
+            x[i] = s;
+        }
+        for i in (0..n).rev() {
+            let mut s = x[i];
+            for j in i + 1..n {
+                s -= self.lu[i * n + j] * x[j];
+            }
+            x[i] = s / self.lu[i * n + i];
+        }
+    }
 }
 
 impl<const D: usize> std::fmt::Debug for GridLevel<D> {
@@ -212,7 +402,33 @@ impl<const D: usize> GridLevel<D> {
             smoother,
             tmp,
             halos: None,
+            direct: None,
+            #[cfg(feature = "lamellar")]
+            agg: None,
         })
+    }
+
+    /// Solve this level directly (it must be on one PE, and the coarsest).
+    fn set_direct(&mut self) -> Result<(), PdeLocalError> {
+        if self.lay.np() != 1 {
+            return Err(PdeLocalError::Invalid(
+                "multigrid: a direct coarsest solve needs the level on one PE",
+            ));
+        }
+        self.direct = Some(DenseLu::new(&mut self.op, self.lay.local_len())?);
+        Ok(())
+    }
+
+    /// Whether this level is solved directly ([`GmgOpts::coarse_direct`]).
+    pub fn is_direct(&self) -> bool {
+        self.direct.is_some()
+    }
+
+    /// The counters of the agglomeration transfers (the restriction's and the prolongation's), if this is the last
+    /// level of its team before an agglomeration.
+    #[cfg(feature = "lamellar")]
+    pub fn agglomerate_stats(&self) -> Option<(&crate::halo::HaloStats, &crate::halo::HaloStats)> {
+        self.agg.as_ref().map(|a| (a.down.stats(), a.up.stats()))
     }
 
     /// The layout of this level.
@@ -308,6 +524,69 @@ fn for_each_local<const D: usize>(ext: [usize; D], mut f: impl FnMut(usize, [usi
     }
 }
 
+/// Full weighting onto the coarse box `clo + [0, cext)` from the fine data read by `read` (fine local coordinates
+/// relative to `flo`).
+fn restrict_box<const D: usize>(
+    flo: [u64; D],
+    clo: [u64; D],
+    cext: [usize; D],
+    read: &dyn Fn([isize; D]) -> f64,
+    rc: &mut [f64],
+) {
+    for_each_local(cext, |k, i| {
+        // the fine point 2 I + 1 of coarse I, in fine local coordinates
+        let c: [isize; D] =
+            std::array::from_fn(|d| (2 * (clo[d] + i[d] as u64) + 1) as isize - flo[d] as isize);
+        let mut acc = 0.0;
+        for o in 0..3usize.pow(D as u32) {
+            let mut w = 1.0;
+            let mut j = c;
+            let mut t = o;
+            for jd in j.iter_mut() {
+                let od = (t % 3) as isize - 1;
+                t /= 3;
+                *jd += od;
+                w *= if od == 0 { 0.5 } else { 0.25 };
+            }
+            acc += w * read(j);
+        }
+        rc[k] = acc;
+    });
+}
+
+/// `x += P e` on the fine box `flo + [0, fext)`, reading `e` with `read` (coarse coordinates relative to `clo`).
+fn prolong_box<const D: usize>(
+    flo: [u64; D],
+    fext: [usize; D],
+    clo: [u64; D],
+    read: &dyn Fn([isize; D]) -> f64,
+    x: &mut [f64],
+) {
+    for_each_local(fext, |k, i| {
+        // per dimension: an odd fine index 2 I + 1 takes coarse I; an even one 2 I takes (I - 1, I) / 2
+        let mut terms: Vec<([isize; D], f64)> = vec![([0; D], 1.0)];
+        for d in 0..D {
+            let g = flo[d] + i[d] as u64;
+            let mut next = Vec::with_capacity(terms.len() * 2);
+            for (j, w) in &terms {
+                if g % 2 == 1 {
+                    let mut j = *j;
+                    j[d] = ((g - 1) / 2) as isize - clo[d] as isize;
+                    next.push((j, *w));
+                } else {
+                    for c in [g as isize / 2 - 1, g as isize / 2] {
+                        let mut j = *j;
+                        j[d] = c - clo[d] as isize;
+                        next.push((j, 0.5 * w));
+                    }
+                }
+            }
+            terms = next;
+        }
+        x[k] += terms.iter().map(|(j, w)| w * read(*j)).sum::<f64>();
+    });
+}
+
 impl<const D: usize> DistOperator for GridLevel<D> {
     fn global_len(&self) -> u64 {
         self.lay.global_len()
@@ -329,6 +608,11 @@ impl<const D: usize> Level<f64> for GridLevel<D> {
         sweeps: u32,
         pre: bool,
     ) -> Result<(), Infallible> {
+        if let Some(lu) = &self.direct {
+            // the coarsest level, solved: x = A^{-1} b
+            lu.solve(b, x);
+            return Ok(());
+        }
         let lo = self.lay.local_box().lo;
         let ext = self.lay.extent();
         for _ in 0..sweeps {
@@ -357,73 +641,67 @@ impl<const D: usize> Level<f64> for GridLevel<D> {
         Ok(())
     }
     fn restrict(&mut self, r: &[f64], rc: &mut [f64]) -> Result<(), Infallible> {
+        let flo = self.lay.local_box().lo;
+        #[cfg(feature = "lamellar")]
+        if let Some(a) = self.agg.as_mut() {
+            // compute the coarse points this PE owns in the fine sense, then move them to their coarse owners
+            let (clo, cext) = (a.cb.lo, a.cb.extent());
+            let halo = self.halos.as_mut().map(|h| &mut h.0);
+            let out = &mut a.ctmp;
+            Self::with_reader(&self.lay, halo, r, |read| {
+                restrict_box(flo, clo, cext, read, out)
+            });
+            a.down.exchange(&a.ctmp, rc);
+            return Ok(());
+        }
         let Some(cl) = &self.coarse else {
             return Ok(());
         };
-        let (flo, clo, cext) = (self.lay.local_box().lo, cl.local_box().lo, cl.extent());
+        let (clo, cext) = (cl.local_box().lo, cl.extent());
         let halo = self.halos.as_mut().map(|h| &mut h.0);
         Self::with_reader(&self.lay, halo, r, |read| {
-            for_each_local(cext, |k, i| {
-                // the fine point 2 I + 1 of coarse I, in fine local coordinates
-                let c: [isize; D] = std::array::from_fn(|d| {
-                    (2 * (clo[d] + i[d] as u64) + 1) as isize - flo[d] as isize
-                });
-                let mut acc = 0.0;
-                for o in 0..3usize.pow(D as u32) {
-                    let mut w = 1.0;
-                    let mut j = c;
-                    let mut t = o;
-                    for jd in j.iter_mut() {
-                        let od = (t % 3) as isize - 1;
-                        t /= 3;
-                        *jd += od;
-                        w *= if od == 0 { 0.5 } else { 0.25 };
-                    }
-                    acc += w * read(j);
-                }
-                rc[k] = acc;
-            });
+            restrict_box(flo, clo, cext, read, rc)
         });
         Ok(())
     }
     fn prolong_add(&mut self, e: &[f64], x: &mut [f64]) -> Result<(), Infallible> {
+        let (flo, fext) = (self.lay.local_box().lo, self.lay.extent());
+        #[cfg(feature = "lamellar")]
+        if let Some(a) = self.agg.as_mut() {
+            // fetch the coarse points this PE's interpolation reads, then interpolate locally
+            a.up.exchange(e, &mut a.etmp);
+            let (nb, cn, et) = (a.nb, a.cn, &a.etmp);
+            let st = strides(nb.extent());
+            let ext = nb.extent();
+            let read = |j: [isize; D]| -> f64 {
+                // j is relative to nb.lo; points past the grid's Dirichlet edge are 0
+                if (0..D).any(|d| {
+                    let g = nb.lo[d] as isize + j[d];
+                    g < 0 || g >= cn[d] as isize
+                }) {
+                    return 0.0;
+                }
+                if (0..D).any(|d| j[d] < 0 || j[d] as usize >= ext[d]) {
+                    crate::error::fatal("multigrid: a coarse point outside the agglomerated box")
+                }
+                et[(0..D).map(|d| j[d] as usize * st[d]).sum::<usize>()]
+            };
+            prolong_box(flo, fext, nb.lo, &read, x);
+            return Ok(());
+        }
         let Some(cl) = &self.coarse else {
             return Ok(());
         };
-        let (flo, fext, clo) = (
-            self.lay.local_box().lo,
-            self.lay.extent(),
-            cl.local_box().lo,
-        );
+        let clo = cl.local_box().lo;
         let halo = self.halos.as_mut().and_then(|h| h.1.as_mut());
-        Self::with_reader(cl, halo, e, |read| {
-            for_each_local(fext, |k, i| {
-                // per dimension: an odd fine index 2 I + 1 takes coarse I; an even one 2 I takes (I - 1, I) / 2
-                let mut terms: Vec<([isize; D], f64)> = vec![([0; D], 1.0)];
-                for d in 0..D {
-                    let g = flo[d] + i[d] as u64;
-                    let mut next = Vec::with_capacity(terms.len() * 2);
-                    for (j, w) in &terms {
-                        if g % 2 == 1 {
-                            let mut j = *j;
-                            j[d] = ((g - 1) / 2) as isize - clo[d] as isize;
-                            next.push((j, *w));
-                        } else {
-                            for c in [g as isize / 2 - 1, g as isize / 2] {
-                                let mut j = *j;
-                                j[d] = c - clo[d] as isize;
-                                next.push((j, 0.5 * w));
-                            }
-                        }
-                    }
-                    terms = next;
-                }
-                x[k] += terms.iter().map(|(j, w)| w * read(*j)).sum::<f64>();
-            });
-        });
+        Self::with_reader(cl, halo, e, |read| prolong_box(flo, fext, clo, read, x));
         Ok(())
     }
     fn coarse_len(&self) -> usize {
+        #[cfg(feature = "lamellar")]
+        if let Some(a) = &self.agg {
+            return a.dst_len;
+        }
         self.coarse.as_ref().map_or(0, GridLayout::local_len)
     }
     fn properties(&self) -> OpProps {
@@ -449,14 +727,14 @@ pub fn serial_hierarchy<const D: usize>(
         .map(|(g, dec)| GridLayout::new(g, dec, 0))
         .collect::<Result<Vec<_>, _>>()?;
     let mut levels: Vec<Box<dyn Level<f64, Error = Infallible>>> = Vec::new();
+    let nl = grids.len();
     for (l, ((g, _), lay)) in grids.iter().zip(&lays).enumerate() {
         let op = build(g, lay)?;
-        levels.push(Box::new(GridLevel::new(
-            op,
-            lay.clone(),
-            lays.get(l + 1).cloned(),
-            opts,
-        )?));
+        let mut lev = GridLevel::new(op, lay.clone(), lays.get(l + 1).cloned(), opts)?;
+        if l + 1 == nl && lay.local_len() <= opts.coarse_direct {
+            lev.set_direct()?;
+        }
+        levels.push(Box::new(lev));
     }
     Hierarchy::new(levels).map_err(|_| PdeLocalError::Invalid("multigrid: inconsistent levels"))
 }
@@ -539,4 +817,378 @@ pub fn grid_levels<const D: usize>(
         levels.push(lev);
     }
     Ok(levels)
+}
+
+/// A level of an agglomerated hierarchy ([`agglomerated_levels`]) on one PE: a grid level of the team that owns it,
+/// or an idle level on a PE outside that team (no points; every call is a no-op).
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum AggLevel<const D: usize> {
+    /// a level this PE takes part in
+    Member(Box<GridLevel<D>>),
+    /// a level on a sub-team this PE is not in
+    Idle {
+        /// the level's global length
+        global: u64,
+        /// the declared properties (those every level of the hierarchy declares, for an HPD cycle)
+        props: OpProps,
+    },
+}
+
+impl<const D: usize> AggLevel<D> {
+    /// The grid level, if this PE takes part in it.
+    pub fn member(&self) -> Option<&GridLevel<D>> {
+        match self {
+            AggLevel::Member(l) => Some(l.as_ref()),
+            AggLevel::Idle { .. } => None,
+        }
+    }
+}
+
+impl<const D: usize> DistOperator for AggLevel<D> {
+    fn global_len(&self) -> u64 {
+        match self {
+            AggLevel::Member(l) => l.global_len(),
+            AggLevel::Idle { global, .. } => *global,
+        }
+    }
+    fn local_range(&self) -> Range<u64> {
+        match self {
+            AggLevel::Member(l) => l.local_range(),
+            AggLevel::Idle { global, .. } => *global..*global,
+        }
+    }
+}
+
+impl<const D: usize> Level<f64> for AggLevel<D> {
+    type Error = Infallible;
+    fn apply(&mut self, x: &[f64], y: &mut [f64]) -> Result<(), Infallible> {
+        match self {
+            AggLevel::Member(l) => l.apply(x, y),
+            AggLevel::Idle { .. } => Ok(()),
+        }
+    }
+    fn smooth(
+        &mut self,
+        b: &[f64],
+        x: &mut [f64],
+        sweeps: u32,
+        pre: bool,
+    ) -> Result<(), Infallible> {
+        match self {
+            AggLevel::Member(l) => l.smooth(b, x, sweeps, pre),
+            AggLevel::Idle { .. } => Ok(()),
+        }
+    }
+    fn restrict(&mut self, r: &[f64], rc: &mut [f64]) -> Result<(), Infallible> {
+        match self {
+            AggLevel::Member(l) => l.restrict(r, rc),
+            AggLevel::Idle { .. } => Ok(()),
+        }
+    }
+    fn prolong_add(&mut self, e: &[f64], x: &mut [f64]) -> Result<(), Infallible> {
+        match self {
+            AggLevel::Member(l) => l.prolong_add(e, x),
+            AggLevel::Idle { .. } => Ok(()),
+        }
+    }
+    fn coarse_len(&self) -> usize {
+        match self {
+            AggLevel::Member(l) => l.coarse_len(),
+            AggLevel::Idle { .. } => 0,
+        }
+    }
+    fn properties(&self) -> OpProps {
+        match self {
+            AggLevel::Member(l) => l.properties(),
+            AggLevel::Idle { props, .. } => *props,
+        }
+    }
+}
+
+/// The agreements (over the whole team) each level of [`agglomerated_levels`] makes on every PE.
+#[cfg(feature = "lamellar")]
+const AGREES: usize = 5;
+
+/// One counted agreement of a local result over the team.
+#[cfg(feature = "lamellar")]
+fn ag<T>(
+    comm: &mut lamellar_solvers::comm::TeamComm,
+    agreed: &mut usize,
+    r: Result<T, PdeError<Infallible>>,
+) -> Result<T, PdeError<Infallible>> {
+    *agreed += 1;
+    lamellar_solvers::error::agree_result(comm, r)
+}
+
+/// The remaining agreements of a level (successes), up to [`AGREES`].
+#[cfg(feature = "lamellar")]
+fn pad(
+    comm: &mut lamellar_solvers::comm::TeamComm,
+    agreed: &mut usize,
+) -> Result<(), PdeError<Infallible>> {
+    while *agreed < AGREES {
+        ag(comm, agreed, Ok(()))?;
+    }
+    Ok(())
+}
+
+/// The plan of one level of an agglomerated hierarchy.
+#[cfg(feature = "lamellar")]
+struct PlanLevel<const D: usize> {
+    g: Grid<D>,
+    dec: BoxDecomp<D>,
+    stage: usize,
+}
+
+/// The coarse points the owner of fine box `[flo, fhi)` computes in the restriction (fine point `2 i + 1` in the
+/// box), and those its prolongation reads (clipped to `[0, cn)`), per dimension.
+#[cfg(feature = "lamellar")]
+fn owner_and_needed<const D: usize>(f: &IndexBox<D>, cn: [u64; D]) -> (IndexBox<D>, IndexBox<D>) {
+    let cb = IndexBox {
+        lo: std::array::from_fn(|d| f.lo[d] / 2),
+        hi: std::array::from_fn(|d| f.hi[d] / 2),
+    };
+    let nb = IndexBox {
+        lo: std::array::from_fn(|d| f.lo[d].div_ceil(2).saturating_sub(1).min(cn[d])),
+        hi: std::array::from_fn(|d| f.hi[d].div_ceil(2).min(cn[d])),
+    };
+    (cb, nb)
+}
+
+/// **Collective** over `team`: the levels of a distributed hierarchy with coarse-level agglomeration
+/// ([`GmgOpts::agglomerate`]; module documentation), finest first. `build(team, grid, decomp)` makes each level's
+/// operator: collectively over `Some(team)` (the team or a sub-team that owns the level; it is called on that
+/// team's PEs only), or serially for `None` (a level on one PE). Without [`GmgOpts::agglomerate`] the levels are
+/// those of [`grid_levels`]. The sub-teams are the first `k` PEs of `team`; they and their arrays live in the
+/// levels, so the levels must be dropped before the world. Local errors are agreed over `team`.
+#[cfg(feature = "lamellar")]
+pub fn agglomerated_levels<const D: usize>(
+    team: &std::sync::Arc<lamellar::LamellarTeam>,
+    grid: &Grid<D>,
+    decomp: &BoxDecomp<D>,
+    opts: &GmgOpts,
+    mut build: impl FnMut(
+        Option<&std::sync::Arc<lamellar::LamellarTeam>>,
+        &Grid<D>,
+        &BoxDecomp<D>,
+    ) -> Result<LevelOp, PdeError<Infallible>>,
+) -> Result<Vec<AggLevel<D>>, PdeError<Infallible>> {
+    use lamellar_solvers::error::agree_result;
+    let Some(agg) = opts.agglomerate else {
+        return Ok(
+            grid_levels(team, grid, decomp, opts, |g, d| build(Some(team), g, d))?
+                .into_iter()
+                .map(|l| AggLevel::Member(Box::new(l)))
+                .collect(),
+        );
+    };
+    let me = team
+        .team_pe_id()
+        .map_err(|_| PdeError::Dist(lamellar_solvers::dist::DistError::NotInTeam))?;
+    let mut comm = lamellar_solvers::comm::TeamComm::new(team).map_err(PdeError::Comm)?;
+    // the plan: the same on every PE (it depends only on the arguments)
+    let mut stages = vec![team.num_pes()];
+    let mut plan = vec![PlanLevel {
+        g: grid.clone(),
+        dec: decomp.clone(),
+        stage: 0,
+    }];
+    while plan.len() < opts.max_levels.max(1) {
+        let last = &plan[plan.len() - 1];
+        let Some(ng) = coarsen_grid(&last.g) else {
+            break;
+        };
+        let (s, np) = (last.stage, stages[last.stage]);
+        if np == 1 {
+            plan.push(PlanLevel {
+                g: ng,
+                dec: BoxDecomp::new([1; D]),
+                stage: s,
+            });
+            continue;
+        }
+        if let Some(c) = coarsen_decomp(&last.g, &last.dec)
+            && max_local(&ng, &c) >= agg.min_local
+        {
+            plan.push(PlanLevel {
+                g: ng,
+                dec: c,
+                stage: s,
+            });
+            continue;
+        }
+        // agglomerate: the largest of np/2, np/4, ... that keeps target_local points per PE, else one PE
+        let mut k = np / 2;
+        while k > 1 && ng.len() < (k * agg.target_local.max(1)) as u64 {
+            k /= 2;
+        }
+        let dec = match k {
+            0 | 1 => None,
+            _ => BoxDecomp::balanced(&ng, k, 1)
+                .ok()
+                .filter(|d| max_local(&ng, d) > 0),
+        };
+        let (k, dec) = match dec {
+            Some(d) => (k, d),
+            None => (1, BoxDecomp::new([1; D])),
+        };
+        stages.push(k);
+        plan.push(PlanLevel {
+            g: ng,
+            dec,
+            stage: stages.len() - 1,
+        });
+    }
+    // the teams of the stages (collective over `team`, in order): None for one PE or a non-member
+    let mut teams: Vec<Option<std::sync::Arc<lamellar::LamellarTeam>>> = vec![Some(team.clone())];
+    for &k in &stages[1..] {
+        if k == 1 {
+            teams.push(None);
+            continue;
+        }
+        let sub = lamellar::LamellarTeam::create_subteam_from_arch(
+            team.clone(),
+            lamellar::StridedArch::new(0, 1, k),
+        );
+        let member = sub.filter(|t| t.team_pe_id().is_ok());
+        let ok = (me < k) == member.is_some();
+        agree_result(
+            &mut comm,
+            if ok {
+                Ok(())
+            } else {
+                Err(PdeError::<Infallible>::from(PdeLocalError::Invalid(
+                    "multigrid: sub-team membership differs from the plan",
+                )))
+            },
+        )?;
+        teams.push(member);
+    }
+    let props = OpProps::GENERAL
+        .with_real(true)
+        .with_hermitian(opts.spd)
+        .with_positive_definite(opts.spd);
+    let nl = plan.len();
+    let mut levels = Vec::new();
+    for l in 0..nl {
+        let p = &plan[l];
+        let k = stages[p.stage];
+        // every PE makes AGREES agreements per level (over `team`), whatever its part in the level
+        let mut agreed = 0usize;
+        if me >= k {
+            pad(&mut comm, &mut agreed)?;
+            levels.push(AggLevel::Idle {
+                global: p.g.len(),
+                props,
+            });
+            continue;
+        }
+        let serial = k == 1;
+        let st = if serial {
+            None
+        } else {
+            teams[p.stage].as_ref()
+        };
+        let rank = if serial { 0 } else { me };
+        let next = plan.get(l + 1);
+        let boundary = next.is_some_and(|n| n.stage != p.stage);
+        let res = (|| -> Result<GridLevel<D>, PdeError<Infallible>> {
+            let lay = GridLayout::new(&p.g, &p.dec, rank)?;
+            let op = build(st, &p.g, &p.dec)?;
+            let coarse = match next {
+                Some(n) if !boundary => Some(GridLayout::new(&n.g, &n.dec, rank)?),
+                _ => None,
+            };
+            let mut lev = GridLevel::new(op, lay, coarse, opts)?;
+            if l + 1 == nl && serial && lev.lay.local_len() <= opts.coarse_direct {
+                lev.set_direct()?;
+            }
+            Ok(lev)
+        })();
+        let mut lev = ag(&mut comm, &mut agreed, res)?;
+        if let Some(t) = st {
+            // members of a multi-PE team: the transfer halos and, at a boundary, the agglomeration transfer
+            // (collective over the level's team, in the same order on its PEs; errors agreed over `team`)
+            let fine = GridHalo::new(t, &lev.lay, 1, Reach::All, 1, opts.halo.clone())
+                .map_err(PdeError::Dist);
+            let fine = ag(&mut comm, &mut agreed, fine)?;
+            let ch = match &lev.coarse {
+                Some(cl) => {
+                    let h = GridHalo::new(t, cl, 1, Reach::All, 1, opts.halo.clone())
+                        .map_err(PdeError::Dist);
+                    Some(ag(&mut comm, &mut agreed, h)?)
+                }
+                None => {
+                    ag(&mut comm, &mut agreed, Ok::<(), PdeError<Infallible>>(()))?;
+                    None
+                }
+            };
+            lev.halos = Some((fine, ch));
+            let x = match next {
+                Some(n) if boundary => {
+                    let kn = stages[n.stage];
+                    let cn = n.g.n;
+                    let nlay = GridLayout::new(&n.g, &n.dec, 0)?;
+                    let empty = IndexBox {
+                        lo: [0; D],
+                        hi: [0; D],
+                    };
+                    let (cbs, nbs): (Vec<_>, Vec<_>) = (0..k)
+                        .map(|r| owner_and_needed(&lev.lay.box_of(r), cn))
+                        .unzip();
+                    let dst: Vec<IndexBox<D>> = (0..k)
+                        .map(|r| if r < kn { nlay.box_of(r) } else { empty })
+                        .collect();
+                    let down = Redistribute::new(t, &cbs, &dst).map_err(PdeError::Dist);
+                    let down = ag(&mut comm, &mut agreed, down)?;
+                    let up = Redistribute::new(t, &dst, &nbs).map_err(PdeError::Dist);
+                    let up = ag(&mut comm, &mut agreed, up)?;
+                    let (cb, nb) = (cbs[me], nbs[me]);
+                    Some(AggXfer {
+                        cb,
+                        nb,
+                        cn,
+                        down,
+                        up,
+                        ctmp: vec![0.0; cb.len()],
+                        etmp: vec![0.0; nb.len()],
+                        dst_len: dst[me].len(),
+                    })
+                }
+                _ => None,
+            };
+            lev.agg = x;
+        }
+        // a one-PE level has no halos (the serial transfers)
+        pad(&mut comm, &mut agreed)?;
+        levels.push(AggLevel::Member(Box::new(lev)));
+    }
+    Ok(levels)
+}
+
+/// **Collective**: [`agglomerated_levels`] as a [`Hierarchy`].
+#[cfg(feature = "lamellar")]
+pub fn agglomerated_hierarchy<const D: usize>(
+    team: &std::sync::Arc<lamellar::LamellarTeam>,
+    grid: &Grid<D>,
+    decomp: &BoxDecomp<D>,
+    opts: &GmgOpts,
+    build: impl FnMut(
+        Option<&std::sync::Arc<lamellar::LamellarTeam>>,
+        &Grid<D>,
+        &BoxDecomp<D>,
+    ) -> Result<LevelOp, PdeError<Infallible>>,
+) -> Result<Hierarchy<f64, Infallible>, PdeError<Infallible>> {
+    let mut comm = lamellar_solvers::comm::TeamComm::new(team).map_err(PdeError::Comm)?;
+    let levels = agglomerated_levels(team, grid, decomp, opts, build)?
+        .into_iter()
+        .map(|l| Box::new(l) as Box<dyn Level<f64, Error = Infallible>>)
+        .collect();
+    lamellar_solvers::error::agree_result(
+        &mut comm,
+        Hierarchy::new(levels).map_err(|_| {
+            PdeError::<Infallible>::from(PdeLocalError::Invalid("multigrid: inconsistent levels"))
+        }),
+    )
 }
