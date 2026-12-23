@@ -8,6 +8,7 @@ use std::{
 };
 
 use super::{Shard, UcxAlloc, UcxBarrier, context::Context, endpoint::Endpoint, error::Error};
+use crate::lamellae::comm::error::{AllocError, AllocResult};
 use crate::lamellae::ucx_common::{RKeyBuffer, push_token, split_slot};
 use lamellar_ucx_sys::*;
 use pmi::pmi::Pmi;
@@ -156,11 +157,14 @@ impl MemoryHandleInner {
     /// peers can target it. Nothing is allocated or freed: dropping the handle only unmaps the
     /// registration. The base address is the one passed in, not the one `ucp_mem_query` reports
     /// (UCX's registration cache may round a region out to page boundaries).
+    ///
+    /// Returns [`AllocError::RegistrationFailed`] when `ucp_mem_map` refuses the range (REG-ERR1: the caller then takes
+    /// part in the key exchange with the failed-entry marker, so every PE returns an error).
     pub(crate) fn register_external(
         context: &Arc<Context>,
         addr: *mut c_void,
         size: usize,
-    ) -> Arc<Self> {
+    ) -> AllocResult<Arc<Self>> {
         let params = ucp_mem_map_params_t {
             field_mask: (ucp_mem_map_params_field::UCP_MEM_MAP_PARAM_FIELD_ADDRESS
                 | ucp_mem_map_params_field::UCP_MEM_MAP_PARAM_FIELD_LENGTH
@@ -176,18 +180,18 @@ impl MemoryHandleInner {
         let mut handle = MaybeUninit::uninit();
         // SAFETY: `params` describes a range the caller owns and keeps alive for the registration (this fn's contract), and `handle` is a valid out-pointer.
         let status = unsafe { ucp_mem_map(context.handle, &raw const params, handle.as_mut_ptr()) };
-        assert_eq!(
-            status,
-            ucs_status_t::UCS_OK,
-            "ucp_mem_map could not register {size} bytes at {addr:p} (status {status:?})"
-        );
-        Arc::new(MemoryHandleInner {
-            // SAFETY: `ucp_mem_map` returned `UCS_OK` (asserted above), so it initialised `handle`.
+        if status != ucs_status_t::UCS_OK {
+            return Err(AllocError::RegistrationFailed(format!(
+                "ucp_mem_map could not register {size} bytes at {addr:p} (status {status:?})"
+            )));
+        }
+        Ok(Arc::new(MemoryHandleInner {
+            // SAFETY: `ucp_mem_map` returned `UCS_OK` (checked above), so it initialised `handle`.
             handle: unsafe { handle.assume_init() },
             addr: addr as usize,
             context: context.clone(),
             ext_ref_cnts: Some([AtomicUsize::new(0), AtomicUsize::new(0)]),
-        })
+        }))
     }
 
     #[cfg(feature = "enable-on-node-shmem")]
@@ -195,7 +199,7 @@ impl MemoryHandleInner {
         context: &Arc<Context>,
         addr: *mut c_void,
         size: usize,
-    ) -> Arc<Self> {
+    ) -> AllocResult<Arc<Self>> {
         let params = ucp_mem_map_params_t {
             field_mask: (ucp_mem_map_params_field::UCP_MEM_MAP_PARAM_FIELD_ADDRESS
                 | ucp_mem_map_params_field::UCP_MEM_MAP_PARAM_FIELD_LENGTH
@@ -211,30 +215,17 @@ impl MemoryHandleInner {
         let mut handle = MaybeUninit::uninit();
         // SAFETY: `params` describes the caller's existing mapping of `size` bytes, and `handle` is a valid out-pointer.
         let status = unsafe { ucp_mem_map(context.handle, &raw const params, handle.as_mut_ptr()) };
-        assert_eq!(status, ucs_status_t::UCS_OK);
-        // SAFETY: `ucp_mem_map` returned `UCS_OK` (asserted above), so it initialised `handle`.
-        let handle = unsafe { handle.assume_init() };
-        let mut attr = ucp_mem_attr_t {
-            field_mask: (ucp_mem_attr_field::UCP_MEM_ATTR_FIELD_ADDRESS
-                | ucp_mem_attr_field::UCP_MEM_ATTR_FIELD_LENGTH)
-                .0 as u64,
-            length: size as _,
-            address: std::ptr::null_mut(),
-            mem_type: ucs_memory_type::UCS_MEMORY_TYPE_HOST,
-        };
-        // SAFETY: `handle` is the live memory handle mapped above and `attr` is a valid, initialised out-struct.
-        let status = unsafe { ucp_mem_query(handle, &raw mut attr) };
-        assert_eq!(status, ucs_status_t::UCS_OK);
-
-        Arc::new(MemoryHandleInner {
-            handle,
-            addr: attr.address as _,
-            context: context.clone(),
-            ext_ref_cnts: None,
-        })
+        if status != ucs_status_t::UCS_OK {
+            return Err(AllocError::RegistrationFailed(format!(
+                "ucp_mem_map of {size} bytes failed (status {status:?})"
+            )));
+        }
+        // SAFETY: `ucp_mem_map` returned `UCS_OK` (checked above), so it initialised `handle`.
+        Self::queried(context, unsafe { handle.assume_init() }, size)
     }
     // removed mem_handle method, no longer needed
-    pub(crate) fn alloc(context: &Arc<Context>, size: usize) -> Arc<Self> {
+    /// UCP allocates and registers `size` bytes. Returns [`AllocError::RegistrationFailed`] if it cannot (REG-ERR1).
+    pub(crate) fn alloc(context: &Arc<Context>, size: usize) -> AllocResult<Arc<Self>> {
         let params = ucp_mem_map_params_t {
             field_mask: (ucp_mem_map_params_field::UCP_MEM_MAP_PARAM_FIELD_LENGTH
                 | ucp_mem_map_params_field::UCP_MEM_MAP_PARAM_FIELD_FLAGS)
@@ -249,9 +240,24 @@ impl MemoryHandleInner {
         let mut handle = MaybeUninit::uninit();
         // SAFETY: `params` asks UCP to allocate `size` bytes itself (`UCP_MEM_MAP_ALLOCATE`, no address), and `handle` is a valid out-pointer.
         let status = unsafe { ucp_mem_map(context.handle, &raw const params, handle.as_mut_ptr()) };
-        assert_eq!(status, ucs_status_t::UCS_OK);
-        // SAFETY: `ucp_mem_map` returned `UCS_OK` (asserted above), so it initialised `handle`.
-        let handle = unsafe { handle.assume_init() };
+        if status != ucs_status_t::UCS_OK {
+            return Err(AllocError::RegistrationFailed(format!(
+                "ucp_mem_map of {size} bytes failed (status {status:?})"
+            )));
+        }
+        // SAFETY: `ucp_mem_map` returned `UCS_OK` (checked above), so it initialised `handle`.
+        Self::queried(context, unsafe { handle.assume_init() }, size)
+    }
+
+    /// Wraps a freshly mapped `handle` of `size` bytes, taking its base address from `ucp_mem_query`. On a query failure
+    /// the handle is unmapped (by the drop of the wrapper) and the error returned.
+    fn queried(context: &Arc<Context>, handle: ucp_mem_h, size: usize) -> AllocResult<Arc<Self>> {
+        let mut inner = MemoryHandleInner {
+            handle,
+            addr: 0,
+            context: context.clone(),
+            ext_ref_cnts: None,
+        };
         let mut attr = ucp_mem_attr_t {
             field_mask: (ucp_mem_attr_field::UCP_MEM_ATTR_FIELD_ADDRESS
                 | ucp_mem_attr_field::UCP_MEM_ATTR_FIELD_LENGTH)
@@ -260,20 +266,25 @@ impl MemoryHandleInner {
             address: std::ptr::null_mut(),
             mem_type: ucs_memory_type::UCS_MEMORY_TYPE_HOST,
         };
-        // SAFETY: `handle` is the live memory handle mapped above and `attr` is a valid, initialised out-struct.
+        // SAFETY: `handle` is the live memory handle the caller just mapped and `attr` is a valid, initialised out-struct.
         let status = unsafe { ucp_mem_query(handle, &raw mut attr) };
-        assert_eq!(status, ucs_status_t::UCS_OK);
-
-        Arc::new(MemoryHandleInner {
-            handle,
-            addr: attr.address as _,
-            context: context.clone(),
-            ext_ref_cnts: None,
-        })
+        if status != ucs_status_t::UCS_OK {
+            return Err(AllocError::RegistrationFailed(format!(
+                "ucp_mem_query of a {size}-byte mapping failed (status {status:?})"
+            )));
+        }
+        inner.addr = attr.address as _;
+        Ok(Arc::new(inner))
     }
 
     /// Packs into the buffer a remote access key (RKEY) object.
     pub(crate) fn pack(&self) -> RKeyBuffer {
+        self.try_pack()
+            .unwrap_or_else(|status| panic!("ucp_rkey_pack failed (status {status:?})"))
+    }
+
+    /// [`Self::pack`], returning the status on failure.
+    pub(crate) fn try_pack(&self) -> Result<RKeyBuffer, ucs_status_t> {
         let mut buf = MaybeUninit::uninit();
         let mut len = MaybeUninit::uninit();
         // SAFETY: `self.handle` is this region's live memory handle on `self.context`, and `buf`/`len` are valid out-pointers.
@@ -285,12 +296,40 @@ impl MemoryHandleInner {
                 len.as_mut_ptr(),
             )
         };
-        assert_eq!(status, ucs_status_t::UCS_OK);
-        RKeyBuffer {
-            // SAFETY: `ucp_rkey_pack` returned `UCS_OK` (asserted above), so it initialised `buf` and `len`.
+        if status != ucs_status_t::UCS_OK {
+            return Err(status);
+        }
+        Ok(RKeyBuffer {
+            // SAFETY: `ucp_rkey_pack` returned `UCS_OK` (checked above), so it initialised `buf` and `len`.
             buf: unsafe { buf.assume_init() },
             len: unsafe { len.assume_init() },
+        })
+    }
+
+    /// This PE's record for a collective key exchange: `[addr][packed rkey][token]`. The token is present only when
+    /// `token` is `Some` and with `enable-on-node-shmem` (world allocations carry it, sub-team allocations do not). Fails if the key cannot be packed or the record does not fit the exchange buffer's
+    /// per-PE slot (see [`exchange_slot_stride`]); the caller then contributes the failed-entry marker instead.
+    pub(crate) fn exchange_record(
+        &self,
+        exchange_buffer: &UcxAlloc,
+        token: Option<u64>,
+    ) -> AllocResult<Vec<u8>> {
+        let rkey = self.try_pack().map_err(|status| {
+            AllocError::RegistrationFailed(format!("ucp_rkey_pack failed (status {status:?})"))
+        })?;
+        let mut record = self.addr.to_ne_bytes().to_vec();
+        record.extend_from_slice(rkey.as_ref());
+        if let Some(token) = token {
+            push_token(&mut record, token);
         }
+        let stride = exchange_slot_stride(exchange_buffer);
+        if record.len() > stride {
+            return Err(AllocError::RegistrationFailed(format!(
+                "the {}-byte key record is larger than the {stride}-byte slot of the key-exchange buffer",
+                record.len()
+            )));
+        }
+        Ok(record)
     }
 
     //TODO create an exchange that uses a single registered memory region
@@ -334,139 +373,139 @@ impl MemoryHandleInner {
         }
         Ok((all_rkeys, tokens))
     }
+}
 
-    pub(crate) fn exchange_key_sub_alloc(
-        &self,
-        endpoints: &[Arc<Endpoint>],
-        extra: &[Shard],
-        pes: &[usize],
-        barrier: &UcxBarrier,
-        exchange_buffer: &UcxAlloc,
-    ) -> Result<Vec<Option<RemoteAddressInfo>>, Error> {
-        // println!("PE {}: Starting exchange_key_sub_alloc with pes: {:?}", exchange_buffer.my_pe, pes);
-        let rkey = self.pack();
-        let mut address_and_key = self.addr.to_ne_bytes().to_vec();
-        // println!("[exchange_key] address: {:x?}", address_and_key);
-        // println!("[exchange_key] key: {:x?}", rkey.as_ref());
-        address_and_key.extend_from_slice(rkey.as_ref());
-        trace!(target: "ucx", "[exchange_key] address_and_key: {:x?}", address_and_key);
+/// The byte stride between the per-PE records of `exchange_buffer`: its data size split evenly over every PE. The buffer
+/// is sized at start-up to one record of a `ucp_mem_map`-allocated region per PE, and every PE computes the same stride,
+/// so a PE whose own record could not be built (REG-ERR1) still knows where its slot is.
+pub(crate) fn exchange_slot_stride(exchange_buffer: &UcxAlloc) -> usize {
+    exchange_buffer.num_bytes() / exchange_buffer.num_pes
+}
 
-        // println!("[exchange_key_alloc] ex_buff  {:?}", exchange_buffer.as_mut_slice::<u8>());
+/// The failed-entry marker (REG-ERR1): a record whose address word is 0. No registered region starts at address 0.
+const FAILED_ENTRY: [u8; 8] = [0u8; 8];
 
-        barrier.sub_barrier(pes);
-
-        for pe in pes {
-            // println!("PE {}: Putting to PE {} in exchange_key_sub_alloc", exchange_buffer.my_pe, pe);
-            // SAFETY: `address_and_key` outlives the put: the `wait_rma` below completes every put before it is dropped, and the destination slot is this PE's own slot of the exchange buffer.
-            unsafe {
-                exchange_buffer.put_inner(
-                    *pe,
-                    exchange_buffer.my_pe * address_and_key.len(),
-                    &address_and_key,
-                    false,
-                    false,
-                )
-            };
-        }
-
-        exchange_buffer.wait_rma();
-        // println!("[exchange_key_alloc] ex_buff  {:?}", exchange_buffer.as_mut_slice::<u8>());
-
-        barrier.sub_barrier(pes);
-        // Records are copied out through a bounds-checked pointer (`exchange_slot`): no reference over the buffer, which
-        // peers write by RDMA.
-        // println!("[exchange_key_alloc] ex_buff size: {} {:?}", ex_buff_slice.len(), ex_buff_slice);
-        // `exchange_buffer` is always allocated against the *global* PE count
-        // (see UcxWorld::initial_alloc), even though `pes` here is a subset,
-        // so size the flat table to the global count to keep raw PE ids valid indices.
-        let mut all_rkeys = vec![None; exchange_buffer.num_pes];
-        for pe in pes {
-            let res = exchange_slot(
-                exchange_buffer,
-                pe * address_and_key.len(),
-                address_and_key.len(),
-            );
-            trace!(target: "ucx", "[exchange_sub_key] {pe}: remote address_and_key {:x?}", res);
-            let remote_address = usize::from_ne_bytes(res[0..8].try_into().unwrap());
-            // println!("[exchange_sub_key] {pe}: remote_address: {:x}", remote_address);
-            let rkeys = unpack_all(endpoints, extra, *pe, &res[8..]);
-            all_rkeys[*pe] = Some(RemoteAddressInfo {
-                addr: remote_address,
-                rkeys,
-            });
-        }
-        clear_exchange_buffer(exchange_buffer);
-        barrier.sub_barrier(pes);
-        Ok(all_rkeys)
+/// Puts `record` (or, for a PE that failed, the failed-entry marker) into this PE's slot of every PE in `pes` and waits
+/// for the puts to complete.
+fn put_record(exchange_buffer: &UcxAlloc, pes: impl Iterator<Item = usize>, record: Option<&[u8]>) {
+    let data = record.unwrap_or(&FAILED_ENTRY);
+    let offset = exchange_buffer.my_pe * exchange_slot_stride(exchange_buffer);
+    for pe in pes {
+        // SAFETY: `data` outlives the put: the `wait_rma` below completes every put before it is dropped, and the
+        // destination is this PE's own slot of the exchange buffer (`data.len() <= stride`, see `exchange_record`).
+        unsafe { exchange_buffer.put_inner(pe, offset, data, false, false) };
     }
+    exchange_buffer.wait_rma();
+}
 
-    pub(crate) fn exchange_key_alloc(
-        &self,
-        endpoints: &[Arc<Endpoint>],
-        extra: &[Shard],
-        // pmi: &Arc<PmiX>,
-        barrier: &UcxBarrier,
-        exchange_buffer: &UcxAlloc,
-        token: u64,
-    ) -> Result<(Vec<Option<RemoteAddressInfo>>, Vec<u64>), Error> {
-        let rkey = self.pack();
-        let mut address_and_key = self.addr.to_ne_bytes().to_vec();
-        address_and_key.extend_from_slice(rkey.as_ref());
-        push_token(&mut address_and_key, token);
-        // let id = format!(
-        //     "mem_region_address_{}",
-        //     MEMREGION_CNT.fetch_add(1, Ordering::SeqCst)
-        // );
-        trace!(target: "ucx", "[exchange_key_alloc] len: {}", address_and_key.len());
-
-        // pmi.barrier(false).expect("PMI Barrier failed");
-        barrier.barrier();
-        for pe in 0..exchange_buffer.num_pes {
-            // SAFETY: `address_and_key` outlives the put: the `wait_rma` below completes every put before it is dropped, and the destination slot is this PE's own slot of the exchange buffer.
-            unsafe {
-                exchange_buffer.put_inner(
-                    pe,
-                    exchange_buffer.my_pe * address_and_key.len(),
-                    &address_and_key,
-                    false,
-                    false,
-                )
-            };
+/// Reads every record of `pes` after the exchange: the remote keys (indexed by world PE), the tokens, and the
+/// lowest-numbered PE that sent the failed-entry marker, if any. With a failure the keys unpacked so far are dropped.
+/// `record_len` is this PE's own record length, which every successful PE shares; `with_token` says whether the records
+/// end with a token.
+fn read_records(
+    exchange_buffer: &UcxAlloc,
+    endpoints: &[Arc<Endpoint>],
+    extra: &[Shard],
+    pes: impl Iterator<Item = usize>,
+    record_len: usize,
+    with_token: bool,
+) -> Result<(Vec<Option<RemoteAddressInfo>>, Vec<u64>), usize> {
+    let stride = exchange_slot_stride(exchange_buffer);
+    let mut all_rkeys = vec![None; exchange_buffer.num_pes];
+    let mut tokens = vec![0u64; exchange_buffer.num_pes];
+    let mut failed = None;
+    for pe in pes {
+        let res = exchange_slot(exchange_buffer, pe * stride, record_len);
+        trace!(target: "ucx", "[exchange_key] {pe}: remote address_and_key {:x?}", res);
+        let remote_address = usize::from_ne_bytes(res[0..8].try_into().unwrap());
+        if remote_address == 0 {
+            // the failed-entry marker
+            failed = Some(failed.map_or(pe, |f: usize| f.min(pe)));
+            continue;
         }
-
-        exchange_buffer.wait_rma();
-        barrier.barrier();
-        // Records are copied out through a bounds-checked pointer (`exchange_slot`): no reference over the buffer, which
-        // peers write by RDMA.
-        // trace!(target: "ucx", "[exchange_key_alloc] ex_buff size: {}", ex_buff_slice.len());
-        let mut all_rkeys = vec![None; exchange_buffer.num_pes];
-        let mut tokens = vec![0u64; exchange_buffer.num_pes];
-        for pe in 0..exchange_buffer.num_pes {
-            let res = exchange_slot(
-                exchange_buffer,
-                pe * address_and_key.len(),
-                address_and_key.len(),
-            );
-            trace!(target: "ucx", "[exchange_key] {pe}: remote address_and_key {:x?}", res);
-            let remote_address = usize::from_ne_bytes(res[0..8].try_into().unwrap());
-            // println!("[exchange_key] {pe}: remote_address: {:x}", remote_address);
-            let (key, tok) = split_slot(&res);
-            tokens[pe] = tok;
-            let rkeys = unpack_all(endpoints, extra, pe, key);
-            if remote_address == 0 || rkeys[0].handle.is_null() {
-                panic!(
-                    "PE {}: Received remote address 0 or null rkey handle, indicating an error in key exchange",
-                    pe
-                );
-            }
-            all_rkeys[pe] = Some(RemoteAddressInfo {
-                addr: remote_address,
-                rkeys,
-            });
+        if failed.is_some() {
+            continue;
         }
-        clear_exchange_buffer(exchange_buffer);
-        Ok((all_rkeys, tokens))
+        let (key, tok) = if with_token {
+            split_slot(&res)
+        } else {
+            (&res[8..], 0)
+        };
+        tokens[pe] = tok;
+        let rkeys = unpack_all(endpoints, extra, pe, key);
+        all_rkeys[pe] = Some(RemoteAddressInfo {
+            addr: remote_address,
+            rkeys,
+        });
     }
+    match failed {
+        Some(pe) => Err(pe),
+        None => Ok((all_rkeys, tokens)),
+    }
+}
+
+/// Collective over `pes` (a sub-team): exchange this PE's `record` (from [`MemoryHandleInner::exchange_record`]) with
+/// every other PE of `pes`. A PE that could not register its memory passes `None`, which sends the failed-entry marker
+/// (REG-ERR1); then every PE, that one included, returns `Err` with the lowest failed PE, and no PE waits forever.
+pub(crate) fn exchange_key_sub_alloc(
+    record: Option<&[u8]>,
+    endpoints: &[Arc<Endpoint>],
+    extra: &[Shard],
+    pes: &[usize],
+    barrier: &UcxBarrier,
+    exchange_buffer: &UcxAlloc,
+) -> Result<Vec<Option<RemoteAddressInfo>>, usize> {
+    barrier.sub_barrier(pes);
+    put_record(exchange_buffer, pes.iter().copied(), record);
+    barrier.sub_barrier(pes);
+    // Records are copied out through a bounds-checked pointer (`exchange_slot`): no reference over the buffer, which
+    // peers write by RDMA. `exchange_buffer` is always allocated against the *global* PE count (see
+    // UcxWorld::initial_alloc), even though `pes` here is a subset, so the flat table is sized to the global count to
+    // keep raw PE ids valid indices.
+    let res = match record {
+        Some(record) => read_records(
+            exchange_buffer,
+            endpoints,
+            extra,
+            pes.iter().copied(),
+            record.len(),
+            false,
+        )
+        .map(|(keys, _)| keys),
+        None => Err(exchange_buffer.my_pe),
+    };
+    clear_exchange_buffer(exchange_buffer);
+    barrier.sub_barrier(pes);
+    res
+}
+
+/// Collective over every PE: as [`exchange_key_sub_alloc`], for a world allocation or registration. Also returns
+/// each PE's token (the on-node segment id, 0 when unused).
+pub(crate) fn exchange_key_alloc(
+    record: Option<&[u8]>,
+    endpoints: &[Arc<Endpoint>],
+    extra: &[Shard],
+    barrier: &UcxBarrier,
+    exchange_buffer: &UcxAlloc,
+) -> Result<(Vec<Option<RemoteAddressInfo>>, Vec<u64>), usize> {
+    trace!(target: "ucx", "[exchange_key_alloc] len: {:?}", record.map(<[u8]>::len));
+    barrier.barrier();
+    put_record(exchange_buffer, 0..exchange_buffer.num_pes, record);
+    barrier.barrier();
+    let res = match record {
+        Some(record) => read_records(
+            exchange_buffer,
+            endpoints,
+            extra,
+            0..exchange_buffer.num_pes,
+            record.len(),
+            true,
+        ),
+        None => Err(exchange_buffer.my_pe),
+    };
+    // the next exchange starts with a barrier, which no PE passes before it has cleared its buffer here
+    clear_exchange_buffer(exchange_buffer);
+    res
 }
 
 impl Drop for MemoryHandleInner {

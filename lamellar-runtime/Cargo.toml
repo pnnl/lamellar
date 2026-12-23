@@ -296,6 +296,9 @@ enable-stats = []
 # The same-node shared-memory fast path of the UCX/libfabric backends (on by default); `LAMELLAR_ON_NODE_SHM_BACKING=off` turns it off at run time.
 enable-on-node-shmem = []
 slurm-test = []
+# Test-only: `lamellar::__test_fault_injection` makes a collective memory registration fail on one chosen PE (REG-ERR1
+# tests, examples/misc/registration_failure.rs). Never enable it in production builds.
+test-fault-injection = []
 enable-prof = [
     "lamellar-prof/use-lamellar",
     "dep:backtrace",
@@ -1434,6 +1437,15 @@ path = "examples/array_examples/network_atomic_unsupported.rs"
 [[example]]
 name = "register_external"
 path = "examples/misc/register_external.rs"
+
+[[example]]
+name = "alloc_latency"
+path = "examples/bandwidths/alloc_latency.rs"
+
+[[example]]
+name = "registration_failure"
+path = "examples/misc/registration_failure.rs"
+required-features = ["test-fault-injection"]
 
 [[example]]
 name = "foreign_thread_test"

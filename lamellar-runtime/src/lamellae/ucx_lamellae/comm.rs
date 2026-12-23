@@ -44,11 +44,16 @@ impl UcxComm {
         let total_mem = cmd_q_mem + RT_MEM + HEAP_SIZE.load(Ordering::SeqCst);
         // let mem_per_pe = total_mem; // / num_pes;
 
-        let alloc_info = ucx.alloc(
-            total_mem,
-            std::mem::align_of::<u8>(),
-            AllocationType::Global,
-        );
+        // the start-up heap: every PE fails together (REG-ERR1), and the job cannot run without it
+        let alloc_info = ucx
+            .alloc(
+                total_mem,
+                std::mem::align_of::<u8>(),
+                AllocationType::Global,
+            )
+            .unwrap_or_else(|e| {
+                panic!("UCX start-up: could not allocate the {total_mem}-byte runtime heap: {e}")
+            });
         // println!("rt alloc info: {:?}", alloc_info);
 
         let ucx_basic_comm = UcxComm {

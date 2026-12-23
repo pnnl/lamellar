@@ -42,6 +42,7 @@ pub(crate) mod atomic;
 pub(crate) mod atomic_domain;
 pub(crate) mod collective;
 pub(crate) mod error;
+pub(crate) mod fault;
 #[cfg(any(
     feature = "enable-libfabric-safe-basic",
     feature = "enable-libfabric-basic",

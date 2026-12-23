@@ -879,10 +879,11 @@ impl<T: Remote> MemoryRegion<T> {
         match MemoryRegion::try_new(num_elems, scheduler, counters, lamellae, alloc) {
             Ok(memreg) => memreg,
             Err(e) => {
-                // Out of memory on the registered heap. Abort rather than panic: other PEs may
-                // already be blocked on this allocation and unwinding cannot recover them.
+                // Out of memory, or the registration failed. Abort rather than panic: unwinding cannot recover the
+                // collective. (On ucx, libfabric and rofi_c every PE of the allocation gets the error and aborts here,
+                // REG-ERR1; before, the other PEs waited forever.)
                 eprintln!(
-                    "lamellar: out of memory allocating a memory region of {} elements x {} bytes = {} bytes: {e}",
+                    "lamellar: could not allocate a memory region of {} elements x {} bytes = {} bytes: {e}",
                     num_elems,
                     std::mem::size_of::<T>(),
                     num_elems.saturating_mul(std::mem::size_of::<T>())
@@ -2081,9 +2082,10 @@ pub trait RemoteMemoryRegion {
     /// Only put, get and atomic operations are supported on the result; **collective operations on it panic**.
     ///
     /// Returns an error if the backend cannot register external memory, `ptr` is not aligned for `T`, `len` is
-    /// zero, the range overlaps one that is already registered, or the call is made on a sub-team. The error
-    /// should arise the same way on every PE; a failure on only some PEs can leave the others waiting inside the
-    /// collective registration.
+    /// zero, the range overlaps one that is already registered, or the call is made on a sub-team. These argument
+    /// checks should fail the same way on every PE; one that fails on only some PEs can leave the others waiting
+    /// inside the collective registration. When the backend itself refuses to register the range on some PEs
+    /// (ucx, libfabric and rofi_c), every PE returns an error.
     ///
     /// Backend notes:
     /// * libfabric, libfabric, ucx and ucx register the range in place.

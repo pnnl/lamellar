@@ -46,7 +46,16 @@ pub(crate) fn rofi_c_barrier() {
     unsafe { rofisys::rofi_barrier() };
 }
 
+///
+/// A registration failure on any PE makes the call fail on every PE of the allocation (REG-ERR1, done inside ROFI's MR
+/// exchange with a failed-entry marker).
 pub(crate) fn rofi_c_alloc(size: usize, alloc: AllocationType) -> AllocResult<*mut u8> {
+    // test-only fault injection: a 0-byte request makes ROFI's registration fail on this PE (it still joins the exchange)
+    let size = if crate::lamellae::comm::fault::registration_fails(rofi_c_get_id()) {
+        0
+    } else {
+        size
+    };
     let mut base_ptr: *mut u8 = std::ptr::null_mut();
     let base_ptr_ptr = (&raw mut base_ptr).cast::<*mut std::ffi::c_void>();
     // println!("rofi_c_alloc");
@@ -81,6 +90,12 @@ pub(crate) fn rofi_c_alloc(size: usize, alloc: AllocationType) -> AllocResult<*m
 /// other PEs can reach them, and exchanges each PE's address and key. `ptr` may differ between PEs. ROFI never maps or frees
 /// the memory: `rofi_c_release` of `ptr` only deregisters it.
 pub(crate) fn rofi_c_register_external(ptr: *mut u8, len: usize) -> AllocResult<()> {
+    // test-only fault injection: a null address makes ROFI's registration fail on this PE (it still joins the exchange)
+    let ptr = if crate::lamellae::comm::fault::registration_fails(rofi_c_get_id()) {
+        std::ptr::null_mut()
+    } else {
+        ptr
+    };
     // SAFETY: `ptr..ptr+len` is memory the caller owns and keeps alive until the registration is released.
     let ret = unsafe { rofisys::rofi_register_external(ptr.cast::<std::ffi::c_void>(), len, 0x0) };
     if ret != 0 {

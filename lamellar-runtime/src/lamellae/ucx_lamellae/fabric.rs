@@ -18,7 +18,10 @@ use crate::lamellae::ucx_common::SLOT_TOKEN_BYTES;
 use context::Context;
 use endpoint::Endpoint;
 pub(crate) use endpoint::UcxRequest;
-use memory_region::{MemoryHandle, MemoryHandleInner, RKey, RemoteAddressInfo};
+use memory_region::{
+    MemoryHandle, MemoryHandleInner, RKey, RemoteAddressInfo, exchange_key_alloc,
+    exchange_key_sub_alloc,
+};
 use worker::FlushState;
 pub(crate) use worker::Worker;
 
@@ -613,11 +616,13 @@ impl UcxWorld {
             .expect("Failed to perform barrier after initial allocations");
         clock.mark("pmi_barrier");
 
-        let mut ucc_alloc = world.alloc(
-            ucc::oob_buffer_bytes(config().ucc_oob_init_buffer_size, world.num_pes),
-            8,
-            AllocationType::Global,
-        );
+        let mut ucc_alloc = world
+            .alloc(
+                ucc::oob_buffer_bytes(config().ucc_oob_init_buffer_size, world.num_pes),
+                8,
+                AllocationType::Global,
+            )
+            .unwrap_or_else(|e| panic!("UCX start-up: could not allocate the UCC OOB buffer: {e}"));
         // UCC's OOB allgather puts data then a flag to the same peer and relies on their order,
         // so it must stay on a single endpoint.
         ucc_alloc.pinned = true;
@@ -918,7 +923,9 @@ impl UcxWorld {
         remote_keys: Arc<Mutex<Vec<(UcxAlloc, Vec<Option<RemoteAddressInfo>>)>>>,
     ) -> AllocResult<UcxAlloc> {
         let data_size = if exchange_buffer {
-            let mem_handle = MemoryHandleInner::alloc(context, 1024); //dummy allocation to get the size of the exchange buffer
+            //dummy allocation to get the size of the exchange buffer
+            let mem_handle = MemoryHandleInner::alloc(context, 1024)
+                .expect("UCX start-up: could not register the probe region");
             let mut data_size = mem_handle.addr.to_ne_bytes().len();
             data_size += mem_handle.pack().as_ref().len();
             // every slot also carries the on-node token (0 bytes without enable-on-node-shmem)
@@ -940,13 +947,15 @@ impl UcxWorld {
         };
         let (padding, size, _align) = calc_alloc_padding_size_align(data_size, 8);
         // debug!("Initial alloc size: {}", size);
+        // start-up registrations: a failure here stops the job on that PE, as before (REG-ERR1 covers later ones)
+        const STARTUP: &str = "UCX start-up: could not register the key-exchange or barrier buffer";
         #[cfg(not(feature = "enable-on-node-shmem"))]
-        let mem_handle = MemoryHandleInner::alloc(context, size);
+        let mem_handle = MemoryHandleInner::alloc(context, size).expect(STARTUP);
         #[cfg(feature = "enable-on-node-shmem")]
         let (mem_handle, mut same_node_bases, mut same_node_segments, token) =
             if disable_on_node_shmem {
                 (
-                    MemoryHandleInner::alloc(context, size * num_pes),
+                    MemoryHandleInner::alloc(context, size * num_pes).expect(STARTUP),
                     vec![None; num_pes],
                     vec![None; num_pes],
                     0u64,
@@ -958,7 +967,8 @@ impl UcxWorld {
                     context,
                     local_segment.base_ptr().cast::<c_void>(),
                     size * num_pes,
-                );
+                )
+                .expect(STARTUP);
                 let mut same_node_bases = vec![None; num_pes];
                 let mut same_node_segments = vec![None; num_pes];
                 same_node_bases[my_pe] = Some(local_segment.base_ptr() as usize);
@@ -973,7 +983,8 @@ impl UcxWorld {
                     context,
                     local_segment.base_ptr().cast::<c_void>(),
                     size * num_pes,
-                );
+                )
+                .expect(STARTUP);
                 let (mut same_node_bases, same_node_segments) = build_same_node_segments(
                     same_node_pes,
                     job_id,
@@ -1061,30 +1072,27 @@ impl UcxWorld {
     /// was sized at startup from the key of a `ucp_mem_map`-allocated region. Every PE computes the
     /// same key size for the same kind of memory, so all PEs take the error path together.
     pub(crate) fn register_external(&self, ptr: *mut u8, len: usize) -> AllocResult<UcxAlloc> {
-        let mem_handle = MemoryHandleInner::register_external(
-            &self.context,
-            ptr.cast::<std::ffi::c_void>(),
-            len,
-        );
+        let mem_handle = if crate::lamellae::comm::fault::registration_fails(self.my_pe) {
+            Err(AllocError::RegistrationFailed(
+                "injected registration failure (test-fault-injection)".into(),
+            ))
+        } else {
+            MemoryHandleInner::register_external(&self.context, ptr.cast::<std::ffi::c_void>(), len)
+        };
         let exchange_buffer = self.exchange_buffer.as_ref().unwrap();
-        let needed =
-            (std::mem::size_of::<usize>() + mem_handle.pack().as_ref().len() + SLOT_TOKEN_BYTES)
-                * self.num_pes;
-        if needed > exchange_buffer.num_bytes() {
-            return Err(AllocError::Unsupported(
-                "packed rkey of external memory is larger than the key-exchange buffer",
-            ));
-        }
-        let buffer_keys = mem_handle
-            .exchange_key_alloc(
-                &self.endpoints,
-                &self.extra_shards,
-                &self.barrier.as_ref().unwrap().lock().unwrap(),
-                exchange_buffer,
-                0, // external memory is not exported to same-node peers
-            )
-            .map_err(|_| AllocError::Unsupported("rkey exchange for external memory failed"))?
-            .0;
+        let record = mem_handle
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|h| h.exchange_record(exchange_buffer, Some(0))); // external memory is not exported to same-node peers
+        let exchanged = exchange_key_alloc(
+            record.as_deref().ok(),
+            &self.endpoints,
+            &self.extra_shards,
+            &self.barrier.as_ref().unwrap().lock().unwrap(),
+            exchange_buffer,
+        );
+        let buffer_keys = self.agree(record.map(|_| ()), exchanged)?.0;
+        let mem_handle = mem_handle.expect("a PE whose registration failed has returned above");
 
         let mem = MemoryHandle {
             addr: ptr as usize,
@@ -1126,7 +1134,7 @@ impl UcxWorld {
         data_size: usize,
         align: usize,
         alloc_type: AllocationType,
-    ) -> UcxAlloc {
+    ) -> AllocResult<UcxAlloc> {
         match alloc_type {
             AllocationType::Sub(pes) => self.sub_alloc(&pes, data_size, align),
             AllocationType::Global => self.full_alloc(data_size, align),
@@ -1134,17 +1142,55 @@ impl UcxWorld {
         }
     }
 
-    pub(crate) fn full_alloc(&self, data_size: usize, align: usize) -> UcxAlloc {
+    /// `MemoryHandleInner::alloc` behind the test-only fault-injection hook (REG-ERR1).
+    fn alloc_handle(&self, size: usize) -> AllocResult<Arc<MemoryHandleInner>> {
+        if crate::lamellae::comm::fault::registration_fails(self.my_pe) {
+            return Err(AllocError::RegistrationFailed(
+                "injected registration failure (test-fault-injection)".into(),
+            ));
+        }
+        MemoryHandleInner::alloc(&self.context, size)
+    }
+
+    /// `MemoryHandleInner::map_existing` behind the test-only fault-injection hook (REG-ERR1).
+    #[cfg(feature = "enable-on-node-shmem")]
+    fn map_handle(&self, addr: *mut c_void, size: usize) -> AllocResult<Arc<MemoryHandleInner>> {
+        if crate::lamellae::comm::fault::registration_fails(self.my_pe) {
+            return Err(AllocError::RegistrationFailed(
+                "injected registration failure (test-fault-injection)".into(),
+            ));
+        }
+        MemoryHandleInner::map_existing(&self.context, addr, size)
+    }
+
+    /// REG-ERR1: the outcome of a collective registration on this PE, from its own result (`local`) and the key
+    /// exchange's. A PE that failed returns its own error; the others return `PeerRegistrationFailed` with the
+    /// lowest failed PE. Either way every PE of the collective returns an error, and what it registered is released
+    /// when the caller drops it.
+    fn agree<K>(&self, local: AllocResult<()>, exchanged: Result<K, usize>) -> AllocResult<K> {
+        match (local, exchanged) {
+            (Err(e), _) => {
+                tracing::warn!(target: "ucx", "PE {}: collective memory registration failed: {e}", self.my_pe);
+                Err(e)
+            }
+            (Ok(()), Err(pe)) => Err(AllocError::PeerRegistrationFailed(pe)),
+            (Ok(()), Ok(keys)) => Ok(keys),
+        }
+    }
+
+    pub(crate) fn full_alloc(&self, data_size: usize, align: usize) -> AllocResult<UcxAlloc> {
         //add space for ref count and padding to align it
         let (padding, size, _align) = calc_alloc_padding_size_align(data_size, align);
+        // REG-ERR1: a failed registration is not returned here: this PE still takes part in the key exchange (with the
+        // failed-entry marker), so that every PE returns the error together
         #[cfg(not(feature = "enable-on-node-shmem"))]
-        let mem_handle = MemoryHandleInner::alloc(&self.context, size);
+        let mem_handle = self.alloc_handle(size);
 
         #[cfg(feature = "enable-on-node-shmem")]
         let (mem_handle, mut same_node_bases, mut same_node_segments, token) =
             if self.disable_on_node_shmem {
                 (
-                    MemoryHandleInner::alloc(&self.context, size),
+                    self.alloc_handle(size),
                     vec![None; self.num_pes],
                     vec![None; self.num_pes],
                     0u64,
@@ -1152,11 +1198,7 @@ impl UcxWorld {
             } else if use_xpmem() {
                 // owner: ordinary anonymous memory exported with xpmem_make BEFORE the exchange; peers attach after it
                 let (local_segment, token) = create_xpmem_segment(size);
-                let mem_handle = MemoryHandleInner::map_existing(
-                    &self.context,
-                    local_segment.base_ptr().cast::<c_void>(),
-                    size,
-                );
+                let mem_handle = self.map_handle(local_segment.base_ptr().cast::<c_void>(), size);
                 let mut same_node_bases = vec![None; self.num_pes];
                 let mut same_node_segments = vec![None; self.num_pes];
                 same_node_bases[self.my_pe] = Some(local_segment.base_ptr() as usize);
@@ -1167,11 +1209,7 @@ impl UcxWorld {
                 let shmem_id = format!("ucx_alloc_{}_pe_{}", alloc_id, self.my_pe);
                 let local_segment =
                     attach_shmem_segment(self.job_id, size, align, &shmem_id, alloc_id, true);
-                let mem_handle = MemoryHandleInner::map_existing(
-                    &self.context,
-                    local_segment.base_ptr().cast::<c_void>(),
-                    size,
-                );
+                let mem_handle = self.map_handle(local_segment.base_ptr().cast::<c_void>(), size);
                 let (mut same_node_bases, same_node_segments) = build_same_node_segments(
                     &self.same_node_pes,
                     self.job_id,
@@ -1187,16 +1225,34 @@ impl UcxWorld {
             };
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let token = 0u64;
-        let (buffer_keys, tokens) = mem_handle
-            .exchange_key_alloc(
-                &self.endpoints,
-                &self.extra_shards,
-                // &self.pmi,
-                &self.barrier.as_ref().unwrap().lock().unwrap(),
-                self.exchange_buffer.as_ref().unwrap(),
-                token,
-            )
-            .unwrap();
+        let exchange_buffer = self.exchange_buffer.as_ref().unwrap();
+        let record = mem_handle
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|h| h.exchange_record(exchange_buffer, Some(token)));
+        let exchanged = exchange_key_alloc(
+            record.as_deref().ok(),
+            &self.endpoints,
+            &self.extra_shards,
+            &self.barrier.as_ref().unwrap().lock().unwrap(),
+            exchange_buffer,
+        );
+        // every same-node PE attached this PE's segment before it entered the exchange: drop the name now, so a job that
+        // is killed later leaves nothing in /dev/shm (a no-op for xpmem, which has no name). Done on the failure path
+        // too, before the segments are dropped.
+        #[cfg(feature = "enable-on-node-shmem")]
+        if let Some(segment) = same_node_segments[self.my_pe].as_ref() {
+            segment.unlink_name();
+        }
+        let (buffer_keys, tokens) = match self.agree(record.map(|_| ()), exchanged) {
+            Ok(keys) => keys,
+            Err(e) => {
+                // deregister before the segments it was mapped over are unmapped (when they drop on return)
+                drop(mem_handle);
+                return Err(e);
+            }
+        };
+        let mem_handle = mem_handle.expect("a PE whose registration failed has returned above");
         #[cfg(feature = "enable-on-node-shmem")]
         if !self.disable_on_node_shmem && use_xpmem() {
             attach_xpmem_peers(
@@ -1207,12 +1263,6 @@ impl UcxWorld {
                 size,
                 self.my_pe,
             );
-        }
-        // every same-node PE attached this PE's segment before it entered the exchange: drop the name now, so a job that
-        // is killed later leaves nothing in /dev/shm (a no-op for xpmem, which has no name)
-        #[cfg(feature = "enable-on-node-shmem")]
-        if let Some(segment) = same_node_segments[self.my_pe].as_ref() {
-            segment.unlink_name();
         }
         #[cfg(not(feature = "enable-on-node-shmem"))]
         let _ = tokens;
@@ -1251,22 +1301,34 @@ impl UcxWorld {
             .lock()
             .unwrap()
             .push((alloc.clone(), buffer_keys));
-        alloc
+        Ok(alloc)
     }
 
-    pub(crate) fn sub_alloc(&self, pes: &[usize], data_size: usize, align: usize) -> UcxAlloc {
+    pub(crate) fn sub_alloc(
+        &self,
+        pes: &[usize],
+        data_size: usize,
+        align: usize,
+    ) -> AllocResult<UcxAlloc> {
         //add space for ref count and padding to align it
         let (padding, size, _align) = calc_alloc_padding_size_align(data_size, align);
-        let mem_handle = MemoryHandleInner::alloc(&self.context, size);
-        let buffer_keys_map = mem_handle
-            .exchange_key_sub_alloc(
-                &self.endpoints,
-                &self.extra_shards,
-                pes,
-                &self.barrier.as_ref().unwrap().lock().unwrap(),
-                self.exchange_buffer.as_ref().unwrap(),
-            )
-            .unwrap();
+        // REG-ERR1: on failure this PE still takes part in the exchange, with the failed-entry marker
+        let mem_handle = self.alloc_handle(size);
+        let exchange_buffer = self.exchange_buffer.as_ref().unwrap();
+        let record = mem_handle
+            .as_ref()
+            .map_err(Clone::clone)
+            .and_then(|h| h.exchange_record(exchange_buffer, None));
+        let exchanged = exchange_key_sub_alloc(
+            record.as_deref().ok(),
+            &self.endpoints,
+            &self.extra_shards,
+            pes,
+            &self.barrier.as_ref().unwrap().lock().unwrap(),
+            exchange_buffer,
+        );
+        let buffer_keys_map = self.agree(record.map(|_| ()), exchanged)?;
+        let mem_handle = mem_handle.expect("a PE whose registration failed has returned above");
 
         let mem = MemoryHandle {
             addr: mem_handle.addr,
@@ -1319,7 +1381,7 @@ impl UcxWorld {
             .lock()
             .unwrap()
             .push((alloc.clone(), buffer_keys_map));
-        alloc
+        Ok(alloc)
     }
 
     /// Wait until this PE's outstanding one-sided operations on every worker have completed. With several workers every

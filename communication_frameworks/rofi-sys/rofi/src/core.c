@@ -323,11 +323,15 @@ int rofi_wait_internal(void) {
     return ret ? ret : get_ret;
 }
 
+/* REG-ERR1: a PE whose allocation or registration fails still takes part in the MR exchange, with a NULL region (the
+ * failed-entry marker, see rofi_transport_sub_exchange_mr_info), so that the exchange fails on every PE and none waits
+ * for it forever. A size of 0 fails here too, so that it is collective as well. */
 void *rofi_alloc_internal(size_t size, unsigned long flags) {
 
-    rofi_mr_desc *mr = mr_add(&rofi, size, flags);
+    rofi_mr_desc *mr = size ? mr_add(&rofi, size, flags) : NULL;
     if (!mr) {
         ERR_MSG("Error allocating memory for memory region descriptor. Aborting!");
+        (void)rofi_transport_exchange_mr_info(&rofi, NULL); // REG-ERR1: tell the other PEs
         return NULL;
     }
 
@@ -341,9 +345,10 @@ void *rofi_alloc_internal(size_t size, unsigned long flags) {
 }
 
 int rofi_register_external_internal(void *addr, size_t size, unsigned long flags) {
-    rofi_mr_desc *mr = mr_add_external(&rofi, addr, size, flags);
+    rofi_mr_desc *mr = mr_add_external(&rofi, addr, size, flags); // NULL for a NULL addr or 0 size
     if (!mr) {
         ERR_MSG("Error registering external memory (%p, %lu bytes). Aborting!", addr, (unsigned long)size);
+        (void)rofi_transport_exchange_mr_info(&rofi, NULL); // REG-ERR1: tell the other PEs
         return -1;
     }
 
@@ -357,9 +362,10 @@ int rofi_register_external_internal(void *addr, size_t size, unsigned long flags
 }
 
 void *rofi_sub_alloc_internal(size_t size, unsigned long flags, uint64_t *pes, uint64_t num_pes) {
-    rofi_mr_desc *mr = mr_add(&rofi, size, flags);
+    rofi_mr_desc *mr = size ? mr_add(&rofi, size, flags) : NULL; // REG-ERR1, as in rofi_alloc_internal
     if (!mr) {
         ERR_MSG("Error allocating memory for memory region descriptor. Aborting!");
+        (void)rofi_transport_sub_exchange_mr_info(&rofi, NULL, pes, num_pes); // REG-ERR1: tell the other PEs
         return NULL;
     }
 

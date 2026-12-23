@@ -25,6 +25,15 @@ pub(crate) enum AllocError {
     /// the backend cannot perform the requested allocation-like operation (e.g. registering
     /// externally owned memory)
     Unsupported(&'static str),
+    /// REG-ERR1: this PE's backend could not register (or allocate and register) the memory of a collective
+    /// allocation or registration. The other PEs of the collective were told through the key exchange and return
+    /// [`AllocError::PeerRegistrationFailed`].
+    #[cfg(any(feature = "enable-libfabric", feature = "enable-ucx"))]
+    RegistrationFailed(String),
+    /// REG-ERR1: the collective allocation or registration failed on another PE (the lowest-numbered one that failed);
+    /// this PE released what it had registered.
+    #[cfg(any(feature = "enable-libfabric", feature = "enable-ucx"))]
+    PeerRegistrationFailed(usize),
     // NotRTAlloc(usize),
 }
 
@@ -45,6 +54,16 @@ impl std::fmt::Display for AllocError {
                 )
             }
             AllocError::Unsupported(what) => write!(f, "unsupported by this backend: {}", what),
+            #[cfg(any(feature = "enable-libfabric", feature = "enable-ucx"))]
+            AllocError::RegistrationFailed(what) => {
+                write!(f, "memory registration failed on this PE: {}", what)
+            }
+            #[cfg(any(feature = "enable-libfabric", feature = "enable-ucx"))]
+            AllocError::PeerRegistrationFailed(pe) => write!(
+                f,
+                "memory registration failed on PE {} (every PE of the collective allocation returns an error)",
+                pe
+            ),
             // AllocError::RemoteNotFound(addr) => {
             //     write!(
             //         f,

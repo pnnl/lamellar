@@ -435,8 +435,7 @@ int rofi_alloc(size_t size, unsigned long flags, void **addr) {
     ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
     if (!size) {
-        ERR_MSG("Invalid size (%lu)", size);
-        goto err;
+        ERR_MSG("Invalid size (%lu)", size); // REG-ERR1: still collective, rofi_alloc_internal fails it on every PE
     }
 
     *addr = rofi_alloc_internal(size, flags);
@@ -473,11 +472,8 @@ int rofi_register_external(void *addr, size_t size, unsigned long flags) {
     ROFI_REQUIRE_ACTIVE(-1); // ROFI-R10
     ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
-    if (!addr || !size) {
-        ERR_MSG("Invalid external memory region (%p, %lu)", addr, size);
-        return -1;
-    }
-
+    // REG-ERR1: a NULL addr or 0 size is not rejected here but in rofi_register_external_internal, which still takes part
+    // in the collective exchange so that every PE fails
     return rofi_register_external_internal(addr, size, flags);
 }
 
@@ -507,8 +503,7 @@ int rofi_sub_alloc(size_t size, unsigned long flags, void **addr, uint64_t *pes,
     ROFI_REQUIRE_LIVE(-FI_ETIMEDOUT); // ROFI-B2
 
     if (!size) {
-        ERR_MSG("Invalid size (%lu)", size);
-        goto err;
+        ERR_MSG("Invalid size (%lu)", size); // REG-ERR1: still collective, as in rofi_alloc
     }
 
     *addr = rofi_sub_alloc_internal(size, flags, pes, num_pes);

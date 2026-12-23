@@ -244,6 +244,12 @@ pub use parking_lot;
 
 pub use futures_util;
 
+/// **Test-only** (`test-fault-injection` feature): make a collective memory registration fail on one PE, to check that
+/// every PE gets the error. Not part of the supported API.
+#[cfg(feature = "test-fault-injection")]
+#[doc(hidden)]
+pub use lamellae::comm::fault::injection as __test_fault_injection;
+
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
 static GLOBAL_ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
