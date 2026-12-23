@@ -3,7 +3,10 @@
 //!
 //! ```text
 //! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | halo-fail | mg | ma | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
+//! pde-dist ma-tab IN OUT [nine|wide1|wide2|wide3] [bfo|laplace] -- <launcher options>
 //! ```
+//!
+//! `ma-tab` (not part of `all`) solves a Monge-Ampère case from tabulated node data ([`ma_tab`]).
 
 // `ensure!(x <= bound)` negates the comparison on purpose: a NaN must fail the check. The expansion of
 // `#[lamellar::main]` (runtime code) trips `manual_div_ceil`.
@@ -34,6 +37,8 @@ use lamellar_solvers::{SolverError, seed};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
+
+mod ma_tab;
 
 type R = Result<(), String>;
 
@@ -1658,6 +1663,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "halo-fail" => halo_fail(cx),
         "mg" => mg(cx),
         "ma" => ma(cx),
+        "ma-tab" => ma_tab::run(cx, rest),
         "restart" => restart(cx, &dir, rest.get(1).map(String::as_str).unwrap_or("")),
         _ => Err(format!("unknown subcommand {cmd}")),
     }
