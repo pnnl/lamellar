@@ -89,6 +89,41 @@ fn run_point<B: AsLamellarBuffer<u8>>(
     }
 }
 
+/// `dst=fresh` (LF-GET-SMALL1 round 2, a data check): every batch gets into a newly allocated, zeroed `Vec` (so a large
+/// one is a new mapping, often at a recycled address) and every byte is checked; returns (gets, seconds).
+fn run_fresh(p: &Pt<'_>, expected: u8) -> (usize, f64) {
+    let t = Instant::now();
+    let mut gets = 0usize;
+    loop {
+        let mut buf = LamellarBuffer::from_vec(p.world, vec![0u8; p.size * p.w]);
+        let mut tasks = Vec::with_capacity(p.w);
+        for _ in 0..p.w {
+            let tail = buf.split_off(p.size);
+            // SAFETY: as in `run_point`.
+            unsafe { tasks.push(p.arr.get_into_buffer_pe(p.partner, 0, buf).spawn()) };
+            buf = tail;
+        }
+        p.world.block_on(p.world.join_all(tasks));
+        let v = match buf.try_unwrap() {
+            Ok(v) => v,
+            Err(b) => p.world.block_on(b.async_unwrap()),
+        };
+        let bad = v.iter().filter(|&&x| x != expected).count();
+        assert_eq!(
+            bad,
+            0,
+            "fresh destination: {bad} of {} bytes wrong",
+            v.len()
+        );
+        drop(v);
+        gets += p.w;
+        let el = t.elapsed().as_secs_f64();
+        if gets >= p.min_gets && (gets * p.size >= p.target || el >= p.secs) {
+            return (gets, el);
+        }
+    }
+}
+
 #[lamellar::main]
 fn main() {
     let world = lamellar::LamellarWorldBuilder::new().build();
@@ -175,7 +210,9 @@ fn main() {
                                 secs,
                                 min_gets,
                             };
-                            let (gets, el) = if dst == "reg" {
+                            let (gets, el) = if dst == "fresh" {
+                                run_fresh(&p, (partner % 256) as u8)
+                            } else if dst == "reg" {
                                 let (b, g, e) = run_point(&p, reg_dst, |m| unsafe {
                                     LamellarBuffer::from_one_sided_memory_region(m)
                                 });
@@ -187,7 +224,9 @@ fn main() {
                                 vec_dst = b;
                                 (g, e)
                             };
-                            let last = if dst == "reg" {
+                            let last = if dst == "fresh" {
+                                (partner % 256) as u8
+                            } else if dst == "reg" {
                                 unsafe { reg_dst.as_slice()[size - 1] }
                             } else {
                                 vec_dst[size - 1]

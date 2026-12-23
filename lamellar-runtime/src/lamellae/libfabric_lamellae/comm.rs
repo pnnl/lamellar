@@ -103,8 +103,10 @@ impl CommProgress for LibfabricComm {
     }
     /// See [`background_progress_due`]; a collective in flight also keeps progress prompt.
     fn background_flush(&self) {
-        if self.ofi.collective_in_flight() || background_progress_due() {
+        if self.ofi.collective_in_flight() {
             self.thread_flush();
+        } else if background_progress_due() {
+            self.ofi.background_progress(); // LF-GET-SMALL1
         }
     }
     fn wait_all(&self) {

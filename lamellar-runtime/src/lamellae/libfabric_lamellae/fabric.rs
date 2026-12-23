@@ -5,7 +5,7 @@ use std::{
     ops::{Range, RangeFrom, RangeFull, RangeTo},
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering},
     },
     task::{Poll, Waker},
 };
@@ -32,6 +32,111 @@ use crate::lamellae::shmem_utils::{
     ShmemSegment, attach_shmem_segment, attach_xpmem_peers, create_xpmem_segment, use_xpmem,
 };
 
+/// LF-GET-SMALL1 round 2: the threading level this backend asks the provider for, and how it serialises its own
+/// libfabric calls.
+///
+/// - `LAMELLAR_LF_THREADING=domain` (the default) asks for `FI_THREAD_DOMAIN`. libfabric 2.8 then gives rxm's endpoint
+///   and the util CQ no-op locks (`util_ep.c`/`util_cq.c`: `OFI_LOCK_NOOP` unless the domain is `FI_THREAD_SAFE`),
+///   and verbs uses its unlocked post paths (the `_ts` ops only for `FI_THREAD_SAFE`). The domain's own lock (MR
+///   registration in rxm and verbs) stays a mutex. So the provider takes no lock on a post or a CQ read, and this
+///   backend must make sure that no two threads are ever inside the provider's endpoint, CQ, counter, AV or
+///   collective code at once.
+/// - `LAMELLAR_LF_THREADING=safe` asks for `FI_THREAD_SAFE` (the old behaviour): the provider locks, and [`fab`] is
+///   a no-op.
+///
+/// **Invariant (domain mode):** every libfabric call made after start-up goes through [`fab`]: posts (the `post_*`
+/// helpers and `probe_peers`), CQ and counter reads, EQ reads, memory registration and closes, AV-set and collective
+/// set-up, and the capability queries. [`fab`] holds the lock for that one call only, and nothing inside it takes
+/// another lock or calls back into this backend, so it is always the innermost lock and cannot deadlock. Start-up
+/// (`OptOfi::new`, before any other thread can use the endpoint) and the final teardown (after every operation has
+/// completed) call libfabric directly. `fi_mr_desc`/`fi_mr_key`/`fi_mr_raw_attr`/`fi_mr_map_raw` only read the MR
+/// object or decode a key and are not serialised.
+///
+/// `LAMELLAR_LF_FABLOCK` picks the lock: `spin` (default; an `AtomicBool` spin lock that yields after a while),
+/// `parking_lot` or `std`.
+pub(crate) enum FabLock {
+    None,
+    Spin(AtomicBool),
+    ParkingLot(Mutex<()>),
+    Std(std::sync::Mutex<()>),
+}
+
+/// Spins on a held [`FabLock::Spin`] before each `yield_now`.
+const FAB_SPINS_BEFORE_YIELD: u32 = 256;
+
+/// Releases a [`FabLock::Spin`] also when the call inside panics.
+struct SpinRelease<'a>(&'a AtomicBool);
+
+impl Drop for SpinRelease<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+impl FabLock {
+    fn from_env() -> FabLock {
+        if !fab_thread_domain() {
+            return FabLock::None;
+        }
+        match std::env::var("LAMELLAR_LF_FABLOCK").as_deref() {
+            Ok("parking_lot") => FabLock::ParkingLot(Mutex::new(())),
+            Ok("std") => FabLock::Std(std::sync::Mutex::new(())),
+            _ => FabLock::Spin(AtomicBool::new(false)),
+        }
+    }
+
+    #[inline]
+    fn with<R>(&self, f: impl FnOnce() -> R) -> R {
+        match self {
+            FabLock::None => f(),
+            FabLock::Spin(b) => {
+                let mut spins = 0u32;
+                while b
+                    .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
+                    .is_err()
+                {
+                    while b.load(Ordering::Relaxed) {
+                        spins += 1;
+                        if spins.is_multiple_of(FAB_SPINS_BEFORE_YIELD) {
+                            std::thread::yield_now();
+                        } else {
+                            std::hint::spin_loop();
+                        }
+                    }
+                }
+                let _release = SpinRelease(b);
+                f()
+            }
+            FabLock::ParkingLot(m) => {
+                let _g = m.lock();
+                f()
+            }
+            FabLock::Std(m) => {
+                let _g = m.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                f()
+            }
+        }
+    }
+}
+
+/// Whether this process asks for `FI_THREAD_DOMAIN` (see [`FabLock`]). Read once per process.
+pub(crate) fn fab_thread_domain() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        !matches!(
+            std::env::var("LAMELLAR_LF_THREADING").as_deref(),
+            Ok("safe")
+        )
+    })
+}
+
+/// Runs one libfabric call under the backend's provider lock (see [`FabLock`] for the invariant).
+#[inline]
+pub(crate) fn fab<R>(f: impl FnOnce() -> R) -> R {
+    static LOCK: OnceLock<FabLock> = OnceLock::new();
+    LOCK.get_or_init(FabLock::from_env).with(f)
+}
+
 /// # Safety
 /// `fid` must be null or point to a live libfabric object that is not used after this call.
 unsafe fn close_fid(name: &str, fid: *mut libfabric_sys::fid) {
@@ -39,7 +144,7 @@ unsafe fn close_fid(name: &str, fid: *mut libfabric_sys::fid) {
         return;
     }
     // SAFETY: `fid` is non-null (checked above) and, per this fn's contract, a live libfabric fid that is not used again after closing.
-    let ret = unsafe { libfabric_sys::inlined_fi_close(fid) };
+    let ret = fab(|| unsafe { libfabric_sys::inlined_fi_close(fid) });
     if ret != 0 {
         eprintln!("Error closing libfabric-sys {name}: {ret}");
     }
@@ -286,20 +391,60 @@ pub(crate) mod lf_diag {
     pub(crate) static GATE_WAITS: AtomicU64 = AtomicU64::new(0);
     pub(crate) static GATE_WAIT_NS: AtomicU64 = AtomicU64::new(0);
     pub(crate) static CQ_ENTRIES: AtomicU64 = AtomicU64::new(0);
+    /// LF-GET-SMALL1: `fi_cq_read` calls that returned at least one entry.
+    pub(crate) static CQ_READS: AtomicU64 = AtomicU64::new(0);
+    /// LF-GET-SMALL1 round 2: per-operation registrations (`OptOfi::op_mr`).
+    pub(crate) static OP_MRS: AtomicU64 = AtomicU64::new(0);
     pub(crate) fn report(pe: usize) {
         if std::env::var_os("LAMELLAR_LF_DIAG").is_none() {
             return;
         }
         let r = |c: &AtomicU64| c.load(Ordering::Relaxed);
         eprintln!(
-            "LF_DIAG pe={pe} post_retries={} gate_closes={} gate_waits={} gate_wait_us={} cq_entries={}",
+            "LF_DIAG pe={pe} post_retries={} gate_closes={} gate_waits={} gate_wait_us={} cq_entries={} cq_reads={} op_mrs={}",
             r(&EAGAIN),
             r(&GATE_CLOSES),
             r(&GATE_WAITS),
             r(&GATE_WAIT_NS) / 1000,
-            r(&CQ_ENTRIES)
+            r(&CQ_ENTRIES),
+            r(&CQ_READS),
+            r(&OP_MRS)
         );
     }
+}
+
+/// LF-GET-SMALL1: the most CQ entries one `progress()` call reads (one `fi_cq_read`).
+const CQ_BATCH_MAX: usize = 64;
+
+/// LF-GET-SMALL1: entries per `progress()` call, `LAMELLAR_LF_CQ_BATCH` (1 to [`CQ_BATCH_MAX`], default 32; 1 is the
+/// old behaviour). Read once per process.
+fn cq_batch() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LAMELLAR_LF_CQ_BATCH")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(32)
+            .clamp(1, CQ_BATCH_MAX)
+    })
+}
+
+/// LF-GET-SMALL1: background progress passes in a row that must see no new operation before
+/// [`OptOfi::background_progress`] reads the CQ again.
+const BG_QUIET_PASSES: u32 = 4;
+
+/// LF-GET-SMALL1: the most background progress passes in a row that [`OptOfi::background_progress`] skips while
+/// this PE keeps issuing, `LAMELLAR_LF_BG_DEFER` (default 0: read the CQ on every pass, waiting for the CQ lock, as
+/// before). 0 is best at 16 and 32 nodes (k=1 8 B gets 1.96 us against 2.41 with 64 at 512 PEs; `am_latency` P2P
+/// 29.3 us against 31.3 at 256 PEs, LF-GET-SMALL1 round 2). Read once per process.
+fn bg_defer_max() -> u32 {
+    static N: OnceLock<u32> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LAMELLAR_LF_BG_DEFER")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0)
+    })
 }
 
 /// `FI_MR_RELAXED_ORDERING` (rdma/fi_domain.h, libfabric 1.11+); the verbs provider maps it to
@@ -655,6 +800,12 @@ pub(crate) struct CommGroup {
     deferred_len: AtomicUsize,
     /// T-23 (c): closed by a counter wait that other threads' issue starves (see [`IssueGate`]).
     issue_gate: IssueGate,
+    /// LF-GET-SMALL1: `put_cnt + get_cnt` as the last background progress pass saw it, the passes in a row that saw
+    /// it unchanged (at most [`BG_QUIET_PASSES`]), and the passes skipped in a row (see
+    /// [`OptOfi::background_progress`]).
+    bg_seen_issued: AtomicU64,
+    bg_quiet: AtomicU32,
+    bg_skips: AtomicU32,
 }
 
 unsafe impl Send for CommGroup {}
@@ -1028,13 +1179,15 @@ impl CommGroup {
             let mut event_entry = MaybeUninit::<libfabric_sys::fi_eq_entry>::uninit();
             let mut event_type = 0;
             let ret = unsafe {
-                libfabric_sys::inlined_fi_eq_read(
-                    self.eq,
-                    &raw mut event_type,
-                    event_entry.as_mut_ptr().cast::<libc::c_void>(),
-                    std::mem::size_of::<libfabric_sys::fi_eq_cm_entry>(),
-                    0,
-                )
+                fab(|| {
+                    libfabric_sys::inlined_fi_eq_read(
+                        self.eq,
+                        &raw mut event_type,
+                        event_entry.as_mut_ptr().cast::<libc::c_void>(),
+                        std::mem::size_of::<libfabric_sys::fi_eq_cm_entry>(),
+                        0,
+                    )
+                })
             };
 
             if ret >= 0 {
@@ -1081,39 +1234,58 @@ impl CommGroup {
 
     /// [`Self::progress`] that returns a CQ error (its text, after `Error reading CQ: `) instead of panicking (T-10).
     /// The failed op's ticket, if it has one, is marked failed either way (see [`Self::decode_cq_error`]).
+    ///
+    /// LF-GET-SMALL1: one call reads up to [`cq_batch`] entries (one `fi_cq_read`), not one. The managed ops' tickets
+    /// are reaped only by the command queue's receive loop (`background_flush`, once per pass over every PE), so with
+    /// one entry per call a PE with many gets in flight completed one get per loop pass, whatever its window.
     fn try_progress(&self) -> Result<(), String> {
-        let mut cq_entry = MaybeUninit::<libfabric_sys::fi_cq_entry>::uninit();
+        let mut cq_entries =
+            [const { MaybeUninit::<libfabric_sys::fi_cq_entry>::uninit() }; CQ_BATCH_MAX];
         let ret = unsafe {
-            libfabric_sys::inlined_fi_cq_read(
-                self.cq,
-                cq_entry.as_mut_ptr().cast::<libc::c_void>(),
-                1,
-            )
+            fab(|| {
+                libfabric_sys::inlined_fi_cq_read(
+                    self.cq,
+                    cq_entries.as_mut_ptr().cast::<libc::c_void>(),
+                    cq_batch(),
+                )
+            })
         };
 
         if ret >= 0 {
-            lf_diag::CQ_ENTRIES.fetch_add(1, Ordering::Relaxed);
-            let entry = unsafe { cq_entry.assume_init() };
-            if entry.op_context.is_null() {
-                self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
-            } else {
-                let (ticket, coll) = unsafe { TicketCtx::reclaim(entry.op_context) };
-                if coll {
-                    // a ticketed collective (C1) still counts like every other collective, before its own waiter is
-                    // released
-                    self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
-                    // LF-COLLDROP1: the buffers of its dropped future, if any, can go now, but not under `self.lock`
-                    if let Some(parked) = ticket.complete_coll() {
-                        self.defer_drop(parked);
-                    }
-                } else {
-                    ticket.complete();
-                }
+            let ret = ret.cast_unsigned();
+            lf_diag::CQ_ENTRIES.fetch_add(ret as u64, Ordering::Relaxed);
+            lf_diag::CQ_READS.fetch_add(1, Ordering::Relaxed);
+            for cq_entry in &cq_entries[..ret] {
+                // SAFETY: `fi_cq_read` wrote `ret` (<= the requested count) entries at the start of the array.
+                let entry = unsafe { cq_entry.assume_init_read() };
+                self.complete_entry(entry.op_context);
             }
         } else if ret != -(libfabric_sys::FI_EAGAIN as isize) {
             return Err(format!("{} ({})", ret, self.decode_cq_error()));
         }
         Ok(())
+    }
+
+    /// Dispatches one successful CQ entry by its `op_context` (see [`Self::progress`]).
+    fn complete_entry(&self, op_context: *mut std::ffi::c_void) {
+        if op_context.is_null() {
+            self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
+        } else {
+            // SAFETY: every non-null op context is a `TicketCtx` leaked at post and reclaimed exactly once (an op has
+            // one completion, successful or failed).
+            let (ticket, coll) = unsafe { TicketCtx::reclaim(op_context) };
+            if coll {
+                // a ticketed collective (C1) still counts like every other collective, before its own waiter is
+                // released
+                self.coll_cnt_completed.fetch_add(1, Ordering::SeqCst);
+                // LF-COLLDROP1: the buffers of its dropped future, if any, can go now, but not under `self.lock`
+                if let Some(parked) = ticket.complete_coll() {
+                    self.defer_drop(parked);
+                }
+            } else {
+                ticket.complete();
+            }
+        }
     }
 
     /// LF-COLLDROP1: queue `parked` for [`Self::drain_deferred`]. Called from `progress()`, under `self.lock`.
@@ -1144,8 +1316,10 @@ impl CommGroup {
     /// error here. Before, only this thread panicked, and a waiter elsewhere spun for good.
     fn decode_cq_error(&self) -> String {
         let mut err_entry = MaybeUninit::<libfabric_sys::fi_cq_err_entry>::uninit();
-        let ret =
-            unsafe { libfabric_sys::inlined_fi_cq_readerr(self.cq, err_entry.as_mut_ptr(), 0) };
+        // SAFETY: `cq` is this CommGroup's open CQ and `err_entry` is a writable fi_cq_err_entry.
+        let ret = unsafe {
+            fab(|| libfabric_sys::inlined_fi_cq_readerr(self.cq, err_entry.as_mut_ptr(), 0))
+        };
         if ret <= 0 {
             return format!("fi_cq_readerr failed: {}", ret);
         }
@@ -1266,10 +1440,10 @@ impl CommGroup {
         self.progress();
         // SAFETY: `cntr` is one of this CommGroup's open counters (`put_cntr`/`get_cntr`), and `self.lock` is held, as
         // every counter access needs (see above).
-        let done = unsafe { libfabric_sys::inlined_fi_cntr_read(cntr) as u64 };
+        let done = unsafe { fab(|| libfabric_sys::inlined_fi_cntr_read(cntr)) };
         if check_err {
             // SAFETY: as for `fi_cntr_read` just above.
-            let failed = unsafe { libfabric_sys::inlined_fi_cntr_readerr(cntr) };
+            let failed = unsafe { fab(|| libfabric_sys::inlined_fi_cntr_readerr(cntr)) };
             if failed != 0 {
                 return Some(Err(failed));
             }
@@ -1279,7 +1453,8 @@ impl CommGroup {
 
     fn read_cntr_locked(&self, cntr: *mut libfabric_sys::fid_cntr) -> u64 {
         let _lock = self.lock.lock();
-        unsafe { libfabric_sys::inlined_fi_cntr_read(cntr) as u64 }
+        // SAFETY: `cntr` is one of this CommGroup's open counters, and `self.lock` is held.
+        unsafe { fab(|| libfabric_sys::inlined_fi_cntr_read(cntr)) }
     }
 
     // Pure polling: no `fi_cntr_wait` (it would have to hold `self.lock` for its whole
@@ -1359,7 +1534,7 @@ impl CommGroup {
         loop {
             let ret = {
                 let _lock = self.lock.lock();
-                let ret = fun(ctx);
+                let ret = fab(|| fun(ctx));
                 if ret == -(libfabric_sys::FI_EAGAIN as isize) {
                     self.progress();
                 }
@@ -1425,7 +1600,7 @@ impl CommGroup {
         self.put_cnt.fetch_add(1, Ordering::SeqCst);
         let mut watch = None; // T-10, see `post_retry_tick`
         loop {
-            let ret = fun();
+            let ret = fab(&mut fun);
             if ret == 0 {
                 break;
             } else if ret == -(libfabric_sys::FI_EAGAIN as isize) {
@@ -1454,7 +1629,7 @@ impl CommGroup {
         let cnt = self.put_cnt.fetch_add(1, Ordering::SeqCst) + 1;
         let mut watch = None; // T-10, see `post_retry_tick`
         loop {
-            let ret = fun();
+            let ret = fab(&mut fun);
             if ret == 0 {
                 break;
             } else if ret == -(libfabric_sys::FI_EAGAIN as isize) {
@@ -1485,7 +1660,7 @@ impl CommGroup {
         let new_cnt = self.get_cnt.fetch_add(1, Ordering::SeqCst) + 1;
         let mut watch = None; // T-10, see `post_retry_tick`
         loop {
-            let ret = fun();
+            let ret = fab(&mut fun);
             if ret >= 0 {
                 break;
             } else if ret == -(libfabric_sys::FI_EAGAIN as isize) {
@@ -1524,7 +1699,7 @@ impl CommGroup {
         pending.fetch_add(1, Ordering::SeqCst);
         let mut watch = None; // T-10, see `post_retry_tick`
         loop {
-            let ret = fun();
+            let ret = fab(&mut fun);
             if ret >= 0 {
                 return;
             } else if ret == -(libfabric_sys::FI_EAGAIN as isize) {
@@ -1538,6 +1713,36 @@ impl CommGroup {
             }
         }
     }
+}
+
+/// LF-GET-SMALL1 round 2: a registration made for one operation ([`OptOfi::op_mr`]), closed on drop. Must be dropped
+/// only once the operation using `desc` has completed, or leaked with `mem::forget` when it may still be in flight.
+pub(crate) struct OpMr {
+    mr: *mut libfabric_sys::fid_mr,
+    pub(crate) desc: *mut std::ffi::c_void,
+}
+
+// SAFETY: the MR handle is only closed (once, in `drop`, through `fab`), and `desc` is only passed to libfabric.
+unsafe impl Send for OpMr {}
+
+impl Drop for OpMr {
+    fn drop(&mut self) {
+        // SAFETY: `mr` is the live registration made in `op_mr`, not closed before this drop.
+        let fid = unsafe { &raw mut (*self.mr).fid };
+        // SAFETY: `fid` is that registration's fid; it is closed only here.
+        unsafe { close_fid("memory region", fid) };
+    }
+}
+
+/// LF-GET-SMALL1 round 2: `LAMELLAR_LF_OPREG_MIN` (see [`OptOfi::op_mr`]). Read once per process.
+fn opreg_min() -> usize {
+    static N: OnceLock<usize> = OnceLock::new();
+    *N.get_or_init(|| {
+        std::env::var("LAMELLAR_LF_OPREG_MIN")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(1 << 20)
+    })
 }
 
 /// Memory owned by the program (e.g. its `.data`/`.bss`) that we only register with the fabric;
@@ -1775,7 +1980,13 @@ impl OptOfi {
                         | libfabric_sys::FI_COLLECTIVE) as u64;
                     (*hints).mode = libfabric_sys::FI_CONTEXT;
                     (*(*hints).ep_attr).type_ = libfabric_sys::fi_ep_type_FI_EP_RDM;
-                    (*(*hints).domain_attr).threading = libfabric_sys::fi_threading_FI_THREAD_SAFE;
+                    // LF-GET-SMALL1 round 2: FI_THREAD_DOMAIN unless LAMELLAR_LF_THREADING=safe; the backend then
+                    // serialises its own libfabric calls (see `FabLock`).
+                    (*(*hints).domain_attr).threading = if fab_thread_domain() {
+                        libfabric_sys::fi_threading_FI_THREAD_DOMAIN
+                    } else {
+                        libfabric_sys::fi_threading_FI_THREAD_SAFE
+                    };
                     // (*(*hints).domain_attr).control_progress = libfabric_sys::fi_progress_FI_PROGRESS_AUTO as u8;
                     libfabric_sys::compat::set_domain_data_progress(
                         (*hints).domain_attr,
@@ -1960,6 +2171,19 @@ impl OptOfi {
             fabric.assume_init()
         };
 
+        if std::env::var_os("LAMELLAR_LF_DIAG").is_some() {
+            // SAFETY: `info` is the fi_info selected above.
+            let attr = unsafe { (*info).domain_attr };
+            // SAFETY: its domain_attr is non-null (the provider fills it in).
+            let threading = unsafe { (*attr).threading };
+            eprintln!(
+                "LF_DIAG threading={threading} (domain={}, safe={}) fab_thread_domain={} fablock={:?}",
+                libfabric_sys::fi_threading_FI_THREAD_DOMAIN,
+                libfabric_sys::fi_threading_FI_THREAD_SAFE,
+                fab_thread_domain(),
+                std::env::var("LAMELLAR_LF_FABLOCK").unwrap_or_else(|_| "spin".into())
+            );
+        }
         let domain = unsafe {
             let mut domain = MaybeUninit::<*mut libfabric_sys::fid_domain>::uninit();
             let ret = libfabric_sys::inlined_fi_domain(
@@ -2271,6 +2495,9 @@ impl OptOfi {
             deferred: Mutex::new(Vec::new()),
             deferred_len: AtomicUsize::new(0),
             issue_gate: IssueGate::new(),
+            bg_seen_issued: AtomicU64::new(0),
+            bg_quiet: AtomicU32::new(0),
+            bg_skips: AtomicU32::new(0),
             barrier_impl: RwLock::new(BarrierImpl::Pmi(my_pmi.clone())),
         };
 
@@ -2291,12 +2518,14 @@ impl OptOfi {
                 mode: 0,
             };
             (unsafe {
-                libfabric_sys::inlined_fi_query_collective(
-                    domain,
-                    libfabric_sys::fi_collective_op_FI_ALLGATHER,
-                    &raw mut attr,
-                    0,
-                )
+                fab(|| {
+                    libfabric_sys::inlined_fi_query_collective(
+                        domain,
+                        libfabric_sys::fi_collective_op_FI_ALLGATHER,
+                        &raw mut attr,
+                        0,
+                    )
+                })
             }) == 0
         };
 
@@ -2360,32 +2589,38 @@ impl OptOfi {
         let mut count: usize = 0;
         let mut avail = true;
         let ret = unsafe {
-            libfabric_sys::inlined_fi_atomicvalid(
-                cg.ep,
-                data_type,
-                libfabric_sys::fi_op_FI_SUM,
-                &raw mut count,
-            )
+            fab(|| {
+                libfabric_sys::inlined_fi_atomicvalid(
+                    cg.ep,
+                    data_type,
+                    libfabric_sys::fi_op_FI_SUM,
+                    &raw mut count,
+                )
+            })
         };
         avail &= ret == 0;
 
         let ret = unsafe {
-            libfabric_sys::inlined_fi_fetch_atomicvalid(
-                cg.ep,
-                data_type,
-                libfabric_sys::fi_op_FI_ATOMIC_READ,
-                &raw mut count,
-            )
+            fab(|| {
+                libfabric_sys::inlined_fi_fetch_atomicvalid(
+                    cg.ep,
+                    data_type,
+                    libfabric_sys::fi_op_FI_ATOMIC_READ,
+                    &raw mut count,
+                )
+            })
         };
         avail &= ret == 0;
 
         let ret = unsafe {
-            libfabric_sys::inlined_fi_compare_atomicvalid(
-                cg.ep,
-                data_type,
-                libfabric_sys::fi_op_FI_CSWAP,
-                &raw mut count,
-            )
+            fab(|| {
+                libfabric_sys::inlined_fi_compare_atomicvalid(
+                    cg.ep,
+                    data_type,
+                    libfabric_sys::fi_op_FI_CSWAP,
+                    &raw mut count,
+                )
+            })
         };
         avail &= ret == 0;
         avail
@@ -2416,27 +2651,45 @@ impl OptOfi {
             // (util `ofi_atomic_valid`, as used by rxm, and verbs both do), which sent every `NetworkAtomicArray` load down
             // the active-message path. Ask only the fetch query, as `atomic_avail_inner` does.
             let ret = unsafe {
-                libfabric_sys::inlined_fi_fetch_atomicvalid(cg.ep, data_type, fi_op, &raw mut count)
+                fab(|| {
+                    libfabric_sys::inlined_fi_fetch_atomicvalid(
+                        cg.ep,
+                        data_type,
+                        fi_op,
+                        &raw mut count,
+                    )
+                })
             };
             avail &= ret == 0;
         } else if matches!(op, AtomicOpKind::Cas) {
             let ret = unsafe {
-                libfabric_sys::inlined_fi_compare_atomicvalid(
-                    cg.ep,
-                    data_type,
-                    fi_op,
-                    &raw mut count,
-                )
+                fab(|| {
+                    libfabric_sys::inlined_fi_compare_atomicvalid(
+                        cg.ep,
+                        data_type,
+                        fi_op,
+                        &raw mut count,
+                    )
+                })
             };
             avail &= ret == 0;
         } else {
             let ret = unsafe {
-                libfabric_sys::inlined_fi_atomicvalid(cg.ep, data_type, fi_op, &raw mut count)
+                fab(|| {
+                    libfabric_sys::inlined_fi_atomicvalid(cg.ep, data_type, fi_op, &raw mut count)
+                })
             };
             avail &= ret == 0;
 
             let ret = unsafe {
-                libfabric_sys::inlined_fi_fetch_atomicvalid(cg.ep, data_type, fi_op, &raw mut count)
+                fab(|| {
+                    libfabric_sys::inlined_fi_fetch_atomicvalid(
+                        cg.ep,
+                        data_type,
+                        fi_op,
+                        &raw mut count,
+                    )
+                })
             };
             avail &= ret == 0;
         }
@@ -2596,7 +2849,9 @@ impl OptOfi {
             // SAFETY: `self.domain` is the domain opened at start-up, live until teardown, and `attr` is an initialised
             // local the provider may write during the call.
             (unsafe {
-                libfabric_sys::inlined_fi_query_collective(self.domain, fi_op, &raw mut attr, 0)
+                fab(|| {
+                    libfabric_sys::inlined_fi_query_collective(self.domain, fi_op, &raw mut attr, 0)
+                })
             }) == 0
         })
     }
@@ -2631,12 +2886,14 @@ impl OptOfi {
         };
         let av_set = unsafe {
             let mut av_set = MaybeUninit::<*mut libfabric_sys::fid_av_set>::uninit();
-            let res = libfabric_sys::inlined_fi_av_set(
-                cg.av,
-                &raw mut av_set_attr,
-                av_set.as_mut_ptr(),
-                std::ptr::null_mut(),
-            );
+            let res = fab(|| {
+                libfabric_sys::inlined_fi_av_set(
+                    cg.av,
+                    &raw mut av_set_attr,
+                    av_set.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            });
             if res != 0 {
                 panic!("Error creating AV set: {}", res);
             }
@@ -2645,7 +2902,7 @@ impl OptOfi {
 
         for pe in pes.iter().skip(1) {
             let ret = unsafe {
-                libfabric_sys::inlined_fi_av_set_insert(av_set, cg.mapped_addresses[*pe])
+                fab(|| libfabric_sys::inlined_fi_av_set_insert(av_set, cg.mapped_addresses[*pe]))
             };
             if ret < 0 {
                 panic!("Error inserting address into AV set: {}", ret);
@@ -2658,7 +2915,7 @@ impl OptOfi {
 
         let av_set_addr = unsafe {
             let mut addr: u64 = 0;
-            let ret = libfabric_sys::inlined_fi_av_set_addr(av_set, &raw mut addr);
+            let ret = fab(|| libfabric_sys::inlined_fi_av_set_addr(av_set, &raw mut addr));
             if ret != 0 {
                 panic!("Error getting AV set address: {}", ret);
             }
@@ -2672,14 +2929,16 @@ impl OptOfi {
             // `progress()` exactly like `post_collective` does.
             let ret = {
                 let _lock = cg.lock.lock();
-                libfabric_sys::inlined_fi_join_collective(
-                    cg.ep,
-                    av_set_addr,
-                    av_set,
-                    0,
-                    mc.as_mut_ptr(),
-                    (&raw mut ctx).cast::<libc::c_void>(),
-                )
+                fab(|| {
+                    libfabric_sys::inlined_fi_join_collective(
+                        cg.ep,
+                        av_set_addr,
+                        av_set,
+                        0,
+                        mc.as_mut_ptr(),
+                        (&raw mut ctx).cast::<libc::c_void>(),
+                    )
+                })
             };
             if ret != 0 {
                 panic!("Error registering memory for MC group: {}", ret);
@@ -2997,12 +3256,14 @@ impl OptOfi {
         // Without FI_COLLECTIVE (CXI, see `ProviderFamily`) the RMA barrier, without asking the provider.
         let err = if self.collectives {
             unsafe {
-                libfabric_sys::inlined_fi_query_collective(
-                    self.domain,
-                    libfabric_sys::fi_collective_op_FI_BARRIER,
-                    &raw mut coll_attr,
-                    0,
-                )
+                fab(|| {
+                    libfabric_sys::inlined_fi_query_collective(
+                        self.domain,
+                        libfabric_sys::fi_collective_op_FI_BARRIER,
+                        &raw mut coll_attr,
+                        0,
+                    )
+                })
             }
         } else {
             -(libfabric_sys::FI_ENOSYS.cast_signed())
@@ -3087,6 +3348,65 @@ impl OptOfi {
             }
         }
         Err(AllocError::OutOfMemoryError(size))
+    }
+
+    /// LF-GET-SMALL1 round 2: registers `len` bytes at `ptr` for local access, for one operation whose unregistered
+    /// destination is at least `LAMELLAR_LF_OPREG_MIN` bytes (default 1 MiB, as the ucx backend's staging limit; 0
+    /// turns it off and every unregistered destination is staged). The get then lands in the caller's buffer instead of
+    /// a staging block, so there is no copy-out. `None` (below the limit, off, a provider without provider-assigned
+    /// keys, or a failed registration) means "stage as before". The registration is closed when the [`OpMr`] drops,
+    /// which the futures do only after the operation has completed, so pinned memory is bounded by the operations in
+    /// flight.
+    ///
+    /// # Safety
+    /// `ptr` must be valid for `len` bytes until the returned [`OpMr`] is dropped.
+    pub(crate) unsafe fn op_mr(&self, ptr: *mut u8, len: usize) -> Option<OpMr> {
+        let min = opreg_min();
+        if min == 0 || len < min {
+            return None;
+        }
+        // SAFETY: `info_entry` is valid for the lifetime of the comm group.
+        let attr = unsafe { (*self.comm_group.info_entry).domain_attr };
+        // SAFETY: its `domain_attr` is valid for the same lifetime.
+        let mr_mode = unsafe { (*attr).mr_mode }.cast_unsigned();
+        if mr_mode & libfabric_sys::FI_MR_PROV_KEY == 0 {
+            return None;
+        }
+        let mut mr = MaybeUninit::<*mut libfabric_sys::fid_mr>::uninit();
+        // SAFETY: `domain` is this backend's live domain; `ptr`/`len` are valid (fn contract); `mr` is written on
+        // success.
+        let ret = unsafe {
+            fab(|| {
+                libfabric_sys::inlined_fi_mr_reg(
+                    self.domain,
+                    ptr.cast::<libc::c_void>(),
+                    len,
+                    (libfabric_sys::FI_READ | libfabric_sys::FI_WRITE) as u64,
+                    0,
+                    0,
+                    // the destination of RDMA reads: the same PCIe relaxed ordering as the heap (LF-BW1: without it,
+                    // concurrent reads into many processes of a node land at about a fifth of line rate)
+                    mr_reg_flags(),
+                    mr.as_mut_ptr(),
+                    std::ptr::null_mut(),
+                )
+            })
+        };
+        if ret != 0 {
+            return None;
+        }
+        // SAFETY: `fi_mr_reg` succeeded, so it wrote `mr`.
+        let mr = unsafe { mr.assume_init() };
+        // SAFETY: `mr` was just registered on this domain.
+        if unsafe { self.bind_and_enable_mr_if_required(mr) }.is_err() {
+            return None;
+        }
+        lf_diag::OP_MRS.fetch_add(1, Ordering::Relaxed);
+        Some(OpMr {
+            mr,
+            // SAFETY: `mr` is live.
+            desc: unsafe { libfabric_sys::inlined_fi_mr_desc(mr) },
+        })
     }
 
     /// Registered scratch memory for an RDMA op whose local buffer would
@@ -3236,24 +3556,26 @@ impl OptOfi {
             // SAFETY: `domain` is this backend's live domain; `ptr`/`len` are valid (fn contract); `mr` is written on
             // success.
             let ret = unsafe {
-                libfabric_sys::inlined_fi_mr_reg(
-                    self.domain,
-                    ptr.cast::<libc::c_void>(),
-                    len,
-                    (libfabric_sys::FI_READ
-                        | libfabric_sys::FI_WRITE
-                        | libfabric_sys::FI_REMOTE_READ
-                        | libfabric_sys::FI_REMOTE_WRITE) as u64,
-                    0,
-                    key,
-                    flags,
-                    mr.as_mut_ptr(),
-                    std::ptr::null_mut(),
-                )
+                fab(|| {
+                    libfabric_sys::inlined_fi_mr_reg(
+                        self.domain,
+                        ptr.cast::<libc::c_void>(),
+                        len,
+                        (libfabric_sys::FI_READ
+                            | libfabric_sys::FI_WRITE
+                            | libfabric_sys::FI_REMOTE_READ
+                            | libfabric_sys::FI_REMOTE_WRITE) as u64,
+                        0,
+                        key,
+                        flags,
+                        mr.as_mut_ptr(),
+                        std::ptr::null_mut(),
+                    )
+                })
             };
             if ret != 0 {
                 eprintln!("Error registering memory region: {}", ret);
-                return Err(AllocError::FabricAllocationError(-ret as i32));
+                return Err(AllocError::FabricAllocationError(-ret));
             }
             // SAFETY: `fi_mr_reg` succeeded, so it wrote `mr`.
             let mr = unsafe { mr.assume_init() };
@@ -3308,21 +3630,24 @@ impl OptOfi {
             return Ok(());
         }
         // SAFETY: `mr` is a live MR (fn contract) and `comm_group.ep` is the valid endpoint owned by the comm group; both derefs and the FFI call use those live objects.
-        let ret =
-            unsafe { libfabric_sys::inlined_fi_mr_bind(mr, &raw mut (*self.comm_group.ep).fid, 0) };
+        let ep = self.comm_group.ep;
+        // SAFETY: as above.
+        let ep_fid = unsafe { &raw mut (*ep).fid };
+        // SAFETY: as above; `ep_fid` is the live endpoint's fid.
+        let ret = unsafe { fab(|| libfabric_sys::inlined_fi_mr_bind(mr, ep_fid, 0)) };
         if ret != 0 {
             eprintln!("Error binding memory region to endpoint: {}", ret);
             // SAFETY: `mr` is a live MR (fn contract); the bind failed so the MR is closed here and not used afterwards (error is returned).
             unsafe { close_fid("memory region", &raw mut (*mr).fid) };
-            Err(AllocError::FabricAllocationError(-ret as i32))?;
+            Err(AllocError::FabricAllocationError(-ret))?;
         }
         // SAFETY: `mr` is a live MR (fn contract), bound to the endpoint above.
-        let ret = unsafe { libfabric_sys::inlined_fi_mr_enable(mr) };
+        let ret = unsafe { fab(|| libfabric_sys::inlined_fi_mr_enable(mr)) };
         if ret != 0 {
             eprintln!("Error enabling memory region: {}", ret);
             // SAFETY: `mr` is a live MR (fn contract); enabling failed so it is closed here and not used afterwards (error is returned).
             unsafe { close_fid("memory region", &raw mut (*mr).fid) };
-            Err(AllocError::FabricAllocationError(-ret as i32))?;
+            Err(AllocError::FabricAllocationError(-ret))?;
         }
         Ok(())
     }
@@ -3891,11 +4216,13 @@ impl OptOfi {
                 // registered runtime memory (`desc`), reserved for the check and never freed, and the source is the
                 // start of the peer's runtime allocation, registered on every PE until shutdown.
                 let ret = unsafe {
-                    libfabric_sys::inlined_fi_readmsg(
-                        cg.ep,
-                        &raw const msg,
-                        libfabric_sys::FI_COMPLETION as u64,
-                    )
+                    fab(|| {
+                        libfabric_sys::inlined_fi_readmsg(
+                            cg.ep,
+                            &raw const msg,
+                            libfabric_sys::FI_COMPLETION as u64,
+                        )
+                    })
                 };
                 if ret >= 0 {
                     break;
@@ -3978,6 +4305,45 @@ impl OptOfi {
     pub(crate) fn thread_progress(&self) {
         let _lock = self.comm_group.lock.lock();
         self.comm_group.progress()
+    }
+
+    /// LF-GET-SMALL1: the background CQ read of the command queue's receive loop (`background_flush`), for when no
+    /// collective is in flight. Every `fi_cq_read` runs rxm's endpoint progress under the rxm endpoint mutex, which
+    /// every post (`fi_readmsg`, `fi_writemsg`, ...) also takes; a receive loop that reads the CQ on every pass while
+    /// another thread posts a burst of operations makes the two contend for that mutex, and each contended
+    /// lock/unlock is a futex system call (eu-stack: 37% of an issuing thread's time in `rxm_ep_rma_common`'s
+    /// lock/unlock at 8 B, window 32). So this pass skips the read until [`BG_QUIET_PASSES`] passes in a row have
+    /// seen no new operation of this PE, at most [`bg_defer_max`] passes in a row, and never waits for the CQ lock (a
+    /// thread holding it is progressing already). The issuer's own waits (`wait_tickets`, counter waits, EAGAIN
+    /// retries) still read the CQ themselves.
+    pub(crate) fn background_progress(&self) {
+        let cg = &self.comm_group;
+        let max = bg_defer_max();
+        if max > 0 {
+            let issued = cg
+                .put_cnt
+                .load(Ordering::Relaxed)
+                .wrapping_add(cg.get_cnt.load(Ordering::Relaxed));
+            // passes in a row that saw no new operation (a pass can be shorter than the gap between two posts of a
+            // burst, so one unchanged sample does not mean the burst is over)
+            let quiet = if cg.bg_seen_issued.swap(issued, Ordering::Relaxed) != issued {
+                cg.bg_quiet.store(0, Ordering::Relaxed);
+                0
+            } else {
+                let q = (cg.bg_quiet.load(Ordering::Relaxed) + 1).min(BG_QUIET_PASSES);
+                cg.bg_quiet.store(q, Ordering::Relaxed);
+                q
+            };
+            if quiet < BG_QUIET_PASSES && cg.bg_skips.fetch_add(1, Ordering::Relaxed) < max {
+                return;
+            }
+            cg.bg_skips.store(0, Ordering::Relaxed);
+            if let Some(_lock) = cg.lock.try_lock() {
+                cg.progress();
+            }
+        } else {
+            self.thread_progress();
+        }
     }
 
     /// Raw PMIx_Fence teardown sync + fid closes. Runs exactly once regardless
@@ -5521,6 +5887,23 @@ impl LibfabricAlloc {
         offset: usize,
         dst_addr: &mut [T],
     ) -> Vec<Arc<Ticket>> {
+        // SAFETY: the caller's contract, passed on unchanged.
+        unsafe { self.inner_get_ticketed_desc(pe, offset, dst_addr, None) }
+    }
+
+    /// [`Self::inner_get_ticketed`] with the local descriptor given (LF-GET-SMALL1 round 2: a destination registered
+    /// for this one operation, see [`OpMr`]); `None` looks it up as `inner_get_ticketed` does.
+    ///
+    /// # Safety
+    /// As [`Self::inner_get_ticketed`]; a given `desc` must be the descriptor of a live registration that covers
+    /// `dst_addr` until the returned tickets complete.
+    pub(crate) unsafe fn inner_get_ticketed_desc<T: Copy>(
+        &self,
+        pe: usize,
+        offset: usize,
+        dst_addr: &mut [T],
+        desc: Option<*mut std::ffi::c_void>,
+    ) -> Vec<Arc<Ticket>> {
         let offset = offset * std::mem::size_of::<T>();
         assert!(offset + std::mem::size_of_val(dst_addr) <= self.num_bytes());
         if pe == self.ofi.my_pe {
@@ -5567,7 +5950,48 @@ impl LibfabricAlloc {
         let dst_ptr = dst_addr.as_mut_ptr();
         // Whole dst_addr is one contiguous buffer (staged as a single pool block when
         // staged), so one lookup covers every segment in every batch below.
-        let local_desc = self.local_desc(dst_ptr as usize);
+        let local_desc = desc.unwrap_or_else(|| self.local_desc(dst_ptr as usize));
+        // LF-GET-SMALL1: one segment (every get up to `max_msg_size`): the iov, rma_iov and desc live on the stack
+        // instead of in three `Vec`s per get. Same message as the loop below builds for one segment. An empty
+        // destination posts nothing, as in the loop.
+        if dst_addr.is_empty() {
+            return Vec::new();
+        }
+        if dst_addr.len() <= max_msg_elems {
+            let byte_len = std::mem::size_of_val(dst_addr);
+            let iov = libfabric_sys::iovec {
+                iov_base: dst_ptr.cast::<std::ffi::c_void>(),
+                iov_len: byte_len,
+            };
+            let rma_iov = libfabric_sys::fi_rma_iov {
+                addr: remote_src_base as u64,
+                len: byte_len,
+                key: remote_key,
+            };
+            let mut desc = local_desc;
+            let ticket = Ticket::new();
+            let ctx = TicketCtx::leak(ticket.clone());
+            let msg = libfabric_sys::fi_msg_rma {
+                msg_iov: &raw const iov,
+                desc: &raw mut desc,
+                iov_count: 1,
+                addr: cg.mapped_addresses[pe],
+                rma_iov: &raw const rma_iov,
+                rma_iov_count: 1,
+                context: ctx,
+                data: 0,
+            };
+            // SAFETY: as for the loop below: `msg` and the iov, rma_iov and desc it points to outlive the call, `dst`
+            // is registered (`local_desc`) and stays valid until the ticket completes (caller's contract).
+            cg.post_ticketed(&cg.get_cnt, || unsafe {
+                libfabric_sys::inlined_fi_readmsg(
+                    cg.ep,
+                    &raw const msg,
+                    libfabric_sys::FI_COMPLETION as u64,
+                )
+            });
+            return vec![ticket];
+        }
         let mut tickets = Vec::new();
         let mut curr_idx = 0;
         while curr_idx < dst_addr.len() {

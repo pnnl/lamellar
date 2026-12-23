@@ -27,7 +27,7 @@ use crate::{
 use super::{
     Scheduler,
     fabric::{
-        LibfabricAlloc, OneSidedLibfabricAlloc, OptOfi, Staging, Ticket, TicketWaitError,
+        LibfabricAlloc, OneSidedLibfabricAlloc, OpMr, OptOfi, Staging, Ticket, TicketWaitError,
         wait_tickets,
     },
 };
@@ -931,7 +931,10 @@ pub(crate) struct LibfabricGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>
     /// Registered scratch destination, only when `dst`'s backing store is not
     /// itself registered memory (see `OptOfi::staging_alloc`).
     staging: Option<Staging>,
-    /// LI-14: set instead of `staging` when `dst` is too big for one pooled block.
+    /// LF-GET-SMALL1 round 2: `dst` registered for this get instead of staged (large unregistered destinations, see
+    /// `OptOfi::op_mr`). Dropped after the get completed; leaked with the buffers when it may still be in flight.
+    op_mr: Option<OpMr>,
+    /// LI-14: set instead of `staging` when `dst` is too big for one pooled block (and not registered per operation).
     /// Boxed (one pointer) so the per-op future stays small for small gets.
     pieces: Option<Box<StagedPieces>>,
     tickets: Vec<Arc<Ticket>>,
@@ -946,17 +949,32 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) -> Self {
+        let mut dst = dst;
+        let bytes = std::mem::size_of_val(dst.as_slice());
+        // a registered destination needs nothing; a large unregistered one for a remote get is registered for this get
+        // (LF-GET-SMALL1), else staged in pooled pieces when too big for one block (LI-14), else staged whole
+        let op_mr = if dst.is_registered()
+            || alloc.get_is_local_copy(pe, offset * std::mem::size_of::<T>())
+        {
+            None
+        } else {
+            // SAFETY: `dst` is moved into this future below, and `op_mr` is closed before it (in `copy_out` once the get
+            // has completed, or in the `Drop` after its wait), so the registered range stays valid while it is
+            // registered.
+            unsafe {
+                alloc
+                    .ofi
+                    .op_mr(dst.as_mut_slice().as_mut_ptr().cast::<u8>(), bytes)
+            }
+        };
         let mut pieces = None;
-        let staging = if dst.is_registered() {
+        let staging = if dst.is_registered() || op_mr.is_some() {
             None
         } else if let Some(p) = staged_pieces::<T>(&alloc, pe, offset, dst.len()) {
             pieces = Some(Box::new(p));
             None
         } else {
-            alloc.ofi.staging_alloc(
-                std::mem::size_of_val(dst.as_slice()),
-                std::mem::align_of::<T>(),
-            )
+            alloc.ofi.staging_alloc(bytes, std::mem::align_of::<T>())
         };
         let my_pe = alloc.ofi.my_pe;
         LibfabricGetIntoBufferFuture {
@@ -969,6 +987,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
             scheduler: scheduler.clone(),
             counters,
             staging,
+            op_mr,
             pieces,
             tickets: Vec::new(),
         }
@@ -977,6 +996,20 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
         // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
         if self.spawned {
+            return;
+        }
+        if let Some(desc) = self.op_mr.as_ref().map(|m| m.desc) {
+            // SAFETY: `dst` is covered by the live registration `op_mr`, kept until the get completes.
+            self.tickets = unsafe {
+                LibfabricAlloc::inner_get_ticketed_desc(
+                    &self.alloc,
+                    self.pe,
+                    self.offset,
+                    self.dst.as_mut_slice(),
+                    Some(desc),
+                )
+            };
+            self.spawned = true;
             return;
         }
         if let Some(pieces) = self.pieces.as_mut() {
@@ -1017,6 +1050,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
     // Only valid once the GET is known complete; staging drops here and
     // returns its block to the pool.
     fn copy_out(&mut self) {
+        // the get has completed: its per-operation registration can go (before `dst` can be dropped)
+        self.op_mr.take();
         if let Some(staging) = self.staging.take() {
             self.dst
                 .as_mut_slice()
@@ -1028,6 +1063,8 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
     fn abandon(&mut self) {
         self.dst.leak();
         leak_staging(&mut self.staging);
+        // T-10: leak the registration with the in-flight op (it must stay registered)
+        let _ = self.op_mr.take().map(std::mem::ManuallyDrop::new);
         if let Some(pieces) = self.pieces.as_mut() {
             pieces.abandon();
         }
@@ -1085,12 +1122,16 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for LibfabricGetIntoBufferFut
             if e.in_flight() {
                 this.dst.leak();
                 leak_staging(this.staging);
+                // T-10: leak the registration with the in-flight op (it must stay registered)
+                let _ = this.op_mr.take().map(std::mem::ManuallyDrop::new);
                 if let Some(pieces) = this.pieces.as_mut() {
                     pieces.abandon();
                 }
             }
             report_drop_error(e, DROP_GET);
         }
+        // settled (or leaked above): close a per-operation registration before `dst` drops
+        this.op_mr.take();
     }
 }
 
