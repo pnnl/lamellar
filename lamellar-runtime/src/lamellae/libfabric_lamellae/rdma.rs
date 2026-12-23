@@ -698,7 +698,8 @@ pub(crate) struct LibfabricGetBufferFuture<T> {
     /// GET straight into `result`.
     staging: Option<Staging>,
     /// LI-14: set instead of `staging` when `len` elements are too many for one pooled block.
-    pieces: Option<StagedPieces>,
+    /// Boxed (one pointer) so the per-op future stays small for small gets.
+    pieces: Option<Box<StagedPieces>>,
     tickets: Vec<Arc<Ticket>>,
 }
 
@@ -712,7 +713,7 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
         len: usize,
     ) -> Self {
         let (staging, pieces) = match staged_pieces::<T>(&alloc, pe, offset, len) {
-            Some(pieces) => (None, Some(pieces)),
+            Some(pieces) => (None, Some(Box::new(pieces))),
             None => (
                 alloc
                     .ofi
@@ -931,7 +932,8 @@ pub(crate) struct LibfabricGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>
     /// itself registered memory (see `OptOfi::staging_alloc`).
     staging: Option<Staging>,
     /// LI-14: set instead of `staging` when `dst` is too big for one pooled block.
-    pieces: Option<StagedPieces>,
+    /// Boxed (one pointer) so the per-op future stays small for small gets.
+    pieces: Option<Box<StagedPieces>>,
     tickets: Vec<Arc<Ticket>>,
 }
 
@@ -948,7 +950,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
         let staging = if dst.is_registered() {
             None
         } else if let Some(p) = staged_pieces::<T>(&alloc, pe, offset, dst.len()) {
-            pieces = Some(p);
+            pieces = Some(Box::new(p));
             None
         } else {
             alloc.ofi.staging_alloc(
