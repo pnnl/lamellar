@@ -25,3 +25,7 @@ API may still change, and it is not published (`publish = false`).
 - Multigrid fine-level kernels (PDE-FINE1): the red-black update runs row by row (no per-point index division or
   colour test), the prolongation keeps a fine point's terms in a stack buffer (no allocation per point), and the
   level loops step the multi-index instead of dividing; the same bits as before.
+- `mg::agglomerated_levels_injected` / `agglomerated_hierarchy_injected` (with `LevelBuild`): the agglomerated
+  hierarchy for operators made from a fine-level field, which is injected onto every level (also onto sub-teams and
+  one PE). `MongeAmpere9::gmg` uses it, so the 9-point Jacobian's hierarchy is agglomerated with the defaults and its
+  V-cycle equals the serial one bitwise on every PE count.

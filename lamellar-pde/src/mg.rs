@@ -1066,19 +1066,182 @@ pub fn agglomerated_levels<const D: usize>(
         &BoxDecomp<D>,
     ) -> Result<LevelOp, PdeError<Infallible>>,
 ) -> Result<Vec<AggLevel<D>>, PdeError<Infallible>> {
-    use lamellar_solvers::error::agree_result;
-    let Some(agg) = opts.agglomerate else {
-        return Ok(
-            grid_levels(team, grid, decomp, opts, |g, d| build(Some(team), g, d))?
-                .into_iter()
-                .map(|l| AggLevel::Member(Box::new(l)))
-                .collect(),
-        );
+    agg_core(team, grid, decomp, opts, None, &mut |lb: &LevelBuild<
+        '_,
+        D,
+    >| {
+        build(lb.team, lb.grid, lb.decomp)
+    })
+}
+
+/// What the `build` closure of [`agglomerated_levels_injected`] is given for a level (on the PEs that take part in
+/// it).
+#[cfg(feature = "lamellar")]
+#[derive(Debug)]
+#[non_exhaustive]
+pub struct LevelBuild<'a, const D: usize> {
+    /// the level, 0 the finest
+    pub level: usize,
+    /// the team that owns the level (`None`: one PE, serial)
+    pub team: Option<&'a std::sync::Arc<lamellar::LamellarTeam>>,
+    /// the level's grid
+    pub grid: &'a Grid<D>,
+    /// the level's decomposition over its team (`[1; D]` on one PE)
+    pub decomp: &'a BoxDecomp<D>,
+    /// this PE's layout of the level (rank 0 on one PE)
+    pub layout: &'a GridLayout<D>,
+    /// the fine field at the fine images of this PE's points of the level, `width` values per point in the
+    /// layout's order (level 0: the field itself)
+    pub injected: &'a [f64],
+}
+
+/// **Collective** over `team`: [`agglomerated_levels`] for operators made from a fine-level field (for example the
+/// coefficients of a linearization). `fine` holds `width` values per point of this PE's block of `grid` under
+/// `decomp`. For every level the field is injected: coarse point `I` of a level of `n_c` points (per dimension) takes
+/// the values of fine point `r (I + 1) - 1`, `r = (n + 1) / (n_c + 1)` (the image the first preview's 9-point
+/// Monge-Ampère hierarchy reads), moved to the PE that owns `I`, also on a sub-team or one PE (publish-pull, every
+/// PE of `team` takes part; values are copied, so the operators are the same bits on every PE count). Then
+/// `build` makes the level's operator from a [`LevelBuild`], collectively over its team or serially.
+#[cfg(feature = "lamellar")]
+pub fn agglomerated_levels_injected<const D: usize>(
+    team: &std::sync::Arc<lamellar::LamellarTeam>,
+    grid: &Grid<D>,
+    decomp: &BoxDecomp<D>,
+    opts: &GmgOpts,
+    fine: &[f64],
+    width: usize,
+    mut build: impl FnMut(&LevelBuild<'_, D>) -> Result<LevelOp, PdeError<Infallible>>,
+) -> Result<Vec<AggLevel<D>>, PdeError<Infallible>> {
+    agg_core(team, grid, decomp, opts, Some((fine, width)), &mut build)
+}
+
+/// **Collective**: [`agglomerated_levels_injected`] as a [`Hierarchy`].
+#[cfg(feature = "lamellar")]
+pub fn agglomerated_hierarchy_injected<const D: usize>(
+    team: &std::sync::Arc<lamellar::LamellarTeam>,
+    grid: &Grid<D>,
+    decomp: &BoxDecomp<D>,
+    opts: &GmgOpts,
+    fine: &[f64],
+    width: usize,
+    build: impl FnMut(&LevelBuild<'_, D>) -> Result<LevelOp, PdeError<Infallible>>,
+) -> Result<Hierarchy<f64, Infallible>, PdeError<Infallible>> {
+    let mut comm = lamellar_solvers::comm::TeamComm::new(team).map_err(PdeError::Comm)?;
+    let levels = agglomerated_levels_injected(team, grid, decomp, opts, fine, width, build)?
+        .into_iter()
+        .map(|l| Box::new(l) as Box<dyn Level<f64, Error = Infallible>>)
+        .collect();
+    lamellar_solvers::error::agree_result(
+        &mut comm,
+        Hierarchy::new(levels).map_err(|_| {
+            PdeError::<Infallible>::from(PdeLocalError::Invalid("multigrid: inconsistent levels"))
+        }),
+    )
+}
+
+/// **Collective** over `team` (its root layout `root`, rank `me`): the injection of `fine` (`width` values per
+/// point) onto the level `g` under `dec`, owned by the first `k` PEs of `team` (all of them for `k = P`); this PE's
+/// values, `width` per point of its box (none outside the first `k`).
+#[cfg(feature = "lamellar")]
+fn inject_level<const D: usize>(
+    team: &std::sync::Arc<lamellar::LamellarTeam>,
+    (root, me): (&GridLayout<D>, usize),
+    fine: &[f64],
+    width: usize,
+    g: &Grid<D>,
+    dec: &BoxDecomp<D>,
+    k: usize,
+) -> Result<Vec<f64>, PdeError<Infallible>> {
+    let np = team.num_pes();
+    let (nf, nc) = (root.grid().n, g.n);
+    let r: [u64; D] = std::array::from_fn(|d| (nf[d] + 1) / (nc[d] + 1));
+    // the coarse points whose image r (I + 1) - 1 lies in the fine box [lo, hi): [lo / r, hi / r), clipped
+    let img = |b: IndexBox<D>| IndexBox {
+        lo: std::array::from_fn(|d| (b.lo[d] / r[d]).min(nc[d])),
+        hi: std::array::from_fn(|d| (b.hi[d] / r[d]).min(nc[d])),
     };
+    let src: Vec<IndexBox<D>> = (0..np).map(|q| img(root.box_of(q))).collect();
+    let lay0 = GridLayout::new(g, dec, 0)?;
+    let empty = IndexBox {
+        lo: [0; D],
+        hi: [0; D],
+    };
+    let dst: Vec<IndexBox<D>> = (0..np)
+        .map(|q| if q < k { lay0.box_of(q) } else { empty })
+        .collect();
+    let mut red = Redistribute::new(team, &src, &dst).map_err(PdeError::Dist)?;
+    let (sb, db) = (src[me], dst[me]);
+    let fb = root.local_box();
+    let fst = strides(fb.extent());
+    let mut out = vec![0.0; width * db.len()];
+    let (mut x, mut y) = (vec![0.0; sb.len()], vec![0.0; db.len()]);
+    for c in 0..width {
+        for_each_local(sb.extent(), |t, i| {
+            let mut fk = 0usize;
+            for d in 0..D {
+                let fi = r[d] * (sb.lo[d] + i[d] as u64 + 1) - 1;
+                fk += (fi - fb.lo[d]) as usize * fst[d];
+            }
+            x[t] = fine[width * fk + c];
+        });
+        red.exchange(&x, &mut y);
+        for (t, v) in y.iter().enumerate() {
+            out[width * t + c] = *v;
+        }
+    }
+    Ok(out)
+}
+
+/// The core of [`agglomerated_levels`] and [`agglomerated_levels_injected`].
+#[cfg(feature = "lamellar")]
+fn agg_core<const D: usize>(
+    team: &std::sync::Arc<lamellar::LamellarTeam>,
+    grid: &Grid<D>,
+    decomp: &BoxDecomp<D>,
+    opts: &GmgOpts,
+    inject: Option<(&[f64], usize)>,
+    build: &mut dyn FnMut(&LevelBuild<'_, D>) -> Result<LevelOp, PdeError<Infallible>>,
+) -> Result<Vec<AggLevel<D>>, PdeError<Infallible>> {
+    use lamellar_solvers::error::agree_result;
     let me = team
         .team_pe_id()
         .map_err(|_| PdeError::Dist(lamellar_solvers::dist::DistError::NotInTeam))?;
     let mut comm = lamellar_solvers::comm::TeamComm::new(team).map_err(PdeError::Comm)?;
+    let root = agree_result(
+        &mut comm,
+        GridLayout::new(grid, decomp, me).map_err(PdeError::<Infallible>::from),
+    )?;
+    let np = team.num_pes();
+    let Some(agg) = opts.agglomerate else {
+        // every PE builds every level, in order: the injection inside `build` is collective
+        let mut l = 0usize;
+        return Ok(grid_levels(team, grid, decomp, opts, |g, d| {
+            let lay = GridLayout::new(g, d, me)?;
+            let store;
+            let injected: &[f64] = match inject {
+                Some((f, _)) if l == 0 => f,
+                Some((f, w)) => {
+                    store =
+                        agree_result(&mut comm, inject_level(team, (&root, me), f, w, g, d, np))?;
+                    &store
+                }
+                None => &[],
+            };
+            let lb = LevelBuild {
+                level: l,
+                team: Some(team),
+                grid: g,
+                decomp: d,
+                layout: &lay,
+                injected,
+            };
+            l += 1;
+            build(&lb)
+        })?
+        .into_iter()
+        .map(|l| AggLevel::Member(Box::new(l)))
+        .collect());
+    };
     // the plan: the same on every PE (it depends only on the arguments)
     let mut stages = vec![team.num_pes()];
     let mut plan = vec![PlanLevel {
@@ -1166,6 +1329,19 @@ pub fn agglomerated_levels<const D: usize>(
     for l in 0..nl {
         let p = &plan[l];
         let k = stages[p.stage];
+        // the injected field (collective over `team`: every PE, every level after the finest)
+        let store;
+        let injected: &[f64] = match inject {
+            Some((f, _)) if l == 0 => f,
+            Some((f, w)) => {
+                store = agree_result(
+                    &mut comm,
+                    inject_level(team, (&root, me), f, w, &p.g, &p.dec, k),
+                )?;
+                &store
+            }
+            None => &[],
+        };
         // every PE makes AGREES agreements per level (over `team`), whatever its part in the level
         let mut agreed = 0usize;
         if me >= k {
@@ -1187,7 +1363,14 @@ pub fn agglomerated_levels<const D: usize>(
         let boundary = next.is_some_and(|n| n.stage != p.stage);
         let res = (|| -> Result<GridLevel<D>, PdeError<Infallible>> {
             let lay = GridLayout::new(&p.g, &p.dec, rank)?;
-            let op = build(st, &p.g, &p.dec)?;
+            let op = build(&LevelBuild {
+                level: l,
+                team: st,
+                grid: &p.g,
+                decomp: &p.dec,
+                layout: &lay,
+                injected,
+            })?;
             let coarse = match next {
                 Some(n) if !boundary => Some(GridLayout::new(&n.g, &n.dec, rank)?),
                 _ => None,

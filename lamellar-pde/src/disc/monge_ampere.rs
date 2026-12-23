@@ -552,25 +552,36 @@ impl<R: MaRhs<2>, B: BoundaryData<f64, 2>> MongeAmpere9<R, B> {
         let h: Hierarchy<f64, Infallible> = match team {
             #[cfg(feature = "lamellar")]
             Some(team) => {
-                let me = team.team_pe_id().unwrap_or(0);
-                let mut comm =
-                    lamellar_solvers::comm::TeamComm::new(&team).map_err(PdeError::Comm)?;
-                crate::mg::hierarchy(&team, fine.grid(), fine.decomp(), &opts, |g, dec| {
-                    let lay = GridLayout::new(g, dec, me)?;
-                    let var = lamellar_solvers::error::agree_result(
-                        &mut comm,
-                        lookup(g, &lay).map_err(PdeError::from),
-                    )?;
-                    let op = StencilOperator::new(
-                        &team,
-                        g.clone(),
-                        dec.clone(),
-                        var,
-                        Homogeneous,
-                        opts.halo.clone(),
-                    )?;
-                    Ok(Box::new(op) as LevelOp)
-                })?
+                // the coefficients injected onto every level (also onto agglomerated ones, whose points' fine
+                // images lie on other PEs), then the rediscretized Jacobian on the level's team or serially
+                let flat: Vec<f64> = coef.iter().flatten().copied().collect();
+                crate::mg::agglomerated_hierarchy_injected(
+                    &team,
+                    fine.grid(),
+                    fine.decomp(),
+                    &opts,
+                    &flat,
+                    6,
+                    |lb| {
+                        let c = lb.injected;
+                        let var = jac_stencil(lb.layout, |k| std::array::from_fn(|q| c[6 * k + q]));
+                        Ok(match lb.team {
+                            Some(t) => Box::new(StencilOperator::new(
+                                t,
+                                lb.grid.clone(),
+                                lb.decomp.clone(),
+                                var,
+                                Homogeneous,
+                                opts.halo.clone(),
+                            )?) as LevelOp,
+                            None => Box::new(StencilOperator::serial(
+                                lb.grid.clone(),
+                                var,
+                                Homogeneous,
+                            )?) as LevelOp,
+                        })
+                    },
+                )?
             }
             #[cfg(not(feature = "lamellar"))]
             Some(t) => match t {},

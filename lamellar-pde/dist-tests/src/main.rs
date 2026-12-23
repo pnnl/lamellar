@@ -4,6 +4,7 @@
 //! ```text
 //! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | halo-fail | mg | mg-agg | ma | painleve1 [RESULTS.json] | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! pde-dist ma-tab IN OUT [nine|wide1|wide2|wide3] [bfo|laplace] -- <launcher options>
+//! pde-dist ma-scale N -- <launcher options>
 //! ```
 //!
 //! `ma-tab` (not part of `all`) solves a Monge-Ampère case from tabulated node data ([`ma_tab`]).
@@ -26,7 +27,7 @@ use lamellar_pde::{Scalar, c64};
 use lamellar_solvers::checkpoint::{
     BlockResume, CheckpointConfig, Checkpointer, CkptError, Resume,
 };
-use lamellar_solvers::comm::{SerialComm, TeamComm, any_failed};
+use lamellar_solvers::comm::{Comm, SerialComm, TeamComm, any_failed};
 use lamellar_solvers::krylov::{self, Evolver, KrylovOpts};
 use lamellar_solvers::layout::DistOperator;
 use lamellar_solvers::linear::{
@@ -1531,7 +1532,21 @@ fn mg_agg(cx: &mut Ctx) -> R {
 /// degenerate one, whose Jacobian is nearly singular where `f = 0`.
 fn ma(cx: &mut Ctx) -> R {
     use lamellar_pde::cases::monge_ampere::{CaseProblem, Exact, MaScheme, Spec, run_with};
+    use lamellar_solvers::linear::Preconditioner;
+    use lamellar_solvers::linear::mg::MgOpts;
     use lamellar_solvers::nonlinear::NonlinearProblem;
+    // one 9-point GMG V-cycle at the linearization: with agglomeration (the default) the distributed hierarchy has
+    // the serial one's levels and injected coefficients, so the cycle is the serial one bitwise
+    let optout = std::env::var("PDE_GMG_OPTOUT").is_ok_and(|v| v == "1");
+    let cycle = |p: &CaseProblem, r: &[f64]| -> Result<Option<Vec<f64>>, String> {
+        let CaseProblem::Nine(m9) = p else {
+            return Ok(None);
+        };
+        let mut m = m9.gmg(&gmg_default(), MgOpts::default()).map_err(e2s)?;
+        let mut z = vec![0.0; r.len()];
+        let Ok(()) = m.apply_inv(r, &mut z);
+        Ok(Some(z))
+    };
     for (exact, scheme) in [
         (Exact::Smooth, MaScheme::NinePoint),
         (Exact::Degenerate, MaScheme::Wide { w: 2 }),
@@ -1551,6 +1566,11 @@ fn ma(cx: &mut Ctx) -> R {
             let Ok(()) = p.linearize(&v);
             let mut jv = vec![0.0; v.len()];
             let Ok(()) = p.apply_jacobian(&f, &mut jv);
+            let z = cycle(&p, &f)?;
+            let gz = match &z {
+                Some(z) => gather_grid(&mut cx.comm, &lay, z).map_err(e2s)?,
+                None => None,
+            };
             let (rep, u) = run_with(&mut p, &mut cx.comm, &sp, &gmg_default()).map_err(e2s)?;
             let gv = gather_grid(&mut cx.comm, &lay, &v).map_err(e2s)?;
             let gf = gather_grid(&mut cx.comm, &lay, &f).map_err(e2s)?;
@@ -1566,6 +1586,17 @@ fn ma(cx: &mut Ctx) -> R {
                 let Ok(()) = q.linearize(v);
                 let mut js = vec![0.0; v.len()];
                 let Ok(()) = q.apply_jacobian(&fs, &mut js);
+                if let (Some(z), Some(zs)) = (&gz, cycle(&q, &fs)?) {
+                    let bz = digest(z) == digest(&zs);
+                    println!(
+                        "  ma {exact:?} {scheme:?} pes {:?}: GMG V-cycle vs serial bitwise {bz}",
+                        dec.pes
+                    );
+                    ensure!(
+                        bz || optout,
+                        "the 9-point GMG cycle differs from the serial one"
+                    );
+                }
                 let (_, us) =
                     run_with(&mut q, &mut SerialComm, &sp, &gmg_default()).map_err(e2s)?;
                 let d = rel_diff(&mut SerialComm, u, &us).map_err(e2s)?;
@@ -1599,6 +1630,38 @@ fn ma(cx: &mut Ctx) -> R {
                 );
             }
         }
+    }
+    Ok(())
+}
+
+/// `ma-scale N` (not part of `all`; a measurement): the smooth 9-point Monge-Ampère case on an `N`-point grid
+/// (`N = 2^k - 1` coarsens fully) over the balanced decomposition of the PEs, solved by `run_with` with the
+/// multigrid options of [`gmg_default`] (`PDE_GMG_OPTOUT=1`: the opt-out). PE 0 prints one `MASCALE {...}` line:
+/// the PE count, decomposition, set-up-plus-solve wall seconds and the case report (Newton and GMRES iterations,
+/// error).
+fn ma_scale(cx: &mut Ctx, rest: &[String]) -> R {
+    use lamellar_pde::cases::monge_ampere::{CaseProblem, Exact, MaScheme, Spec, run_with};
+    let n: u64 = rest
+        .first()
+        .and_then(|v| v.parse().ok())
+        .ok_or("ma-scale N: the grid size")?;
+    let sp = Spec::new(n, Exact::Smooth, MaScheme::NinePoint);
+    let g = sp.grid().map_err(e2s)?;
+    let dec = BoxDecomp::balanced(&g, cx.np, 1).map_err(e2s)?;
+    let optout = std::env::var("PDE_GMG_OPTOUT").is_ok_and(|v| v == "1");
+    cx.comm.barrier().map_err(e2s)?;
+    let t0 = std::time::Instant::now();
+    let mut p = CaseProblem::new(&cx.team, &sp, dec.clone()).map_err(e2s)?;
+    let (rep, _) = run_with(&mut p, &mut cx.comm, &sp, &gmg_default()).map_err(e2s)?;
+    cx.comm.barrier().map_err(e2s)?;
+    let wall = t0.elapsed().as_secs_f64();
+    if cx.me == 0 {
+        println!(
+            "MASCALE {{\"n\":{n},\"np\":{},\"pes\":{:?},\"optout\":{optout},\"wall_s\":{wall:.4},\"report\":{}}}",
+            cx.np,
+            dec.pes,
+            rep.to_json()
+        );
     }
     Ok(())
 }
@@ -1901,6 +1964,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "mg-agg" => mg_agg(cx),
         "ma" => ma(cx),
         "ma-tab" => ma_tab::run(cx, rest),
+        "ma-scale" => ma_scale(cx, rest),
         "restart" => restart(cx, &dir, rest.get(1).map(String::as_str).unwrap_or("")),
         "painleve1" => painleve1(
             cx,
