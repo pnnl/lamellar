@@ -184,6 +184,22 @@ pub(crate) enum ArrayRdmaGetBufferState<T: Dist> {
     MultiRdmaCyclicGet(#[pin] Collect<FuturesOrdered<RdmaGetBufferHandle<T>>, Vec<Vec<T>>>),
 }
 
+/// LI-14: the per-PE pieces of a block-distributed get, in order, as one `Vec`. One piece is returned as it is (no
+/// copy). Otherwise the result is allocated once at its final size and each piece is freed as soon as it has been
+/// copied, so the resident peak is about the result plus one piece (a flattening `collect` grew the result by doubling,
+/// copying it on every growth, while every piece was still held).
+fn concat_pieces<T: Copy>(mut pieces: Vec<Vec<T>>) -> Vec<T> {
+    if pieces.len() == 1 {
+        return pieces.pop().unwrap_or_default();
+    }
+    let total = pieces.iter().map(Vec::len).sum();
+    let mut out = Vec::with_capacity(total);
+    for piece in pieces {
+        out.extend_from_slice(&piece);
+    }
+    out
+}
+
 impl<T: Dist> ArrayRdmaGetBufferHandle<T> {
     /// A handle for an empty get (zero elements): it moves nothing and resolves to an empty `Vec` at once, as the
     /// UnsafeArray block path does for an empty range (review finding ARR-12c).
@@ -237,7 +253,7 @@ impl<T: Dist> ArrayRdmaGetBufferHandle<T> {
                 std::mem::swap(&mut tasks, reqs);
                 self.array.spawn(async move {
                     let data = tasks.await;
-                    data.into_iter().flatten().collect()
+                    concat_pieces(data)
                 })
             }
             ArrayRdmaGetBufferState::MultiRdmaCyclicGet(ref mut reqs) => {
@@ -296,7 +312,7 @@ impl<T: Dist> ArrayRdmaGetBufferHandle<T> {
                 std::mem::swap(&mut tasks, reqs);
                 self.array.team().block_on(async move {
                     let data = tasks.await;
-                    data.into_iter().flatten().collect()
+                    concat_pieces(data)
                 })
             }
             ArrayRdmaGetBufferState::MultiRdmaCyclicGet(ref mut reqs) => {
@@ -333,7 +349,7 @@ impl<T: Dist> Future for ArrayRdmaGetBufferHandle<T> {
             ArrayRdmaGetBufferStateProj::RdmaGet(req) => req.poll(cx),
             ArrayRdmaGetBufferStateProj::MultiRdmaBlockGet(reqs) => match reqs.poll(cx) {
                 Poll::Ready(data) => {
-                    let data = data.into_iter().flatten().collect();
+                    let data = concat_pieces(data);
                     Poll::Ready(data)
                 }
                 Poll::Pending => Poll::Pending,

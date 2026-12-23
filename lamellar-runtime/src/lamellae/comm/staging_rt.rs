@@ -207,6 +207,12 @@ impl<H: Send + Sync + 'static> RtStagingPool<H> {
         })
     }
 
+    /// LI-14: the largest buffer the pool takes as one block (`LAMELLAR_RDMA_STAGING_MAX`), or `None` when staging
+    /// is off. A larger unregistered buffer can be staged in pieces of at most this size.
+    pub(crate) fn max_pooled_bytes(&self) -> Option<usize> {
+        self.enabled.then_some(self.max_bytes)
+    }
+
     /// How many operations fell back to the caller's buffer because no block could be had.
     pub(crate) fn fallbacks(&self) -> usize {
         self.pool.fallbacks()

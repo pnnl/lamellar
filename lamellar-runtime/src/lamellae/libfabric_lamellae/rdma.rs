@@ -469,6 +469,219 @@ impl<T: Remote> Future for LibfabricGetFuture<T> {
     }
 }
 
+/// LI-14: how many staging blocks one piecewise get keeps in flight. Two lets the copy out of one piece overlap the
+/// transfer of the next.
+const PIECE_WINDOW: usize = 2;
+
+/// One in-flight piece of a [`StagedPieces`] get: elements `start..start + len` of the destination.
+struct Piece {
+    start: usize,
+    len: usize,
+    /// The block it lands in; `None` when no block could be had and nothing else was in flight, so the piece was issued
+    /// straight into the destination (what a whole get does when it gets no block).
+    staging: Option<Staging>,
+    tickets: Vec<Arc<Ticket>>,
+}
+
+/// LI-14: a get into an unregistered destination too big for one pooled staging block. Before, such a get was staged
+/// in one exact-size block of the runtime heap (as big as the destination). Now it goes through pooled blocks of at
+/// most `LAMELLAR_RDMA_STAGING_MAX` bytes, at most [`PIECE_WINDOW`] in flight, each copied into the destination once
+/// its get has completed and then reused for the next piece. The provider still never sees the caller's buffer.
+///
+/// The destination is passed to every call (it is owned by the future, which may move); it must be the same
+/// `len` elements each time.
+pub(super) struct StagedPieces {
+    len: usize,
+    piece: usize,
+    /// The get is a CPU copy (this PE or a same-node peer): one piece straight into the destination, no block.
+    local: bool,
+    /// Elements issued so far (pieces are issued in order).
+    issued: usize,
+    /// In issue order.
+    in_flight: std::collections::VecDeque<Piece>,
+    /// Blocks whose piece has been copied out, for the next pieces.
+    free: Vec<Staging>,
+}
+
+impl StagedPieces {
+    fn new(len: usize, piece: usize, local: bool) -> Self {
+        StagedPieces {
+            len,
+            piece: if local { len } else { piece },
+            local,
+            issued: 0,
+            in_flight: std::collections::VecDeque::with_capacity(PIECE_WINDOW),
+            free: Vec::new(),
+        }
+    }
+
+    /// Issue pieces until [`PIECE_WINDOW`] are in flight or everything is issued.
+    ///
+    /// # Safety
+    /// As [`LibfabricAlloc::inner_get_ticketed`] for the whole get: `pe`/`offset`/`self.len` lie in `alloc`, and `dst`
+    /// (`self.len` elements) stays valid and untouched by anything else until every piece is settled.
+    unsafe fn issue<T: Copy>(
+        &mut self,
+        alloc: &LibfabricAlloc,
+        pe: usize,
+        offset: usize,
+        dst: &mut [MaybeUninit<T>],
+    ) {
+        debug_assert_eq!(dst.len(), self.len);
+        while self.in_flight.len() < PIECE_WINDOW && self.issued < self.len {
+            let start = self.issued;
+            let len = self.piece.min(self.len - start);
+            let staging = if self.local {
+                None
+            } else {
+                self.free.pop().or_else(|| {
+                    alloc.ofi.staging_alloc(
+                        self.piece * std::mem::size_of::<T>(),
+                        std::mem::align_of::<T>(),
+                    )
+                })
+            };
+            if staging.is_none() && !self.in_flight.is_empty() {
+                // a block comes back when the oldest piece is done
+                return;
+            }
+            let tickets = match &staging {
+                Some(block) => {
+                    // SAFETY: the block holds `piece >= len` elements of `T` (allocated for `piece`, aligned for `T`)
+                    // and is held only by this piece until it is copied out; viewed as `MaybeUninit`, it asserts
+                    // nothing.
+                    let target = unsafe { &mut block.as_mut_slice::<MaybeUninit<T>>()[..len] };
+                    // SAFETY: this fn's contract; `target` is this piece's own block.
+                    unsafe { LibfabricAlloc::inner_get_ticketed(alloc, pe, offset + start, target) }
+                }
+                // SAFETY: this fn's contract; `start..start + len` is inside `dst` and no other piece covers it.
+                None => unsafe {
+                    LibfabricAlloc::inner_get_ticketed(
+                        alloc,
+                        pe,
+                        offset + start,
+                        &mut dst[start..start + len],
+                    )
+                },
+            };
+            self.in_flight.push_back(Piece {
+                start,
+                len,
+                staging,
+                tickets,
+            });
+            self.issued += len;
+        }
+    }
+
+    /// The oldest piece is known complete: copy it out and keep its block.
+    fn retire<T: Copy>(&mut self, dst: &mut [MaybeUninit<T>]) {
+        // A piece without a block landed in `dst` itself: nothing to copy.
+        if let Some(piece) = self.in_flight.pop_front()
+            && let Some(block) = piece.staging
+        {
+            // SAFETY: the piece's get has completed, so nothing writes the block; it holds `len` elements.
+            let staged = unsafe { &block.as_slice::<MaybeUninit<T>>()[..piece.len] };
+            dst[piece.start..piece.start + piece.len].copy_from_slice(staged);
+            self.free.push(block);
+        }
+    }
+
+    fn done(&self) -> bool {
+        self.issued == self.len && self.in_flight.is_empty()
+    }
+
+    /// Run the whole get to completion on this thread. `Err` as [`block_all`]; the caller then calls
+    /// [`Self::abandon`] if the error says an op is still in flight.
+    ///
+    /// # Safety
+    /// As [`Self::issue`].
+    pub(super) unsafe fn block<T: Copy>(
+        &mut self,
+        alloc: &LibfabricAlloc,
+        pe: usize,
+        offset: usize,
+        dst: &mut [MaybeUninit<T>],
+    ) -> Result<(), TicketWaitError> {
+        loop {
+            // SAFETY: this fn's contract.
+            unsafe { self.issue(alloc, pe, offset, dst) };
+            let Some(front) = self.in_flight.front() else {
+                return Ok(());
+            };
+            block_all(&front.tickets, &alloc.ofi, GET)?;
+            self.retire(dst);
+            if self.done() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Poll the get: `Ready` once every piece has landed in `dst`. Panics as [`poll_all`] on a failed op.
+    ///
+    /// # Safety
+    /// As [`Self::issue`].
+    pub(super) unsafe fn poll<T: Copy>(
+        &mut self,
+        alloc: &LibfabricAlloc,
+        pe: usize,
+        offset: usize,
+        dst: &mut [MaybeUninit<T>],
+        cx: &mut Context<'_>,
+    ) -> Poll<()> {
+        loop {
+            // SAFETY: this fn's contract.
+            unsafe { self.issue(alloc, pe, offset, dst) };
+            let Some(front) = self.in_flight.front() else {
+                return Poll::Ready(());
+            };
+            if poll_all(&front.tickets, cx, GET).is_pending() {
+                return Poll::Pending;
+            }
+            self.retire(dst);
+            if self.done() {
+                return Poll::Ready(());
+            }
+        }
+    }
+
+    /// For a `Drop`: wait until no piece is in flight (see [`wait_in_flight`]).
+    pub(super) fn wait_in_flight(&self, ofi: &OptOfi, what: &str) -> Result<(), TicketWaitError> {
+        for piece in &self.in_flight {
+            wait_in_flight(&piece.tickets, ofi, what)?;
+        }
+        Ok(())
+    }
+
+    /// T-10: leak every block that an op may still write (see [`leak_staging`]).
+    pub(super) fn abandon(&mut self) {
+        for mut piece in self.in_flight.drain(..) {
+            leak_staging(&mut piece.staging);
+            piece.tickets.clear();
+        }
+    }
+}
+
+/// LI-14: the piecewise plan for a get of `len` `T`s from `pe` at `offset` into an unregistered destination, or `None`
+/// when it fits one pooled staging block (or staging is off): then it is staged whole, as before.
+fn staged_pieces<T>(
+    alloc: &LibfabricAlloc,
+    pe: usize,
+    offset: usize,
+    len: usize,
+) -> Option<StagedPieces> {
+    let piece = alloc.ofi.staging_piece_elems::<T>(len)?;
+    let local = alloc.get_is_local_copy(pe, offset * std::mem::size_of::<T>());
+    Some(StagedPieces::new(len, piece, local))
+}
+
+/// View an initialised destination as `MaybeUninit`, for [`StagedPieces`], which only writes whole `T`s into it.
+fn as_uninit_mut<T>(dst: &mut [T]) -> &mut [MaybeUninit<T>] {
+    // SAFETY: `MaybeUninit<T>` has the layout of `T`; the result is only written with initialised `T`s (copied from a
+    // completed get), never with uninitialised bytes, so `dst` stays initialised.
+    unsafe { &mut *(dst as *mut [T] as *mut [MaybeUninit<T>]) }
+}
+
 #[pin_project(PinnedDrop)]
 pub(crate) struct LibfabricGetBufferFuture<T> {
     alloc: LibfabricAlloc,
@@ -484,6 +697,9 @@ pub(crate) struct LibfabricGetBufferFuture<T> {
     /// Registered scratch destination (see `OptOfi::staging_alloc`). None =>
     /// GET straight into `result`.
     staging: Option<Staging>,
+    /// LI-14: set instead of `staging` when `len` elements are too many for one pooled block.
+    /// Boxed (one pointer) so the per-op future stays small for small gets.
+    pieces: Option<Box<StagedPieces>>,
     tickets: Vec<Arc<Ticket>>,
 }
 
@@ -496,9 +712,15 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
         offset: usize,
         len: usize,
     ) -> Self {
-        let staging = alloc
-            .ofi
-            .staging_alloc(len * std::mem::size_of::<T>(), std::mem::align_of::<T>());
+        let (staging, pieces) = match staged_pieces::<T>(&alloc, pe, offset, len) {
+            Some(pieces) => (None, Some(Box::new(pieces))),
+            None => (
+                alloc
+                    .ofi
+                    .staging_alloc(len * std::mem::size_of::<T>(), std::mem::align_of::<T>()),
+                None,
+            ),
+        };
         // Length 0 until completion: either its spare capacity is the GET destination, or `copy_out` fills the spare
         // capacity from `staging`. `take_filled_vec` sets the length once the GET is known complete.
         let result = Vec::with_capacity(len);
@@ -512,6 +734,7 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
             counters,
             result,
             staging,
+            pieces,
             tickets: Vec::new(),
         }
     }
@@ -523,6 +746,20 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
             return;
         }
         trace!("getting at: {:?} {:?} ", self.pe, self.offset);
+        if let Some(pieces) = self.pieces.as_mut() {
+            // SAFETY: the spare capacity of `result` holds `len` elements and is written only by these pieces until
+            // `take_result`; `pe`/`offset`/`len` lie in `alloc` (the `get_buffer` contract).
+            unsafe {
+                pieces.issue(
+                    &self.alloc,
+                    self.pe,
+                    self.offset,
+                    &mut self.result.spare_capacity_mut()[..self.len],
+                )
+            };
+            self.spawned = true;
+            return;
+        }
         unsafe {
             // Uninitialised destination: the staging block (registered scratch holding stale bytes) or the spare
             // capacity of `result`.
@@ -566,7 +803,26 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
     fn abandon(&mut self) {
         std::mem::forget(std::mem::take(&mut self.result));
         leak_staging(&mut self.staging);
+        if let Some(pieces) = self.pieces.as_mut() {
+            pieces.abandon();
+        }
         self.tickets.clear();
+    }
+
+    /// LI-14: wait for every piece (or the one op) of the get.
+    fn wait_ops(&mut self) -> Result<(), TicketWaitError> {
+        match self.pieces.as_mut() {
+            // SAFETY: as in `exec_at`; the same `len` spare elements every time.
+            Some(pieces) => unsafe {
+                pieces.block(
+                    &self.alloc,
+                    self.pe,
+                    self.offset,
+                    &mut self.result.spare_capacity_mut()[..self.len],
+                )
+            },
+            None => block_all(&self.tickets, &self.alloc.ofi, GET),
+        }
     }
 
     pub(crate) fn block(mut self) -> Vec<T> {
@@ -574,7 +830,7 @@ impl<T: Remote> LibfabricGetBufferFuture<T> {
 
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            if let Err(e) = block_all(&self.tickets, &self.alloc.ofi, GET) {
+            if let Err(e) = self.wait_ops() {
                 if e.in_flight() {
                     self.abandon();
                 }
@@ -599,10 +855,17 @@ impl<T> PinnedDrop for LibfabricGetBufferFuture<T> {
         if !*this.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
-        if let Err(e) = wait_in_flight(this.tickets, &this.alloc.ofi, DROP_GET) {
+        let waited = match this.pieces.as_ref() {
+            Some(pieces) => pieces.wait_in_flight(&this.alloc.ofi, DROP_GET),
+            None => wait_in_flight(this.tickets, &this.alloc.ofi, DROP_GET),
+        };
+        if let Err(e) = waited {
             if e.in_flight() {
                 std::mem::forget(std::mem::take(this.result));
                 leak_staging(this.staging);
+                if let Some(pieces) = this.pieces.as_mut() {
+                    pieces.abandon();
+                }
             }
             report_drop_error(e, DROP_GET);
         }
@@ -622,6 +885,28 @@ impl<T: Remote> Future for LibfabricGetBufferFuture<T> {
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
             self.exec_at();
+        }
+        if self.pieces.is_some() {
+            let this = &mut *self;
+            let len = this.len;
+            let Some(pieces) = this.pieces.as_mut() else {
+                unreachable!()
+            };
+            // SAFETY: as in `exec_at`; the same `len` spare elements every time.
+            let polled = unsafe {
+                pieces.poll(
+                    &this.alloc,
+                    this.pe,
+                    this.offset,
+                    &mut this.result.spare_capacity_mut()[..len],
+                    cx,
+                )
+            };
+            if polled.is_pending() {
+                return Poll::Pending;
+            }
+            // SAFETY: every piece has landed in the spare capacity (see `take_result`).
+            return Poll::Ready(unsafe { self.take_result() });
         }
         match poll_all(&self.tickets, cx, GET) {
             Poll::Pending => return Poll::Pending,
@@ -646,6 +931,9 @@ pub(crate) struct LibfabricGetIntoBufferFuture<T: Remote, B: AsLamellarBuffer<T>
     /// Registered scratch destination, only when `dst`'s backing store is not
     /// itself registered memory (see `OptOfi::staging_alloc`).
     staging: Option<Staging>,
+    /// LI-14: set instead of `staging` when `dst` is too big for one pooled block.
+    /// Boxed (one pointer) so the per-op future stays small for small gets.
+    pieces: Option<Box<StagedPieces>>,
     tickets: Vec<Arc<Ticket>>,
 }
 
@@ -658,7 +946,11 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
         offset: usize,
         dst: LamellarBuffer<T, B>,
     ) -> Self {
+        let mut pieces = None;
         let staging = if dst.is_registered() {
+            None
+        } else if let Some(p) = staged_pieces::<T>(&alloc, pe, offset, dst.len()) {
+            pieces = Some(Box::new(p));
             None
         } else {
             alloc.ofi.staging_alloc(
@@ -677,6 +969,7 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
             scheduler: scheduler.clone(),
             counters,
             staging,
+            pieces,
             tickets: Vec::new(),
         }
     }
@@ -684,6 +977,20 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
     fn exec_op(&mut self) {
         // OP-REPOST1: posted at most once per future (see `lamellae::comm` docs, "Each op is posted once")
         if self.spawned {
+            return;
+        }
+        if let Some(pieces) = self.pieces.as_mut() {
+            // SAFETY: `dst` is the caller's destination, owned by this future and written only by these pieces until
+            // completion; `pe`/`offset`/its length lie in `alloc` (the `get_into_buffer` contract).
+            unsafe {
+                pieces.issue(
+                    &self.alloc,
+                    self.pe,
+                    self.offset,
+                    as_uninit_mut(self.dst.as_mut_slice()),
+                )
+            };
+            self.spawned = true;
             return;
         }
         self.tickets = unsafe {
@@ -721,14 +1028,33 @@ impl<T: Remote, B: AsLamellarBuffer<T>> LibfabricGetIntoBufferFuture<T, B> {
     fn abandon(&mut self) {
         self.dst.leak();
         leak_staging(&mut self.staging);
+        if let Some(pieces) = self.pieces.as_mut() {
+            pieces.abandon();
+        }
         self.tickets.clear();
+    }
+
+    /// LI-14: wait for every piece (or the one op) of the get.
+    fn wait_ops(&mut self) -> Result<(), TicketWaitError> {
+        match self.pieces.as_mut() {
+            // SAFETY: as in `exec_op`; the same destination every time.
+            Some(pieces) => unsafe {
+                pieces.block(
+                    &self.alloc,
+                    self.pe,
+                    self.offset,
+                    as_uninit_mut(self.dst.as_mut_slice()),
+                )
+            },
+            None => block_all(&self.tickets, &self.alloc.ofi, GET),
+        }
     }
 
     pub(crate) fn block(mut self) {
         self.exec_op();
         let scheduler = self.scheduler.clone();
         scheduler.block_in_place(move || {
-            if let Err(e) = block_all(&self.tickets, &self.alloc.ofi, GET) {
+            if let Err(e) = self.wait_ops() {
                 if e.in_flight() {
                     self.abandon();
                 }
@@ -751,10 +1077,17 @@ impl<T: Remote, B: AsLamellarBuffer<T>> PinnedDrop for LibfabricGetIntoBufferFut
         if !*this.spawned {
             RuntimeWarning::DroppedHandle("a RdmaHandle").print();
         }
-        if let Err(e) = wait_in_flight(this.tickets, &this.alloc.ofi, DROP_GET) {
+        let waited = match this.pieces.as_ref() {
+            Some(pieces) => pieces.wait_in_flight(&this.alloc.ofi, DROP_GET),
+            None => wait_in_flight(this.tickets, &this.alloc.ofi, DROP_GET),
+        };
+        if let Err(e) = waited {
             if e.in_flight() {
                 this.dst.leak();
                 leak_staging(this.staging);
+                if let Some(pieces) = this.pieces.as_mut() {
+                    pieces.abandon();
+                }
             }
             report_drop_error(e, DROP_GET);
         }
@@ -776,6 +1109,22 @@ impl<T: Remote, B: AsLamellarBuffer<T>> Future for LibfabricGetIntoBufferFuture<
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         if !self.spawned {
             self.exec_op();
+        }
+        if self.pieces.is_some() {
+            let this = &mut *self;
+            let Some(pieces) = this.pieces.as_mut() else {
+                unreachable!()
+            };
+            // SAFETY: as in `exec_op`; the same destination every time.
+            return unsafe {
+                pieces.poll(
+                    &this.alloc,
+                    this.pe,
+                    this.offset,
+                    as_uninit_mut(this.dst.as_mut_slice()),
+                    cx,
+                )
+            };
         }
         match poll_all(&self.tickets, cx, GET) {
             Poll::Pending => return Poll::Pending,
@@ -848,6 +1197,10 @@ unsafe fn blocking_get_staged<T: Remote>(
     dst: &mut [T],
     small: bool,
 ) {
+    // SAFETY: forwards this fn's contract.
+    if unsafe { blocking_get_pieces(alloc, pe, offset, as_uninit_mut(dst)) } {
+        return;
+    }
     let staging = alloc
         .ofi
         .staging_alloc(std::mem::size_of_val(dst), std::mem::align_of::<T>());
@@ -871,6 +1224,30 @@ unsafe fn blocking_get_staged<T: Remote>(
         // block with the source PE's `T`s; the `MaybeUninit` view is no longer used.
         dst.copy_from_slice(unsafe { staging.as_slice::<T>() });
     }
+}
+
+/// LI-14: a blocking get too big for one pooled staging block, run piecewise (see [`StagedPieces`]). `false`: it fits
+/// one block (or staging is off) and nothing was done.
+///
+/// # Safety
+/// As [`LibfabricAlloc::inner_get`] with `blocking` set; `dst` is unregistered caller memory.
+unsafe fn blocking_get_pieces<T: Remote>(
+    alloc: &LibfabricAlloc,
+    pe: usize,
+    offset: usize,
+    dst: &mut [MaybeUninit<T>],
+) -> bool {
+    let Some(mut pieces) = staged_pieces::<T>(alloc, pe, offset, dst.len()) else {
+        return false;
+    };
+    // SAFETY: this fn's contract.
+    if let Err(e) = unsafe { pieces.block(alloc, pe, offset, dst) } {
+        if e.in_flight() {
+            pieces.abandon();
+        }
+        panic!("{}", e.message(GET));
+    }
+    true
 }
 
 /// The blocking small or large inner get, for a destination of initialised `T`s or of uninitialised storage.
@@ -908,6 +1285,12 @@ unsafe fn get_into_buffer_unmanaged_impl<T: Remote, B: AsLamellarBuffer<T>>(
     if dst.is_registered() {
         // SAFETY: `alloc` is live and `pe` a PE of its group (fn contract); `dst` is registered and kept alive by the caller-owned buffer until the get completes.
         unsafe { LibfabricAlloc::inner_get(alloc, pe, offset, dst.as_mut_slice(), false) };
+        return;
+    }
+    // LI-14: too big for one pooled block: done now, piecewise, instead of parking an exact-size block until
+    // `wait_all` (completing early is allowed: the caller only learns of completion at `wait_all`).
+    // SAFETY: forwards this fn's contract; `dst` is unregistered and owned here.
+    if unsafe { blocking_get_pieces(alloc, pe, offset, as_uninit_mut(dst.as_mut_slice())) } {
         return;
     }
     match alloc.ofi.staging_alloc(
