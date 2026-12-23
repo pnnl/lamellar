@@ -145,6 +145,7 @@ fn svqb<S: Scalar, C: Comm + ?Sized, E>(
     drop: f64,
 ) -> Result<usize, SolverError<E, EigenFailure>> {
     let c = t.c;
+    let _ph = crate::comm::profile::enter("lobpcg.svqb");
     if c == 0 {
         return Ok(0);
     }
@@ -193,6 +194,7 @@ fn orth_against<S: Scalar, C: Comm + ?Sized, E>(
     if q.c == 0 || x.c == 0 {
         return Ok(());
     }
+    let _ph = crate::comm::profile::enter("lobpcg.orth_against");
     let xc: Vec<usize> = (0..x.c).collect();
     let qc: Vec<usize> = (0..q.c).collect();
     for _ in 0..2 {
@@ -217,6 +219,7 @@ fn pre_orth<S: Scalar, C: Comm + ?Sized, E>(
 ) -> Result<(), SolverError<E, EigenFailure>> {
     let xc: Vec<usize> = (0..x.c).collect();
     let wc: Vec<usize> = (0..na).collect();
+    let _ph = crate::comm::profile::enter("lobpcg.pre_orth");
     for _ in 0..2 {
         let mut g = block::gram(run.n, &x.bv, x.c, &xc, w, na, &wc, run.par);
         run.allreduce_s(&mut g)?;
@@ -249,6 +252,7 @@ fn rayleigh_ritz_trio<S: Scalar, C: Comm + ?Sized, E>(
 ) -> Result<Vec<f64>, SolverError<E, EigenFailure>> {
     let t = std::time::Instant::now();
     let c = x.c;
+    let _ph = crate::comm::profile::enter("lobpcg.rr_x");
     let mut h = gram_full(run, &x.v, &x.av, c)?;
     herm(&mut h, c);
     let (lam, z) = eigh_rep::<S, E>(&h, c, "LOBPCG: Rayleigh-Ritz", &mut run.counts.eigh_retries)?;
@@ -612,6 +616,7 @@ where
                     .map(|(a, b)| (a.re() + delta * b.re()).abs())
                     .fold(0.0f64, f64::max);
                 let mut dm = [dmax];
+                let _ph = crate::comm::profile::enter("precond");
                 super::pencil::max_nonneg(&mut *run.comm, &mut dm).map_err(SolverError::widen)?;
                 let floor = UNIT_ROUNDOFF * dm[0];
                 let (dar, dbr, rr) = (&da, &db, &r);
@@ -662,6 +667,7 @@ where
         // the measured B-orthonormality of S (N5): above 1e-12, SVQB on all of S (the Rayleigh-Ritz depends on the
         // span only) and P is dropped for this step (its coefficients need the X | Q split)
         let split = {
+            let _ph = crate::comm::profile::enter("lobpcg.rr_check");
             let c0 = s.c;
             let mut gs = gram_full(run, &s.v, &s.bv, c0)?;
             herm(&mut gs, c0);
@@ -687,6 +693,7 @@ where
             }
         };
         let cs = s.c;
+        let ph_rr = crate::comm::profile::enter("lobpcg.rr");
         let mut h = gram_full(run, &s.v, &s.av, cs)?;
         herm(&mut h, cs);
         let (lam, z) = eigh_rep::<S, _>(
@@ -718,6 +725,7 @@ where
         st.x = s;
         st.p = pt;
         st.theta = lam[..b].to_vec();
+        drop(ph_rr);
         run.tm.rr += t0.elapsed().as_secs_f64();
         st.it += 1;
         run.counts.iterations = st.it;

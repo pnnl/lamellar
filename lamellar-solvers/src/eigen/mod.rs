@@ -1511,6 +1511,7 @@ impl<'c, C: Comm + ?Sized> Run<'c, C> {
         x: &[S],
         y: &mut [S],
     ) -> Result<(), EigenError<A::Error, E2, E3>> {
+        let _ph = crate::comm::profile::enter("spmm");
         let t = Instant::now();
         let r = a.apply_block(w, x, y);
         self.counts.products_a += w as u64;
@@ -1536,6 +1537,7 @@ impl<'c, C: Comm + ?Sized> Run<'c, C> {
         x: &[S],
         y: &mut [S],
     ) -> Result<(), EigenError<E1, B::Error, E3>> {
+        let _ph = crate::comm::profile::enter("spmm.b");
         let t = Instant::now();
         let r = b.apply_block(w, x, y);
         self.counts.products_b += w as u64;
@@ -1556,6 +1558,7 @@ impl<'c, C: Comm + ?Sized> Run<'c, C> {
         r: &[S],
         z: &mut [S],
     ) -> Result<(), EigenError<E1, E2, T::Error>> {
+        let _ph = crate::comm::profile::enter("precond");
         let t0 = Instant::now();
         let res = t.apply_inv_block(w, r, z);
         self.counts.precond_applies += w as u64;
@@ -1595,6 +1598,7 @@ impl<'c, C: Comm + ?Sized> Run<'c, C> {
         x: &mut Vec<S>,
         cols: usize,
     ) -> Result<Vec<f64>, SolverError<E, EigenFailure>> {
+        let _ph = crate::comm::profile::enter("tsqr");
         let t = Instant::now();
         let data = std::mem::take(x);
         let mut m = DistTallMat::from_local(self.global, self.range.clone(), cols, data)

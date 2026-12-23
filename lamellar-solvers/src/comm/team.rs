@@ -2,7 +2,7 @@
 
 #![allow(unsafe_code)]
 
-use super::{Comm, CommError, ReduceOp};
+use super::{Comm, CommError, ReduceOp, profile};
 use lamellar::array::prelude::*;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -155,6 +155,8 @@ pub struct TeamComm {
     calls: u64,
     stats: CommStats,
     tree: Option<Tree>,
+    /// [`profile`] on: seconds of the current all-reduce spent waiting for the other PEs
+    sync_s: f64,
 }
 
 impl TeamComm {
@@ -207,6 +209,7 @@ impl TeamComm {
             calls: 0,
             stats: CommStats::default(),
             tree,
+            sync_s: 0.0,
         })
     }
 
@@ -218,6 +221,17 @@ impl TeamComm {
     /// The team.
     pub fn team(&self) -> &Arc<LamellarTeam> {
         &self.team
+    }
+
+    /// The team barrier inside an all-reduce (timed when [`profile`] is on).
+    fn sync_barrier(&mut self) {
+        if profile::enabled() {
+            let t = Instant::now();
+            self.team.barrier();
+            self.sync_s += t.elapsed().as_secs_f64();
+        } else {
+            self.team.barrier();
+        }
     }
 
     /// Fetch `len` elements at offset `off` of every PE's local block (this PE's from local memory), in PE order.
@@ -263,7 +277,7 @@ impl TeamComm {
             let loc = unsafe { self.scratch.mut_local_data() };
             loc[slot..slot + n].copy_from_slice(ch);
         }
-        self.team.barrier();
+        self.sync_barrier();
         if n <= ALLGATHER_MAX {
             let parts = self.gather_from_all(slot, n);
             fold_into(ch, &parts, op)
@@ -281,7 +295,7 @@ impl TeamComm {
                 let loc = unsafe { self.scratch.mut_local_data() };
                 loc[slot + ROUND + a..slot + ROUND + b].copy_from_slice(&mine);
             }
-            self.team.barrier();
+            self.sync_barrier();
             let tasks: Vec<Option<LamellarTask<Vec<u64>>>> = (0..self.np)
                 .map(|p| {
                     let (a, b) = seg(p);
@@ -380,11 +394,11 @@ impl TeamComm {
     }
 
     /// The synchronization point of one tree level: a barrier, or nothing (the flags are waited for per get).
-    fn tree_level(&self) {
+    fn tree_level(&mut self) {
         if let Some(t) = &self.tree
             && t.sync == TreeSync::Barrier
         {
-            self.team.barrier();
+            self.sync_barrier();
         }
     }
 
@@ -420,7 +434,9 @@ impl TeamComm {
                 let child = me + s;
                 let cnt = s.min(np - child);
                 if res.is_ok() {
+                    let tw = Instant::now();
                     res = self.tree_wait(child, 0, e);
+                    self.sync_s += tw.elapsed().as_secs_f64();
                 }
                 if res.is_ok() {
                     let Some(t) = self.tree.as_ref() else {
@@ -473,7 +489,9 @@ impl TeamComm {
             if me % (2 * s) == s {
                 let parent = me - s;
                 if res.is_ok() {
+                    let tw = Instant::now();
                     res = self.tree_wait(parent, 1, e);
+                    self.sync_s += tw.elapsed().as_secs_f64();
                 }
                 if res.is_ok() {
                     let Some(t) = self.tree.as_ref() else {
@@ -511,15 +529,18 @@ impl TeamComm {
             return Ok(());
         }
         let t0 = Instant::now();
+        self.sync_s = 0.0;
         let mut res = Ok(());
         if let Some(t) = &self.tree
             && buf.len() <= t.max
             && !buf.is_empty()
         {
             let r = self.tree_round(buf, &op);
+            let dt = t0.elapsed().as_secs_f64();
             self.stats.allreduces += 1;
             self.stats.elements += buf.len() as u64;
-            self.stats.t_allreduce += t0.elapsed().as_secs_f64();
+            self.stats.t_allreduce += dt;
+            profile::record_allreduce(buf.len(), dt, self.sync_s, dt - self.sync_s);
             return r;
         }
         for ch in buf.chunks_mut(ROUND) {
@@ -529,9 +550,11 @@ impl TeamComm {
                 res = r;
             }
         }
+        let dt = t0.elapsed().as_secs_f64();
         self.stats.allreduces += 1;
         self.stats.elements += buf.len() as u64;
-        self.stats.t_allreduce += t0.elapsed().as_secs_f64();
+        self.stats.t_allreduce += dt;
+        profile::record_allreduce(buf.len(), dt, self.sync_s, dt - self.sync_s);
         res
     }
 }
@@ -555,7 +578,13 @@ impl Comm for TeamComm {
     }
     fn barrier(&mut self) -> Result<(), CommError> {
         self.stats.barriers += 1;
-        self.team.barrier();
+        if profile::enabled() {
+            let t = Instant::now();
+            self.team.barrier();
+            profile::record_barrier(t.elapsed().as_secs_f64());
+        } else {
+            self.team.barrier();
+        }
         Ok(())
     }
     /// A Lamellar sub-team of `members` (`LamellarTeam::create_subteam_from_arch`, collective over this team) and a

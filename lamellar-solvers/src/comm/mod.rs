@@ -19,6 +19,7 @@
 
 // unsafe is allowed only in the `team` submodule (crate-level `deny(unsafe_code)`).
 
+pub mod profile;
 #[cfg(feature = "lamellar")]
 mod team;
 #[cfg(feature = "lamellar")]

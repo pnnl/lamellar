@@ -400,6 +400,7 @@ fn filter_step<S: Scalar, A: LinearOperator<S>, C: Comm + ?Sized, E2, E3>(
     drop(prev);
     drop(out);
     let mut y = cur;
+    let ph = crate::comm::profile::enter("chfsi.orth");
     let t0 = std::time::Instant::now();
     if !lk.is_empty() {
         for _ in 0..2 {
@@ -409,6 +410,7 @@ fn filter_step<S: Scalar, A: LinearOperator<S>, C: Comm + ?Sized, E2, E3>(
         }
     }
     run.tm.orth += t0.elapsed().as_secs_f64();
+    drop(ph);
     run.tsqr(&mut y, ba)?;
     block::copy_cols(&mut st.x, b, &act, &y, ba, &all, run.par);
     Ok(())

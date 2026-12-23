@@ -10,8 +10,14 @@
 //! over the PEs: products, orthonormalisation, Rayleigh-Ritz, preconditioner, verification, total; the deterministic
 //! counts; the largest error against the exact eigenvalues; peak RSS, max over the PEs) and a `S1BENCH-SUMMARY` line
 //! (min and median of the totals). Environment: `S1_RAYON_THREADS` (rayon pool per PE, default 1; `par` on above 1).
+//!
+//! With `LAMELLAR_SOLVERS_COMM_PROFILE=1` (the counters of `lamellar_solvers::comm::profile`), every repetition also
+//! prints one `S1PROF` line per phase (all-reduce calls, words, barriers: PE 0's counts, checked equal on every PE;
+//! seconds in the all-reduces, split into waiting for the other PEs and the rest, in `Comm::barrier`, and the phase's
+//! exclusive wall time: mean and max over the PEs) and one `S1HIST` line per phase (calls per power-of-two bucket of
+//! the words per call: `b:count`, bucket `b` holds `2^(b-1) <= words < 2^b`).
 
-use lamellar_solvers::comm::{Comm, ReduceOp, TeamComm};
+use lamellar_solvers::comm::{Comm, ReduceOp, TeamComm, check_agreement, profile};
 use lamellar_solvers::eigen::{
     ChFsiOpts, EigOpts, LanczosOpts, LobpcgOpts, Method, Problem, ResidualTol, solve,
 };
@@ -67,6 +73,76 @@ fn max_over(comm: &mut TeamComm, v: &[f64]) -> R<Vec<f64>> {
     let mut b: Vec<u64> = v.iter().map(|x| x.max(0.0).to_bits()).collect();
     comm.allreduce_u64(&mut b, ReduceOp::Max).map_err(e2s)?;
     Ok(b.into_iter().map(f64::from_bits).collect())
+}
+
+/// Print the `S1PROF` and `S1HIST` lines of one repetition (collective; every PE passes its own counters).
+fn report_profile(comm: &mut TeamComm, tag: &str, prof: &profile::Profile) -> R<()> {
+    let (me, np) = (comm.rank(), comm.size());
+    let mut ph: Vec<&(&'static str, profile::PhaseProfile)> = prof.phases.iter().collect();
+    ph.sort_by(|a, b| a.0.cmp(b.0));
+    // the same phases, counts and histograms on every PE
+    let mut ids: Vec<u64> = vec![ph.len() as u64];
+    for (name, p) in &ph {
+        ids.push(lamellar_solvers_dist_tests::digest_u64(
+            &name.bytes().map(u64::from).collect::<Vec<_>>(),
+        ));
+        ids.extend([p.allreduces, p.elements, p.barriers, p.entries]);
+        ids.extend(p.hist);
+    }
+    let mut nid = [ids.len() as u64];
+    comm.allreduce_u64(&mut nid, ReduceOp::Max).map_err(e2s)?;
+    let same_len = nid[0] == ids.len() as u64;
+    let mut ok = [u64::from(!same_len)];
+    comm.allreduce_u64(&mut ok, ReduceOp::Or).map_err(e2s)?;
+    if ok[0] != 0 {
+        return Err("S1PROF: the PEs saw different phases".into());
+    }
+    check_agreement(comm, &ids).map_err(|e| format!("S1PROF: counts differ between PEs: {e:?}"))?;
+    let times: Vec<f64> = ph
+        .iter()
+        .flat_map(|(_, p)| {
+            [
+                p.t_allreduce,
+                p.t_ar_barrier,
+                p.t_ar_fetch,
+                p.t_barrier,
+                p.wall,
+            ]
+        })
+        .collect();
+    let mx = max_over(comm, &times)?;
+    let mut sm = times.clone();
+    comm.allreduce_sum(&mut sm).map_err(e2s)?;
+    if me == 0 {
+        for (i, (name, p)) in ph.iter().enumerate() {
+            let m = |j: usize| sm[5 * i + j] / np as f64;
+            let x = |j: usize| mx[5 * i + j];
+            println!(
+                "S1PROF {tag} phase={name} entries={} ar={} words={} barriers={} t_ar_mean={:.4} t_ar_max={:.4} \
+                 t_sync_mean={:.4} t_rest_mean={:.4} t_bar_mean={:.4} wall_mean={:.4} wall_max={:.4}",
+                p.entries,
+                p.allreduces,
+                p.elements,
+                p.barriers,
+                m(0),
+                x(0),
+                m(1),
+                m(2),
+                m(3),
+                m(4),
+                x(4)
+            );
+            let h: Vec<String> = p
+                .hist
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| **c > 0)
+                .map(|(b, c)| format!("{b}:{c}"))
+                .collect();
+            println!("S1HIST {tag} phase={name} hist={}", h.join(","));
+        }
+    }
+    Ok(())
 }
 
 /// This PE's rows of the Laplacian (global column indices).
@@ -150,9 +226,13 @@ pub fn run(comm: &mut TeamComm, args: &[String]) -> R<()> {
     let mut totals = Vec::new();
     for rep in 0..reps {
         comm.barrier().map_err(e2s)?;
+        profile::reset();
+        let ph = profile::enter("solve");
         let t0 = Instant::now();
         let out = solve(comm, &mut Problem::standard(&mut a), &opts).map_err(e2s)?;
         let wall = t0.elapsed().as_secs_f64();
+        drop(ph);
+        let prof = profile::take();
         let tm = &out.stats.timings;
         let ph = max_over(
             comm,
@@ -195,6 +275,16 @@ pub fn run(comm: &mut TeamComm, args: &[String]) -> R<()> {
                 ct.max_residual,
                 ph[7]
             );
+        }
+        if profile::enabled() {
+            report_profile(
+                comm,
+                &format!(
+                    "method={method} np={np} n={n} k={k} rep={rep} iters={}",
+                    ct.iterations
+                ),
+                &prof,
+            )?;
         }
         if err > 1e3 * tol {
             return Err(format!("eigenvalue error {err:.2e} above 1e3 tol"));
