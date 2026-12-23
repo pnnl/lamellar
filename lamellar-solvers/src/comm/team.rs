@@ -10,25 +10,30 @@ use std::time::{Duration, Instant};
 /// Elements per round of [`TeamComm::allreduce_sum`]; longer buffers go in rounds of this many.
 pub(crate) const ROUND: usize = 1 << 16;
 
-/// Buffers (or rounds) of at most this many elements are reduced by an all-gather of every PE's contribution and a
-/// local left fold (one barrier, `P n` elements fetched per PE). Longer ones use a reduce-scatter and an all-gather
-/// (two barriers, about `2 n` elements fetched per PE). Both give the same bits.
+/// The all-gather / reduce-scatter switch of [`CommOpts::legacy`] (the default before S1-PERF-GRAM1): buffers (or
+/// rounds) of at most this many elements are reduced by an all-gather of every PE's contribution and a local left
+/// fold (one barrier, `P n` elements fetched per PE); longer ones by a reduce-scatter and an all-gather (two barriers,
+/// about `2 n` elements fetched per PE). Both give the same bits.
 pub const ALLGATHER_MAX: usize = 4096;
+
+/// The flag-wait timeout of the default [`CommOpts`]: a PE that waits this long for its tree partner reports
+/// [`CommError::Runtime`] instead of waiting for ever.
+pub const DEFAULT_FLAG_TIMEOUT_S: f64 = 3600.0;
 
 /// Per PE and slot: an input area and an output area of [`ROUND`] elements each.
 const SLOT: usize = 2 * ROUND;
 /// Two slots per PE.
 const PER_PE: usize = 2 * SLOT;
 
-/// The default [`CommOpts::tree_max`] when the tree is switched on: buffers of at most this many words go by the
-/// tree (64 words: 1 MiB gathered at the root at 2048 PEs).
+/// The default [`CommOpts::tree_max`]: buffers of at most this many words go by the tree (64 words: 1 MiB gathered
+/// at the root at 2048 PEs).
 pub const TREE_MAX: usize = 64;
 
 /// How the levels of the tree reduction wait for their inputs.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum TreeSync {
-    /// A team barrier per level (`2 ceil(log2 P)` barriers per reduction). The default.
+    /// A team barrier per level (`2 ceil(log2 P)` barriers per reduction).
     Barrier,
     /// 8-byte epoch flags per PE (a gather flag and a broadcast flag, written by their owner with local stores; a
     /// reader polls the flag with gets until it is `>=` the epoch, then gets the data). No barriers. `timeout_s`
@@ -42,37 +47,56 @@ pub enum TreeSync {
 }
 
 /// Options of [`TeamComm::with_opts`].
+///
+/// The default (measured fastest in S1-PERF-GRAM1, at every P from 64 to 512 PEs on ucx and libfabric): buffers of
+/// at most [`TREE_MAX`] words by the tree with [`TreeSync::EpochFlag`] (timeout [`DEFAULT_FLAG_TIMEOUT_S`]), longer
+/// ones by the reduce-scatter and all-gather (`allgather_max` = [`TREE_MAX`], which applies only when the tree is
+/// switched off). Every choice of options gives the same bits.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct CommOpts {
     /// Buffers of at most this many words are reduced by the tree (a binomial gather of the unsummed contributions,
     /// the left fold in PE order at PE 0, a binomial broadcast): the same bits as the all-gather, `2 ceil(log2 P)`
-    /// hops instead of `P - 1` gets per PE. 0 (the default) switches the tree off.
+    /// hops instead of `P - 1` gets per PE. 0 switches the tree off. Default [`TREE_MAX`].
     pub tree_max: usize,
-    /// the tree's synchronization
+    /// the tree's synchronization. Default [`TreeSync::EpochFlag`] (no barriers).
     pub tree_sync: TreeSync,
     /// Rounds of at most this many words go by the all-gather, longer ones by the reduce-scatter and all-gather
-    /// (the same bits either way). Default [`ALLGATHER_MAX`].
+    /// (the same bits either way). Default [`TREE_MAX`] (64); [`CommOpts::legacy`] has [`ALLGATHER_MAX`].
     pub allgather_max: usize,
 }
 
 impl Default for CommOpts {
     fn default() -> Self {
         Self {
-            tree_max: 0,
-            tree_sync: TreeSync::Barrier,
-            allgather_max: ALLGATHER_MAX,
+            tree_max: TREE_MAX,
+            tree_sync: TreeSync::EpochFlag {
+                timeout_s: DEFAULT_FLAG_TIMEOUT_S,
+                stress: false,
+            },
+            allgather_max: TREE_MAX,
         }
     }
 }
 
 impl CommOpts {
-    /// The tree for buffers up to [`TREE_MAX`] words, with a barrier per level.
+    /// The tree for buffers up to [`TREE_MAX`] words, with a barrier per level, and the [`ALLGATHER_MAX`] switch.
     #[must_use]
     pub fn tree() -> Self {
         Self {
             tree_max: TREE_MAX,
-            ..Self::default()
+            tree_sync: TreeSync::Barrier,
+            allgather_max: ALLGATHER_MAX,
+        }
+    }
+    /// The default before S1-PERF-GRAM1: no tree, the all-gather up to [`ALLGATHER_MAX`] words, the reduce-scatter
+    /// above (the same bits as the default; slower from about 64 PEs on).
+    #[must_use]
+    pub fn legacy() -> Self {
+        Self {
+            tree_max: 0,
+            tree_sync: TreeSync::Barrier,
+            allgather_max: ALLGATHER_MAX,
         }
     }
     /// Set [`Self::tree_max`].
@@ -129,7 +153,7 @@ pub struct CommStats {
 ///
 /// Each PE owns two slots of a scratch `UnsafeArray<u64>` (f64 values travel as bit patterns; [`Comm::allreduce_u64`] uses
 /// the same transport and order) and uses them alternately. To reduce a buffer, a PE writes
-/// it into its current slot and enters a team barrier. Up to [`ALLGATHER_MAX`] elements, every PE then fetches all
+/// it into its current slot and enters a team barrier. Up to [`CommOpts::allgather_max`] elements, every PE then fetches all
 /// PEs' contributions by one-sided gets and adds them in PE order (a left fold). Above that, PE `p` fetches and folds
 /// only segment `p` of the buffer, writes the result to its output area, and after a second barrier every PE fetches
 /// all segments. Either way element `i` of the result is `((x_0[i] + x_1[i]) + ...) + x_{P-1}[i]`, bitwise identical on
@@ -138,13 +162,13 @@ pub struct CommStats {
 /// The alternating slots make a barrier at the end unnecessary: a PE overwrites a slot two calls later, after the
 /// barrier of the call in between, which every PE enters only after it finished reading.
 ///
-/// # The tree ([`CommOpts::tree_max`], an option)
+/// # The tree ([`CommOpts::tree_max`], on by default)
 ///
-/// Buffers of at most `tree_max` words can instead go by a binomial tree: PE `p` with `p % 2s == 0` appends the `s`
+/// Buffers of at most `tree_max` words go by a binomial tree instead: PE `p` with `p % 2s == 0` appends the `s`
 /// unsummed contributions of PE `p + s` at level `s = 1, 2, 4, ...`, PE 0 left-folds all `P` in PE order, and the
 /// result travels back down the same tree. The operands and their order are those of the all-gather, so the bits are
-/// identical, with `2 ceil(log2 P)` hops instead of `P - 1` gets per PE. Levels wait by a team barrier
-/// ([`TreeSync::Barrier`], the default) or by 8-byte epoch flags ([`TreeSync::EpochFlag`]). Two alternating slots
+/// identical, with `2 ceil(log2 P)` hops instead of `P - 1` gets per PE. Levels wait by 8-byte epoch flags
+/// ([`TreeSync::EpochFlag`], the default) or by a team barrier ([`TreeSync::Barrier`]). Two alternating slots
 /// make a final barrier unnecessary: a PE rewrites a slot two calls later, after the call in between, which every
 /// reader of that slot entered only after it finished reading (with flags: a child waits for its parent's result
 /// of the call in between, which the parent produces only after it finished the earlier call).
@@ -172,8 +196,8 @@ pub struct TeamComm {
 }
 
 impl TeamComm {
-    /// **Collective** (every PE of `team` calls it or none): allocate the scratch array (`4 * 2^16` words, 2 MiB, per
-    /// PE) over `team`.
+    /// **Collective** (every PE of `team` calls it or none): [`Self::with_opts`] with the default [`CommOpts`] (the
+    /// scratch array, `4 * 2^16` words, 2 MiB, per PE, and the tree's, `2 (P + 1) 64 + 2` words per PE).
     pub fn new(team: &Arc<LamellarTeam>) -> Result<Self, CommError> {
         Self::with_opts(team, CommOpts::default())
     }

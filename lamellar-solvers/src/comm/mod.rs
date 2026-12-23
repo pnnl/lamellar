@@ -23,7 +23,9 @@ pub mod profile;
 #[cfg(feature = "lamellar")]
 mod team;
 #[cfg(feature = "lamellar")]
-pub use team::{ALLGATHER_MAX, CommOpts, CommStats, TREE_MAX, TeamComm, TreeSync};
+pub use team::{
+    ALLGATHER_MAX, CommOpts, CommStats, DEFAULT_FLAG_TIMEOUT_S, TREE_MAX, TeamComm, TreeSync,
+};
 
 /// Errors of a [`Comm`] and of the agreement helpers.
 #[derive(Debug, Clone, PartialEq, Eq)]

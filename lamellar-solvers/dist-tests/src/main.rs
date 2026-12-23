@@ -877,33 +877,36 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
     }
 }
 
-/// The communicator options of the harness: the default, or (an experiment of the S1-PERF-GRAM1 study) the tree for
-/// buffers up to `SOLVERS_COMM_TREE_MAX` words with `SOLVERS_COMM_TREE_SYNC=barrier` (default) or `flag`, and the
-/// all-gather / reduce-scatter switch at `SOLVERS_COMM_ALLGATHER_MAX` words.
+/// The communicator options of the harness: the default, or `SOLVERS_COMM=legacy` (the default before
+/// S1-PERF-GRAM1), then (experiments) `SOLVERS_COMM_TREE_MAX` words by the tree with `SOLVERS_COMM_TREE_SYNC=barrier`
+/// or `flag`, and the all-gather / reduce-scatter switch at `SOLVERS_COMM_ALLGATHER_MAX` words, each only if set.
 fn comm_opts_from_env() -> CommOpts {
-    let max: usize = std::env::var("SOLVERS_COMM_TREE_MAX")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    let sync = match std::env::var("SOLVERS_COMM_TREE_SYNC").as_deref() {
-        Ok("flag") => TreeSync::EpochFlag {
-            timeout_s: 300.0,
-            stress: false,
-        },
-        _ => TreeSync::Barrier,
+    let num = |k: &str| -> Option<usize> { std::env::var(k).ok().and_then(|s| s.parse().ok()) };
+    let mut o = match std::env::var("SOLVERS_COMM").as_deref() {
+        Ok("legacy") => CommOpts::legacy(),
+        _ => CommOpts::default(),
     };
-    let agm: usize = std::env::var("SOLVERS_COMM_ALLGATHER_MAX")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(lamellar_solvers::comm::ALLGATHER_MAX);
-    CommOpts::default()
-        .with_tree_max(max)
-        .with_tree_sync(sync)
-        .with_allgather_max(agm)
+    if let Some(m) = num("SOLVERS_COMM_TREE_MAX") {
+        o = o.with_tree_max(m);
+    }
+    match std::env::var("SOLVERS_COMM_TREE_SYNC").as_deref() {
+        Ok("flag") => {
+            o = o.with_tree_sync(TreeSync::EpochFlag {
+                timeout_s: 300.0,
+                stress: false,
+            })
+        }
+        Ok("barrier") => o = o.with_tree_sync(TreeSync::Barrier),
+        _ => {}
+    }
+    if let Some(m) = num("SOLVERS_COMM_ALLGATHER_MAX") {
+        o = o.with_allgather_max(m);
+    }
+    o
 }
 
-/// S1-PERF-GRAM1 micro-benchmark: `allreduce-bench [WORDS,..] [ITERS]`. For each communicator (the default
-/// all-gather / reduce-scatter switch at 4096 words; `rs`: reduce-scatter at every size; `ag16`: the switch at 16
+/// S1-PERF-GRAM1 micro-benchmark: `allreduce-bench [WORDS,..] [ITERS]`. For each communicator (`default`: the
+/// harness communicator; `gather`: [`CommOpts::legacy`], the all-gather / reduce-scatter switch at 4096 words; `rs`: reduce-scatter at every size; `ag16`: the switch at 16
 /// words; the tree with barriers and with epoch flags, each with `tree_max` = the largest size; `flag64-rs`: the flag
 /// tree up to 64 words and the reduce-scatter above) and each size, `ITERS` timed f64 all-reduces after 10 untimed ones; one `ARBENCH` line each (mean
 /// microseconds per call over the PEs and the max over the PEs of the per-PE mean; the per-PE median and 90th
@@ -958,10 +961,11 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
         timeout_s: 300.0,
         stress: false,
     };
-    let variants: [(&str, Option<CommOpts>); 6] = [
-        ("gather", None),
-        ("rs", Some(CommOpts::default().with_allgather_max(0))),
-        ("ag16", Some(CommOpts::default().with_allgather_max(16))),
+    let variants: [(&str, Option<CommOpts>); 7] = [
+        ("default", None),
+        ("gather", Some(CommOpts::legacy())),
+        ("rs", Some(CommOpts::legacy().with_allgather_max(0))),
+        ("ag16", Some(CommOpts::legacy().with_allgather_max(16))),
         ("tree-bar", Some(CommOpts::tree().with_tree_max(tmax))),
         (
             "tree-flag",
@@ -970,7 +974,7 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
         (
             "flag64-rs",
             Some(
-                CommOpts::tree()
+                CommOpts::legacy()
                     .with_tree_max(64)
                     .with_tree_sync(flag)
                     .with_allgather_max(0),

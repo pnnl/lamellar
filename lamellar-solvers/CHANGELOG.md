@@ -5,6 +5,19 @@
 **Experimental.** lamellar-solvers ships with the Lamellar 0.9.x repository and release tag as an experimental
 preview. Its API may still change, and it is not published on crates.io until the API is final.
 
+### Faster default all-reduce (S1-PERF-GRAM1)
+
+- **`TeamComm`'s default all-reduce changed; the results are bitwise the same.** `CommOpts::default()` (and so
+  `TeamComm::new`) now sends buffers of at most 64 words (`TREE_MAX`) by the binomial tree with epoch-flag
+  synchronization (no barriers) and longer ones by the reduce-scatter and all-gather (`allgather_max` = 64, a new
+  field). Before, every buffer up to 4096 words went by an all-gather (`P n` words fetched per PE, `P - 1` gets). Every path keeps the
+  left fold in PE order. Measured (deception, 16 PEs per node): LOBPCG on the 7-point Laplacian (n = 368,640,
+  k = 16) 17.9 -> 10.6 s at 128 PEs and 50.4 -> 14.6 s at 512 PEs on ucx, 16.6 -> 11.2 s and 54.2 -> 25.5 s on
+  libfabric. `CommOpts::legacy()` gives the old choice, and `CommOpts::tree()` keeps its old meaning (barrier sync, 4096 switch). A flag
+  wait that lasts `DEFAULT_FLAG_TIMEOUT_S` (3600 s) returns `CommError::Runtime` on that PE (a barrier waited for
+  ever). Each `TeamComm` also allocates the tree's scratch, `2 (P + 1) 64 + 2` words per PE.
+- `comm::profile` (experimental): per-phase all-reduce counters, off unless `LAMELLAR_SOLVERS_COMM_PROFILE=1`.
+
 ### Checkpoint fix
 
 - **A resumed run no longer reuses the number of an interrupted write.** After a crash between creating
