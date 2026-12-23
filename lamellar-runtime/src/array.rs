@@ -69,6 +69,53 @@
 //!    calling PE (a plain local update), and the slices returned by the `local_data` family are not atomic with respect to
 //!    CPU atomics or device atomics. Do not write to words that other PEs update atomically.
 //!
+//! # Choosing between AtomicArray and NetworkAtomicArray
+//! Both types give atomic elements; they differ in where an operation on a remote element runs.
+//!  - An [AtomicArray] operation on an element of another PE is an active message: the owner PE's CPU applies it (with a
+//!    CPU atomic, or under the element's lock). A blocking `fetch_add` or `compare_exchange` on one remote element therefore
+//!    costs an active-message round trip, which the owner PE has to serve. Operations on elements the
+//!    calling PE owns, the `local_data()` accessors and the batched operations (`batch_add`, `batch_load`,
+//!    `batch_compare_exchange`, ...), which send one message per owner PE for the whole batch, are fast. This is the right
+//!    type for most codes. Every element type works.
+//!  - A [NetworkAtomicArray] operation on one element is a network atomic: the network device (or, on providers that
+//!    implement atomics in software, the provider on the target) applies it, without an active message. On an InfiniBand
+//!    cluster with the `ucx` backend we measured a blocking `fetch_add` on a remote `u64` at about 5 µs, against 50-85 µs on
+//!    an `AtomicArray<u64>` (1-2 nodes, 16 PEs x 4 threads per node). Use it for codes whose time goes to single-element
+//!    remote atomics on counters, flags, slot reservations or locks, where each operation is waited for (a blocking call,
+//!    or an `await` before the next one). With many single-element operations in flight at once (spawned, then waited for
+//!    together), the active messages of an `AtomicArray` are aggregated and were faster in our tests (about 2.3 against
+//!    4 µs per operation at 2 nodes, on `ucx` and on `libfabric`).
+//!
+//! The price of a `NetworkAtomicArray` is that, on a backend whose device atomics are not coherent with CPU atomics (see
+//! [atomic coherence](#atomic-coherence)), the calling PE's own elements are also updated through the device: local
+//! element operations, the `local_data()` accessors and every element of a batched operation become device atomics,
+//! one at a time (the first batched operation prints a warning). A code that mostly updates its own elements, or works in
+//! batches, is faster with an `AtomicArray`: with `ucx` at 2 nodes, a random `batch_add`, `batch_load` or
+//! `batch_compare_exchange` of a million indices per PE was 30 to 200 times slower on a `NetworkAtomicArray`. Further
+//! restrictions:
+//!  - Only the built-in integer types (`i8` to `i64`, `isize`, `u8` to `u64`, `usize`); creating one of any other element
+//!    type panics.
+//!  - Which operations the device performs depends on the backend and the type. On `ucx`, the 32- and 64-bit integers (and
+//!    `isize`/`usize`) have native `load`, `store`, `swap`, `compare_exchange`, `add`/`sub` and the bitwise operations;
+//!    `min`, `max`, `mul`, `div`, `rem` and the shifts are emulated with a compare-and-swap loop on the device (a one-time
+//!    warning), and the 8- and 16-bit types have no device atomic at all, so every operation on them panics when it is
+//!    issued while the device is the atomic domain. `print_network_atomic_avail` and `supports_ops` report what an array
+//!    gets on the current backend.
+//!  - On a backend whose atomics are coherent with the CPU, an operation without a network atomic runs on the owner's CPU,
+//!    as on an `AtomicArray`, and local operations stay CPU atomics. This is the case for `libfabric` over `verbs;ofi_rxm`
+//!    (the provider applies the atomics on the target CPU), for `ucx` with `UCX_ATOMIC_MODE=cpu`, and for `rofi_c` over
+//!    `verbs`. On the single-node `shmem` and `local` backends the operations are CPU atomics applied directly to the
+//!    owner's shared memory, without an active message. A backend with no atomics at all for the element type prints a
+//!    one-time warning when the array is created.
+//!  - Never write the elements with plain writes (`put`, `put_buffer`, or memory obtained through raw local slices) while
+//!    other PEs update them atomically, and never update an `AtomicArray`'s words with the memory-region atomic API.
+//!
+//! Note for code written against 0.8: there, `AtomicArray::new` picked network atomics whenever the backend had one for
+//! the element type. Since 0.9.0 an `AtomicArray` always uses owner-side CPU atomics, so that it is coherent on every
+//! backend. A code that relied on network-atomic speed for remote single-element updates should create those arrays as
+//! `NetworkAtomicArray` (`NetworkAtomicArray::new`, or `into_network_atomic()` on an existing array). The two types have
+//! the same element-wise and batched operation API, so for integer arrays this is usually a change of the type name only.
+//!
 //! # Into-buffer reductions: a wrong buffer length on some PEs
 //! The into-buffer reductions (for example `sum_all_into_buffer` and `sum_at_pe_into_buffer`) check the buffer length
 //! on each PE before they start, but only against that PE's own `len` (see their `# Panics` sections). When only some
@@ -82,6 +129,8 @@
 //!  - [AtomicArray]: Each Element is atomic (either instrinsically or enforced via the runtime)
 //!      - [NativeAtomicArray]: utilizes the language atomic types e.g AtomicUsize, AtomicI8, etc.
 //!      - [GenericAtomicArray]: Each element is protected by a 1-byte mutex
+//!  - [NetworkAtomicArray]: Each element is an integer updated with network atomics, also from other PEs (see
+//!    [choosing between AtomicArray and NetworkAtomicArray](#choosing-between-atomicarray-and-networkatomicarray))
 //!  - [LocalLockArray]: The data on each PE is protected by a local RwLock
 //!  - [GlobalLockArray]: The data on each PE is protected by a global RwLock
 //!

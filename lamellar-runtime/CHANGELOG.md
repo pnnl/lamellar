@@ -100,6 +100,25 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
   teardown were faster at that scale. When several backends are compiled in, the default order is unchanged: UCX
   first, which CUDA support needs (BACKEND-GUIDE2).
 
+- **Documentation: `AtomicArray` or `NetworkAtomicArray`.** An `AtomicArray` runs every operation on a remote element
+  as an active message on the owner PE, so that it stays coherent with the owner's local accesses on every backend
+  (network-device atomics, as on InfiniBand ConnectX adapters, are not coherent with CPU atomics). This has been so since
+  0.9.0 and is not new in this release, but in 0.8 `AtomicArray::new` used network atomics whenever the backend had them,
+  and the 0.9.0 notes did not say that this changed. A blocking remote `fetch_add` on an `AtomicArray<u64>` takes about
+  50-85 µs with `ucx` on InfiniBand (1-2 nodes, 16 PEs x 4 threads per node), against about 5 µs on a
+  `NetworkAtomicArray<u64>`. Codes that mostly do single-element remote atomics on counters, flags or slot reservations,
+  waiting for each one, should use `NetworkAtomicArray` (same operation API; `NetworkAtomicArray::new` or
+  `into_network_atomic()`); with many operations in flight at once, `AtomicArray`'s aggregated messages stay faster. Its
+  restrictions: built-in integer element types only; on `ucx` only the 32- and 64-bit types have device atomics
+  (`min`, `max`, `mul`, `div`, `rem` and the shifts are emulated with a compare-and-swap loop; operations on 8- and
+  16-bit types panic); where the device is the atomic domain, the owner's own updates, the `local_data()` accessors and
+  batched operations also go through the device, one element at a time, so data mostly updated by its owner or in
+  batches is faster in an `AtomicArray` (a random million-index `batch_add` per PE was 200 times slower on a
+  `NetworkAtomicArray` with `ucx` at 2 nodes); plain writes (`put`, raw local slices) must not be mixed with atomic updates
+  of the same elements. On `libfabric` over `verbs;ofi_rxm`, `ucx` with `UCX_ATOMIC_MODE=cpu`, `rofi_c` over `verbs`
+  and the single-node `shmem` backend, the atomics are coherent with the CPU and local operations stay CPU atomics.
+  The `AtomicArray` and `NetworkAtomicArray` API docs and the `array` module docs ("Choosing between AtomicArray and
+  NetworkAtomicArray") describe the choice (PERF-ATOM1).
 - **`LAMELLAR_THREADS` documentation.** The count includes the main thread; with 1 there is no worker thread, so
   active messages sent to the PE run only while its main thread is inside a blocking call (LI-05).
 

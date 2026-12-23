@@ -821,11 +821,6 @@ impl<'a, T: Dist + std::fmt::Debug> std::fmt::Debug for NetworkAtomicElementRef<
     }
 }
 
-/// A variant of an [AtomicArray] providing atomic access for any integer type that has a corresponding Rust supported Atomic type (e.g. usize -> AtomicUsize)
-///
-/// Generally any operation on this array type will be performed via an internal runtime Active Message, i.e. direct RDMA operations are not allowed
-///
-/// You should not be directly interacting with this type, rather you should be operating on an [AtomicArray][crate::array::AtomicArray].
 /// A distributed array of integers whose every update is an atomic of one domain, chosen to match the backend.
 ///
 /// On a backend whose network device executes atomics that are not coherent with CPU atomics (see
@@ -833,7 +828,32 @@ impl<'a, T: Dist + std::fmt::Debug> std::fmt::Debug for NetworkAtomicElementRef<
 /// operations on the owner PE as CPU atomics, which cannot be mixed with the device atomics that other code may use on the
 /// same words. A `NetworkAtomicArray` instead sends all of its element updates through the device, so that device
 /// atomics issued by other PEs (or by the direct memory-region atomic API) stay correct. On backends whose atomics are
-/// CPU-coherent it behaves like an `AtomicArray`.
+/// CPU-coherent, local and batched operations are CPU atomics as on an `AtomicArray`, and single-element operations on
+/// remote elements still use the backend's atomics where it has them.
+///
+/// # When to use it
+/// A single-element operation on a remote element (`fetch_add`, `add`, `compare_exchange`, `load`, `store`, `swap`, ...)
+/// is a network atomic, with no active message: we measured a blocking `fetch_add` on a remote `u64` at about 5 µs with
+/// `ucx` on InfiniBand, against 50-85 µs on an [AtomicArray](crate::array::AtomicArray), which runs it on the owner's CPU
+/// (1-2 nodes, 16 PEs x 4 threads per node). Use it for counters, flags, slot reservations and locks that many PEs update
+/// one element at a time, waiting for each operation. Keep an `AtomicArray` for data that is mostly updated by its owner,
+/// through `local_data()` or in batches: on a backend whose device atomics are not coherent with the CPU (`ucx` over
+/// InfiniBand by default), those updates also go through the device here, one element at a time (30 to 200 times slower
+/// for a random million-index batch per PE in our 2-node tests). With many single-element operations in flight at once,
+/// an `AtomicArray`'s aggregated active messages were also faster (about 2.3 against 4 µs per operation).
+///
+/// # Restrictions
+/// - Element types: the built-in integers only (`i8` to `i64`, `isize`, `u8` to `u64`, `usize`); any other type panics
+///   when the array is created.
+/// - Operations: what the device performs natively depends on the backend and the type (see
+///   `print_network_atomic_avail` and `supports_ops`, which report it for one array). On `ucx`
+///   the 32- and 64-bit types have native `load`, `store`, `swap`, `compare_exchange`, `add`/`sub` and bitwise
+///   operations, the others are emulated with a compare-and-swap loop, and the 8- and 16-bit types have none, so their
+///   operations panic when issued while the device is the atomic domain.
+/// - Never mix plain writes (`put`, `put_buffer`, raw local slices) with atomic updates of the same elements.
+///
+/// See [choosing between AtomicArray and NetworkAtomicArray](crate::array#choosing-between-atomicarray-and-networkatomicarray)
+/// for the per-backend behaviour.
 ///
 /// Create one with [`NetworkAtomicArray::new`], or convert with `into_network_atomic()`; convert back with `into_atomic()`.
 // #[derive(Debug)]
@@ -1200,9 +1220,10 @@ impl<T: Dist> NetworkAtomicArray<T> {
         })
     }
 
-    /// Warns, once per process, when this array was created on a backend that has no NIC atomics at all (the shared-memory
-    /// and local backends, or a transport without atomic support): every operation then runs as an owner-side CPU atomic,
-    /// exactly as on an `AtomicArray`, so a `NetworkAtomicArray` brings nothing there.
+    /// Warns, once per process, when this array was created on a backend that has no atomics at all for its element type
+    /// (a transport without atomic support; the shared-memory and local backends do have them, as direct CPU atomics on
+    /// the mapped memory): every operation then runs as an owner-side CPU atomic, exactly as on an `AtomicArray`, so a
+    /// `NetworkAtomicArray` brings nothing there.
     pub(crate) fn warn_if_no_nic_atomics(
         array: &UnsafeArray<T>,
         op_support: &UnsafeAtomicOpSupport,
