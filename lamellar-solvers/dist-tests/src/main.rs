@@ -143,15 +143,28 @@ fn node(cx: &mut Ctx) -> R {
     let mut on = TeamComm::with_opts(&cx.team, CommOpts::default().with_node_aware(NodeAware::On))
         .map_err(e2s)?;
     let mut auto = TeamComm::with_opts(&cx.team, CommOpts::default()).map_err(e2s)?;
+    // the node-aware rounds with team barriers instead of flags
+    let mut on_bar = TeamComm::with_opts(
+        &cx.team,
+        CommOpts::default()
+            .with_node_aware(NodeAware::On)
+            .with_tree_sync(TreeSync::Barrier),
+    )
+    .map_err(e2s)?;
     let mut total = 0usize;
     for len in [65usize, 100, 1152, 1153, 4096, 8192, 8193, 20000] {
         for rep in 0..3u64 {
             let seed = 0x40de ^ (len as u64) << 8 ^ rep;
             let x: Vec<f64> = (0..len).map(|i| val(seed, me, i)).collect();
-            let (mut a, mut b, mut c) = (x.clone(), x.clone(), x);
+            let (mut a, mut b, mut c, mut d) = (x.clone(), x.clone(), x.clone(), x);
             legacy.allreduce_sum(&mut a).map_err(e2s)?;
             on.allreduce_sum(&mut b).map_err(e2s)?;
             auto.allreduce_sum(&mut c).map_err(e2s)?;
+            on_bar.allreduce_sum(&mut d).map_err(e2s)?;
+            ensure!(
+                a.iter().zip(&d).all(|(p, q)| p.to_bits() == q.to_bits()),
+                "node-aware (barriers) f64 len {len}: differs from the legacy all-reduce"
+            );
             ensure!(
                 a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits()),
                 "node-aware f64 len {len}: differs from the legacy all-reduce"
@@ -962,7 +975,8 @@ fn comm_opts_from_env() -> CommOpts {
 }
 
 /// S1-PERF-GRAM1 micro-benchmark: `allreduce-bench [WORDS,..] [ITERS]`. For each communicator (`default`: the
-/// harness communicator; `node`: the default with [`NodeAware::On`]; `flat`: the default with [`NodeAware::Off`];
+/// harness communicator; `node`: the default with [`NodeAware::On`]; `node-bar`: the same with team barriers
+/// ([`TreeSync::Barrier`]) instead of epoch flags; `flat`: the default with [`NodeAware::Off`];
 /// `gather`: [`CommOpts::legacy`], the default before S1-PERF-GRAM1) and each size, `ITERS` timed f64 all-reduces after 10 untimed ones; one `ARBENCH` line each (mean
 /// microseconds per call over the PEs and the max over the PEs of the per-PE mean; the per-PE median and 90th
 /// percentile of the calls, mean and max over the PEs; the longest call; with the comm profile on, the mean split
@@ -1013,11 +1027,19 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
     }
     // the harness communicator, the node path forced on, the flat reduce-scatter (the default without the node
     // path) and the default before S1-PERF-GRAM1
-    let variants: [(&str, Option<CommOpts>); 4] = [
+    let variants: [(&str, Option<CommOpts>); 5] = [
         ("default", None),
         (
             "node",
             Some(CommOpts::default().with_node_aware(NodeAware::On)),
+        ),
+        (
+            "node-bar",
+            Some(
+                CommOpts::default()
+                    .with_node_aware(NodeAware::On)
+                    .with_tree_sync(TreeSync::Barrier),
+            ),
         ),
         (
             "flat",
