@@ -1,0 +1,670 @@
+//! Case 2: the 2-D Monge-Ampère equation `det D²u = f` with Dirichlet data from an exact solution, on a box.
+//!
+//! Exact cases ([`Exact`]):
+//! - [`Exact::Smooth`]: `u = exp(|x|² / 2)`, `f = (1 + |x|²) exp(|x|²)` on `[-1, 1]²`.
+//! - [`Exact::ExpRhs`]: the same `u` with `det D²u = exp(-λ t u) g_t(x)` and `g_t = det D²u* exp(λ t u*)`, so `u*` is
+//!   exact at every continuation parameter `t`; the run continues from `t = 0` to `t = 1` (it exercises `∂f/∂u`).
+//! - [`Exact::Degenerate`]: `u = max(|x - x_0| - 0.2, 0)² / 2` with `x_0 = (1/2, 1/2)` on `[0, 1]²`,
+//!   `f = max(1 - 0.2 / |x - x_0|, 0)` (zero on a disc).
+//! - [`Exact::Singular`]: `u = -√(2 - |x|²)`, `f = 2 / (2 - |x|²)²` on `[-1, 1]²` (an unbounded gradient at the
+//!   corners).
+//! - [`Exact::EguchiHanson`]: the toric Eguchi-Hanson potential in log coordinates `ξ = (log|z_1|², log|z_2|²)`,
+//!   `φ(ξ) = K(e^{ξ_1} + e^{ξ_2})` with `K(s) = R + a² log(s / (a² + R))`, `R = √(s² + a⁴)`. Then `K' = R / s` and
+//!   `K'(K' + s K'') = 1`, so `det D²φ = e^{ξ_1 + ξ_2}` exactly (Ricci-flat): the 2-D closed-form acceptance case
+//!   (Q1), on an interior box with Dirichlet data from `φ`. An oracle file ([`EhOracle`]) may give `a`, the box and
+//!   reference values; without one the closed form is evaluated in the crate.
+//!
+//! Schemes ([`MaScheme`]): the central 9-point [`MongeAmpere9`] (GMRES with the rediscretized GMG cycle) or the wide
+//! stencil [`MongeAmpereWide`] (GMRES with [`BlockIlu0`]). The S2 rule: `Degenerate` and `Singular` are refused on
+//! the 9-point scheme unless [`Spec::eps`] `> 0` (the run then solves `det D²u = f + eps`, whose error against `u`
+//! is reported, not bounded).
+//!
+//! Every run starts from the Poisson initial guess (`Δ_h u = 2 √f`) and solves with Newton-Krylov (backtracking) to
+//! `|F| <= max(rtol |F_0|, rtol |F(u_guess)|)`: the second term is the floor of the continuation steps, which start
+//! close to their solutions.
+//! The report ([`run`]) records the error `|u_h - u|_∞` at the grid points, the Newton and inner iterations, and
+//! checks that Newton converged; the order in `h` is checked across sizes by the tests.
+
+#![forbid(unsafe_code)]
+
+use crate::bc::FnData;
+use crate::disc::monge_ampere::{MaRhs, MongeAmpere9, MongeAmpereWide};
+use crate::error::{PdeError, PdeLocalError, pde_error};
+use crate::grid::{Boundary, Grid};
+use crate::mg::GmgOpts;
+use crate::report::CaseReport;
+use lamellar_solvers::SolverError;
+use lamellar_solvers::comm::{Comm, ReduceOp};
+use lamellar_solvers::linear::mg::{MgOpts, Multigrid};
+use lamellar_solvers::linear::{BlockIlu0, DistOperator, LinearOpts, Preconditioner};
+use lamellar_solvers::nonlinear::{
+    ContinuationOpts, NewtonOpts, NonlinearProblem, ParamProblem, continuation, newton_krylov,
+};
+use std::convert::Infallible;
+use std::ops::Range;
+use std::path::{Path, PathBuf};
+
+/// The exact solutions ([module docs](self)).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum Exact {
+    /// `u = exp(|x|² / 2)` on `[-1, 1]²`
+    Smooth,
+    /// `det D²u = exp(-λ t u) g_t(x)`, continued from `t = 0` to 1
+    ExpRhs {
+        /// `λ`
+        lambda: f64,
+    },
+    /// `u = max(|x - x_0| - 0.2, 0)² / 2` on `[0, 1]²`
+    Degenerate,
+    /// `u = -√(2 - |x|²)` on `[-1, 1]²`
+    Singular,
+    /// the toric Eguchi-Hanson potential in log coordinates on `[lo, hi]²`
+    EguchiHanson {
+        /// the parameter `a > 0`
+        a: f64,
+        /// the box
+        lo: f64,
+        /// the box
+        hi: f64,
+    },
+}
+
+impl Exact {
+    /// The domain `[lo, hi]²`.
+    pub fn domain(&self) -> (f64, f64) {
+        match *self {
+            Exact::Degenerate => (0.0, 1.0),
+            Exact::EguchiHanson { lo, hi, .. } => (lo, hi),
+            _ => (-1.0, 1.0),
+        }
+    }
+
+    /// `u(x)`.
+    pub fn u(&self, x: [f64; 2]) -> f64 {
+        let r2 = x[0] * x[0] + x[1] * x[1];
+        match *self {
+            Exact::Smooth | Exact::ExpRhs { .. } => (0.5 * r2).exp(),
+            Exact::Degenerate => {
+                let r = ((x[0] - 0.5).powi(2) + (x[1] - 0.5).powi(2)).sqrt();
+                0.5 * (r - 0.2).max(0.0).powi(2)
+            }
+            Exact::Singular => -(2.0 - r2).sqrt(),
+            Exact::EguchiHanson { a, .. } => eh_potential(a, x),
+        }
+    }
+
+    /// `det D²u(x)` (the right-hand side at `t = 1` for `ExpRhs` is `exp(-λ u) g_1`, equal to it at `u = u*`).
+    pub fn det(&self, x: [f64; 2]) -> f64 {
+        let r2 = x[0] * x[0] + x[1] * x[1];
+        match *self {
+            Exact::Smooth | Exact::ExpRhs { .. } => (1.0 + r2) * r2.exp(),
+            Exact::Degenerate => {
+                let r = ((x[0] - 0.5).powi(2) + (x[1] - 0.5).powi(2)).sqrt();
+                (1.0 - 0.2 / r).max(0.0)
+            }
+            Exact::Singular => 2.0 / (2.0 - r2).powi(2),
+            Exact::EguchiHanson { .. } => (x[0] + x[1]).exp(),
+        }
+    }
+}
+
+/// `φ(ξ) = K(e^{ξ_1} + e^{ξ_2})`, `K(s) = R + a² log(s / (a² + R))`, `R = √(s² + a⁴)`.
+pub fn eh_potential(a: f64, x: [f64; 2]) -> f64 {
+    let s = x[0].exp() + x[1].exp();
+    let a2 = a * a;
+    let r = (s * s + a2 * a2).sqrt();
+    r + a2 * (s / (a2 + r)).ln()
+}
+
+/// The Eguchi-Hanson oracle: a text file of `key value...` lines (`#` comments): `a A`, `box LO HI`, `tol TOL` (the
+/// bound on `|u_h - φ|_∞` relative to `|φ|_∞`, optional), and any number of `ref X Y PHI` reference values of the
+/// potential, checked against the closed form to `1e-12` relative.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EhOracle {
+    /// `a`
+    pub a: f64,
+    /// the box `[lo, hi]²`
+    pub lo: f64,
+    /// the box
+    pub hi: f64,
+    /// the error bound, if given
+    pub tol: Option<f64>,
+    /// `(x, y, φ)` reference values
+    pub refs: Vec<([f64; 2], f64)>,
+}
+
+impl EhOracle {
+    /// Read and check an oracle file.
+    pub fn from_file(path: &Path) -> Result<Self, PdeLocalError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|_| PdeLocalError::Invalid("Eguchi-Hanson oracle: cannot read the file"))?;
+        Self::parse(&text)
+    }
+
+    /// Parse and check an oracle's text.
+    pub fn parse(text: &str) -> Result<Self, PdeLocalError> {
+        let bad = PdeLocalError::Invalid("Eguchi-Hanson oracle: a malformed line");
+        let (mut a, mut lo, mut hi, mut tol, mut refs) = (None, None, None, None, Vec::new());
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or("").trim();
+            if line.is_empty() {
+                continue;
+            }
+            let mut it = line.split_whitespace();
+            let key = it.next().ok_or(bad.clone())?;
+            let nums: Vec<f64> = it
+                .map(|t| t.parse::<f64>().map_err(|_| bad.clone()))
+                .collect::<Result<_, _>>()?;
+            match (key, nums.as_slice()) {
+                ("a", [v]) => a = Some(*v),
+                ("box", [l, h]) => {
+                    lo = Some(*l);
+                    hi = Some(*h);
+                }
+                ("tol", [t]) => tol = Some(*t),
+                ("ref", [x, y, p]) => refs.push(([*x, *y], *p)),
+                _ => return Err(bad),
+            }
+        }
+        let (Some(a), Some(lo), Some(hi)) = (a, lo, hi) else {
+            return Err(PdeLocalError::Invalid(
+                "Eguchi-Hanson oracle: a and box are required",
+            ));
+        };
+        if !(a > 0.0 && lo < hi && lo.is_finite() && hi.is_finite()) {
+            return Err(PdeLocalError::Invalid(
+                "Eguchi-Hanson oracle: a > 0 and lo < hi",
+            ));
+        }
+        for &(x, p) in &refs {
+            let q = eh_potential(a, x);
+            // written so that a NaN fails
+            let close = (q - p).abs() <= 1e-12 * p.abs().max(1.0);
+            if !close {
+                return Err(PdeLocalError::Invalid(
+                    "Eguchi-Hanson oracle: a reference value disagrees with the closed form",
+                ));
+            }
+        }
+        Ok(Self {
+            a,
+            lo,
+            hi,
+            tol,
+            refs,
+        })
+    }
+
+    /// The case of this oracle.
+    pub fn exact(&self) -> Exact {
+        Exact::EguchiHanson {
+            a: self.a,
+            lo: self.lo,
+            hi: self.hi,
+        }
+    }
+}
+
+/// The scheme of a run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum MaScheme {
+    /// [`MongeAmpere9`] with GMRES and the GMG cycle
+    NinePoint,
+    /// [`MongeAmpereWide`] with GMRES and `BlockIlu0`
+    Wide {
+        /// the stencil width
+        w: u8,
+    },
+}
+
+/// The specification of a case-2 run.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Spec {
+    /// interior points per dimension (odd for the GMG cycle to coarsen)
+    pub n: u64,
+    /// the exact solution
+    pub exact: Exact,
+    /// the scheme
+    pub scheme: MaScheme,
+    /// `f + eps` on the 9-point scheme for the degenerate and singular cases (default 0)
+    pub eps: f64,
+    /// Newton's relative tolerance (default 1e-10)
+    pub rtol: f64,
+    /// the inner relative tolerance cap (default 1e-4, Eisenstat-Walker below it)
+    pub inner_rtol: f64,
+    /// continuation steps of `ExpRhs` (default 4, `dt = 1/4`)
+    pub cont_steps: u32,
+    /// the oracle file of `EguchiHanson` (its box and `a` must match the case's)
+    pub oracle: Option<PathBuf>,
+}
+
+impl Spec {
+    /// A run with the defaults.
+    pub fn new(n: u64, exact: Exact, scheme: MaScheme) -> Self {
+        Self {
+            n,
+            exact,
+            scheme,
+            eps: 0.0,
+            rtol: 1e-10,
+            inner_rtol: 1e-4,
+            cont_steps: 4,
+            oracle: None,
+        }
+    }
+    /// Set [`Self::eps`].
+    #[must_use]
+    pub fn with_eps(mut self, v: f64) -> Self {
+        self.eps = v;
+        self
+    }
+    /// Set [`Self::rtol`].
+    #[must_use]
+    pub fn with_rtol(mut self, v: f64) -> Self {
+        self.rtol = v;
+        self
+    }
+    /// Set [`Self::oracle`].
+    #[must_use]
+    pub fn with_oracle(mut self, p: impl Into<PathBuf>) -> Self {
+        self.oracle = Some(p.into());
+        self
+    }
+
+    /// The grid.
+    pub fn grid(&self) -> Result<Grid<2>, PdeLocalError> {
+        let (lo, hi) = self.exact.domain();
+        Grid::<2>::cube(self.n, lo, hi, Boundary::Dirichlet)
+    }
+
+    /// The S2 rule and the parameters (local).
+    pub fn validate(&self) -> Result<(), PdeLocalError> {
+        let rough = matches!(self.exact, Exact::Degenerate | Exact::Singular);
+        let positive = self.eps > 0.0;
+        if rough && self.scheme == MaScheme::NinePoint && !positive {
+            return Err(PdeLocalError::Invalid(
+                "Monge-Ampère: the degenerate and singular cases need the wide stencil, or eps > 0 on the 9-point scheme",
+            ));
+        }
+        if !(self.eps >= 0.0 && self.eps.is_finite() && self.rtol > 0.0 && self.inner_rtol > 0.0) {
+            return Err(PdeLocalError::Invalid("Monge-Ampère: eps >= 0, rtol > 0"));
+        }
+        if let Exact::EguchiHanson { a, lo, hi } = self.exact
+            && !(a > 0.0 && lo < hi)
+        {
+            return Err(PdeLocalError::Invalid(
+                "Monge-Ampère: Eguchi-Hanson needs a > 0, lo < hi",
+            ));
+        }
+        if let Exact::ExpRhs { lambda } = self.exact
+            && !(lambda.is_finite() && self.cont_steps > 0)
+        {
+            return Err(PdeLocalError::Invalid(
+                "Monge-Ampère: a finite lambda and cont_steps > 0",
+            ));
+        }
+        Ok(())
+    }
+
+    /// The oracle, if [`Self::oracle`] is set: read, checked, and matched against the case (local).
+    pub fn read_oracle(&self) -> Result<Option<EhOracle>, PdeLocalError> {
+        let Some(p) = &self.oracle else {
+            return Ok(None);
+        };
+        let o = EhOracle::from_file(p)?;
+        if o.exact() != self.exact {
+            return Err(PdeLocalError::Invalid(
+                "Monge-Ampère: the oracle's a or box differs from the case",
+            ));
+        }
+        Ok(Some(o))
+    }
+}
+
+/// The right-hand side of a case (`t` is the continuation parameter of `ExpRhs`).
+#[derive(Clone, Copy, Debug)]
+pub struct CaseRhs {
+    exact: Exact,
+    eps: f64,
+}
+
+impl MaRhs<2> for CaseRhs {
+    fn f(&self, x: [f64; 2], u: f64, _p: [f64; 2], t: f64) -> f64 {
+        match self.exact {
+            Exact::ExpRhs { lambda } => {
+                let us = self.exact.u(x);
+                self.exact.det(x) * (lambda * t * (us - u)).exp()
+            }
+            e => e.det(x) + self.eps,
+        }
+    }
+    fn df_du(&self, x: [f64; 2], u: f64, p: [f64; 2], t: f64) -> f64 {
+        match self.exact {
+            Exact::ExpRhs { lambda } => -lambda * t * self.f(x, u, p, t),
+            _ => 0.0,
+        }
+    }
+}
+
+/// A case's preconditioner: the GMG cycle (9-point) or `BlockIlu0` (wide).
+#[derive(Debug)]
+pub enum CasePrecond {
+    /// the GMG cycle
+    Mg(Multigrid<f64, Infallible>),
+    /// block ILU(0)
+    Ilu(BlockIlu0<f64>),
+}
+
+impl DistOperator for CasePrecond {
+    fn global_len(&self) -> u64 {
+        match self {
+            CasePrecond::Mg(m) => m.global_len(),
+            CasePrecond::Ilu(m) => m.global_len(),
+        }
+    }
+    fn local_range(&self) -> Range<u64> {
+        match self {
+            CasePrecond::Mg(m) => m.local_range(),
+            CasePrecond::Ilu(m) => m.local_range(),
+        }
+    }
+}
+
+impl Preconditioner<f64> for CasePrecond {
+    type Error = Infallible;
+    fn apply_inv(&mut self, r: &[f64], z: &mut [f64]) -> Result<(), Infallible> {
+        match self {
+            CasePrecond::Mg(m) => m.apply_inv(r, z),
+            CasePrecond::Ilu(m) => m.apply_inv(r, z),
+        }
+    }
+}
+
+/// The problem of a run (either scheme).
+pub enum CaseProblem {
+    /// the 9-point scheme
+    Nine(Box<MongeAmpere9<CaseRhs, FnData<Bdata>>>),
+    /// the wide stencil
+    Wide(Box<MongeAmpereWide<CaseRhs, FnData<Bdata>>>),
+}
+
+/// The Dirichlet data of a case: `u*` on the boundary.
+pub type Bdata = Box<dyn Fn([f64; 2], f64) -> f64 + Send + Sync>;
+
+impl std::fmt::Debug for CaseProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CaseProblem::Nine(p) => p.fmt(f),
+            CaseProblem::Wide(p) => p.fmt(f),
+        }
+    }
+}
+
+fn bdata(e: Exact) -> FnData<Bdata> {
+    FnData(Box::new(move |x, _| e.u(x)))
+}
+
+impl CaseProblem {
+    /// The serial problem of `spec` (validated).
+    pub fn serial(spec: &Spec) -> Result<Self, PdeLocalError> {
+        spec.validate()?;
+        let g = spec.grid()?;
+        let rhs = CaseRhs {
+            exact: spec.exact,
+            eps: spec.eps,
+        };
+        Ok(match spec.scheme {
+            MaScheme::NinePoint => {
+                CaseProblem::Nine(Box::new(MongeAmpere9::serial(g, rhs, bdata(spec.exact))?))
+            }
+            MaScheme::Wide { w } => CaseProblem::Wide(Box::new(MongeAmpereWide::serial(
+                g,
+                w,
+                rhs,
+                bdata(spec.exact),
+            )?)),
+        })
+    }
+
+    /// **Collective**: the distributed problem of `spec` on `decomp`.
+    #[cfg(feature = "lamellar")]
+    pub fn new(
+        team: &std::sync::Arc<lamellar::LamellarTeam>,
+        spec: &Spec,
+        decomp: crate::grid::BoxDecomp<2>,
+    ) -> Result<Self, PdeError<Infallible>> {
+        let mut comm = lamellar_solvers::comm::TeamComm::new(team).map_err(PdeError::Comm)?;
+        let g = lamellar_solvers::error::agree_result(
+            &mut comm,
+            spec.validate()
+                .and_then(|_| spec.grid())
+                .map_err(PdeError::<Infallible>::from),
+        )?;
+        let rhs = CaseRhs {
+            exact: spec.exact,
+            eps: spec.eps,
+        };
+        let o = crate::halo::GridHaloOpts::default();
+        Ok(match spec.scheme {
+            MaScheme::NinePoint => CaseProblem::Nine(Box::new(MongeAmpere9::new(
+                team,
+                g,
+                decomp,
+                rhs,
+                bdata(spec.exact),
+                o,
+            )?)),
+            MaScheme::Wide { w } => CaseProblem::Wide(Box::new(MongeAmpereWide::new(
+                team,
+                g,
+                decomp,
+                w,
+                rhs,
+                bdata(spec.exact),
+                o,
+            )?)),
+        })
+    }
+
+    /// The coordinates of the local points.
+    pub fn coords(&self) -> &[[f64; 2]] {
+        match self {
+            CaseProblem::Nine(p) => p.coords(),
+            CaseProblem::Wide(p) => p.coords(),
+        }
+    }
+
+    /// The layout.
+    pub fn layout(&self) -> &crate::grid::GridLayout<2> {
+        match self {
+            CaseProblem::Nine(p) => p.layout(),
+            CaseProblem::Wide(p) => p.layout(),
+        }
+    }
+
+    fn precond(&mut self) -> Result<CasePrecond, PdeError<Infallible>> {
+        match self {
+            CaseProblem::Nine(p) => Ok(CasePrecond::Mg(
+                p.gmg(&GmgOpts::default(), MgOpts::default())?,
+            )),
+            CaseProblem::Wide(p) => {
+                let blk = p.jacobian_block();
+                Ok(CasePrecond::Ilu(
+                    BlockIlu0::new(&**p, &blk).map_err(pde_error)?,
+                ))
+            }
+        }
+    }
+}
+
+impl DistOperator for CaseProblem {
+    fn global_len(&self) -> u64 {
+        match self {
+            CaseProblem::Nine(p) => p.global_len(),
+            CaseProblem::Wide(p) => p.global_len(),
+        }
+    }
+    fn local_range(&self) -> Range<u64> {
+        match self {
+            CaseProblem::Nine(p) => p.local_range(),
+            CaseProblem::Wide(p) => p.local_range(),
+        }
+    }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        match self {
+            CaseProblem::Nine(p) => p.identity_entries(),
+            CaseProblem::Wide(p) => p.identity_entries(),
+        }
+    }
+}
+
+impl NonlinearProblem<f64> for CaseProblem {
+    type Error = Infallible;
+    fn residual(&mut self, u: &[f64], f: &mut [f64]) -> Result<(), Infallible> {
+        match self {
+            CaseProblem::Nine(p) => p.residual(u, f),
+            CaseProblem::Wide(p) => p.residual(u, f),
+        }
+    }
+    fn linearize(&mut self, u: &[f64]) -> Result<(), Infallible> {
+        match self {
+            CaseProblem::Nine(p) => p.linearize(u),
+            CaseProblem::Wide(p) => p.linearize(u),
+        }
+    }
+    fn apply_jacobian(&mut self, x: &[f64], y: &mut [f64]) -> Result<(), Infallible> {
+        match self {
+            CaseProblem::Nine(p) => p.apply_jacobian(x, y),
+            CaseProblem::Wide(p) => p.apply_jacobian(x, y),
+        }
+    }
+    fn jacobian_diagonal(&self, d: &mut [f64]) -> Option<()> {
+        match self {
+            CaseProblem::Nine(p) => p.jacobian_diagonal(d),
+            CaseProblem::Wide(p) => p.jacobian_diagonal(d),
+        }
+    }
+}
+
+impl ParamProblem<f64> for CaseProblem {
+    fn set_param(&mut self, t: f64) -> Result<(), Infallible> {
+        match self {
+            CaseProblem::Nine(p) => p.set_param(t),
+            CaseProblem::Wide(p) => p.set_param(t),
+        }
+    }
+}
+
+/// **Collective**: solve `spec` on `p` (from [`CaseProblem::serial`] or [`CaseProblem::new`]): the initial guess,
+/// then Newton-Krylov (or the continuation of `ExpRhs`). Returns the report and this PE's block of `u_h`.
+pub fn run<C: Comm + ?Sized>(
+    p: &mut CaseProblem,
+    comm: &mut C,
+    spec: &Spec,
+) -> Result<(CaseReport, Vec<f64>), PdeError<Infallible>> {
+    let oracle = lamellar_solvers::error::agree_result(
+        comm,
+        spec.read_oracle().map_err(PdeError::<Infallible>::from),
+    )?;
+    let n = p.coords().len();
+    let mut v = vec![0.0; n];
+    let gmg = GmgOpts::default();
+    let guess_lin = LinearOpts::new(1e-10, 500);
+    let exp = matches!(spec.exact, Exact::ExpRhs { .. });
+    let Ok(()) = p.set_param(if exp { 0.0 } else { 1.0 });
+    let guess_iters = match p {
+        CaseProblem::Nine(q) => q.initial_guess(comm, &mut v, &gmg, &guess_lin)?,
+        CaseProblem::Wide(q) => q.initial_guess(comm, &mut v, &gmg, &guess_lin)?,
+    };
+    // the absolute floor: rtol times |F| at the initial guess (a continuation step starts close to its solution, so
+    // a purely relative test would ask for rtol times a tiny |F_0|)
+    let mut f0 = vec![0.0; n];
+    let Ok(()) = p.residual(&v, &mut f0);
+    let mut ss = [f0.iter().map(|x| x * x).sum::<f64>()];
+    comm.allreduce_sum(&mut ss).map_err(PdeError::Comm)?;
+    let newton = NewtonOpts::new(spec.rtol, 60)
+        .with_atol(spec.rtol * ss[0].sqrt())
+        .with_inner(LinearOpts::new(spec.inner_rtol, 600).with_restart(40));
+    let to_lin =
+        |e: PdeError<Infallible>| -> lamellar_solvers::linear::LinearError<Infallible, Infallible> {
+            let _ = e;
+            SolverError::InvalidInput("Monge-Ampère: the preconditioner set-up failed")
+        };
+    let (newton_iters, inner_iters, cont_steps) = if exp {
+        let dt = 1.0 / spec.cont_steps as f64;
+        let co = ContinuationOpts::new(0.0, 1.0, dt, newton).with_dt_bounds(dt / 64.0, dt);
+        let o = continuation(
+            p,
+            comm,
+            &mut v,
+            &co,
+            |p| p.precond().map_err(to_lin),
+            None,
+            |_, _, _| Ok(()),
+        )
+        .map_err(pde_error)?;
+        (
+            o.stats.counts.newton_iters,
+            o.stats.counts.inner_iters,
+            o.result.accepted,
+        )
+    } else {
+        let o = newton_krylov(
+            p,
+            comm,
+            &mut v,
+            &newton,
+            |p| p.precond().map_err(to_lin),
+            None,
+            |_, _, _| Ok(()),
+        )
+        .map_err(pde_error)?;
+        (o.result.iters, o.stats.counts.inner_iters.iter().sum(), 0)
+    };
+    // u_h = u_0 + v (no background in these cases) against u*
+    let ex = spec.exact;
+    let mut emax = 0.0f64;
+    let mut umax = 0.0f64;
+    for (&x, &vh) in p.coords().iter().zip(&v) {
+        let us = ex.u(x);
+        emax = emax.max((vh - us).abs());
+        umax = umax.max(us.abs());
+    }
+    let mut m = [emax.to_bits(), umax.to_bits()];
+    comm.allreduce_u64(&mut m, ReduceOp::Max)
+        .map_err(PdeError::Comm)?;
+    let (emax, umax) = (f64::from_bits(m[0]), f64::from_bits(m[1]));
+    let mut r = CaseReport::new("monge_ampere");
+    let g = spec.grid()?;
+    r.value("n", spec.n as f64)
+        .value("h", g.h(0))
+        .value(
+            "w",
+            match spec.scheme {
+                MaScheme::NinePoint => 0.0,
+                MaScheme::Wide { w } => w as f64,
+            },
+        )
+        .value("eps", spec.eps)
+        .value("guess_iters", guess_iters as f64)
+        .value("newton_iters", newton_iters as f64)
+        .value("inner_iters", inner_iters as f64)
+        .value("cont_steps", cont_steps as f64)
+        .value("err_max", emax)
+        .value("err_rel", emax / umax)
+        .value("oracle", if oracle.is_some() { 1.0 } else { 0.0 });
+    if let Some(o) = &oracle
+        && let Some(tol) = o.tol
+    {
+        r.check(
+            "err_vs_oracle_tol",
+            emax / umax,
+            tol,
+            "the oracle's bound on |u_h - φ|_∞ / |φ|_∞",
+        );
+    }
+    Ok((r, v))
+}

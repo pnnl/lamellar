@@ -68,6 +68,11 @@ First release.
   into deterministic counters and timings, collective error agreement.
 - `linalg::tridiag`: `ImplicitQl` (implicit QL / QR with Wilkinson shifts, power-of-two block scaling, stable ordering) behind
   `SymTridiagEigen`.
+- `linear::mg`: the V-cycle driver: `Level` (object-safe: apply, smooth with the pre/post flag, restrict,
+  prolong_add, coarse_len), `Hierarchy`, `Multigrid` (a fixed `Preconditioner`; `MgOpts` pre/post/coarse sweeps and
+  an HPD declaration checked against the levels), `MgCounts`.
+- `linear::BlockIlu0`: ILU(0) of each PE's diagonal block of a `CsrMatrix` (ghost columns dropped, no
+  communication), a fixed `Preconditioner` for GMRES and a smoother for monotone discretizations.
 - `comm`: `Comm`, `SerialComm`, `TeamComm` (feature `lamellar`): the crate's own fixed-order all-reduce by gets, a left
   fold in PE order, with all-gather up to 4096 words and reduce-scatter plus all-gather above; `f64` sum and `u64`
   sum / max / or on the same path; `check_agreement`, `broadcast_u64`, `any_failed`, `any_of`.
@@ -78,7 +83,11 @@ First release.
   `VCHUNK` in the manifest, `LATEST` written last, directory fsync, stale temporary cleanup, shared-directory check,
   collective refusal; `write_blocks` / `load_blocks` for other element types.
   `for_region_map` (an operator that is its own `RegionMap`, such as a grid layout: its identity and regions in one
-  construction).
+  construction). Time runs: `for_time` / `write_time` / `load_time` / `load_time_remap` with `TimeResume`
+  (the identity is the options without `par`, and the times); second-order runs through `write_time2` /
+  `load_time2` / `load_time2_remap`, `(u, v)` as one block of `[S; 2]`. `BlockElem` for arrays `[T; K]` of the
+  scalar element types (tag: the scalar's in the low 32 bits, `K - 1` in the high 32; a scalar is `K = 1`, so older
+  checkpoints read unchanged). `BlockElem` no longer requires `Default`.
 - `modp` (feature `modp`): block Wiedemann with `BmMethod::Iterative` and `BmMethod::DivideAndConquer` (PM-basis with
   schoolbook, Karatsuba and three-prime NTT polynomial-matrix products; bitwise equal to the iterative generator),
   `MatrixGenerator::popov` (column Popov form), `matrix_id_dist` (the distributed `MatrixId`, equal to `matrix_id`

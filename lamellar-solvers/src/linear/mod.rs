@@ -15,7 +15,7 @@
 //! # Solvers
 //!
 //! [`cg`], [`cocg`], [`gmres`], [`fgmres`] and [`bicgstab`] (or a reusable [`LinearSolver`] workspace) solve `A x = b` from the initial guess
-//! in `x`, with a [`Preconditioner`] `M` ([`Identity`], [`Jacobi`]). They stop when `||r|| <= max(rtol ||b||, atol)`
+//! in `x`, with a [`Preconditioner`] `M` ([`Identity`], [`Jacobi`], [`BlockIlu0`], [`mg::Multigrid`]). They stop when `||r|| <= max(rtol ||b||, atol)`
 //! (`r` the recurrence residual; GMRES: the Arnoldi estimate, confirmed by the true residual at a restart).
 //!
 //! | Method | Needs | Vectors held (local length, besides `b` and `x`) | Reductions per iteration |
@@ -42,10 +42,13 @@
 
 #![forbid(unsafe_code)]
 
+mod ilu;
 mod methods;
+pub mod mg;
 mod precond;
 mod solve;
 
+pub use ilu::BlockIlu0;
 pub use precond::{Identity, Jacobi, Preconditioner};
 pub use solve::{
     CgVariant, Converged, LinearCounts, LinearOpts, LinearSolver, LinearStats, LinearTimings,

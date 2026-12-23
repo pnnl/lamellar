@@ -2,7 +2,7 @@
 //! line on PE 0, and `DIGEST` lines (bit-pattern hashes of results) that a driver script compares across backends.
 //!
 //! ```text
-//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
+//! pde-dist [all DIR | stencil | solvers | tdse | ckpt DIR | agree | wave | halo-fail | mg | ma | restart DIR write|resume] -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
 // `ensure!(x <= bound)` negates the comparison on purpose: a NaN must fail the check. The expansion of
@@ -859,10 +859,14 @@ fn restart_spec() -> (Spec<3>, KrylovOpts) {
 /// the redistributing path. Returns the gathered result (root), how it started, and the PE count it came from.
 fn rs_run(
     cx: &mut Ctx,
+    kind: &str,
     dec: &BoxDecomp<3>,
     dir: &Path,
     stop_after: Option<u64>,
 ) -> Result<(Option<Vec<c64>>, &'static str, usize), String> {
+    if kind == "cn" {
+        return rs_run_cn(cx, dec, dir, stop_after);
+    }
     let (sp, kopts) = restart_spec();
     let g = sp.grid().map_err(e2s)?;
     let times = sp.times();
@@ -915,6 +919,77 @@ fn rs_run(
     Ok((gathered, how, from))
 }
 
+/// The CN leg of the restart case: Crank-Nicolson (`dt = T / 40`, inner rtol 1e-12) on the same grid through
+/// `Checkpointer::for_time` / `write_time` / `load_time_remap`, a checkpoint every 5 steps.
+fn rs_run_cn(
+    cx: &mut Ctx,
+    dec: &BoxDecomp<3>,
+    dir: &Path,
+    stop_after: Option<u64>,
+) -> Result<(Option<Vec<c64>>, &'static str, usize), String> {
+    use lamellar_solvers::checkpoint::TimeResume;
+    use lamellar_solvers::time::{Integrator, UnitaryProblem};
+    let (sp, _) = restart_spec();
+    let g = sp.grid().map_err(e2s)?;
+    let times = sp.times();
+    let h = Schrodinger::new(
+        &cx.team,
+        g,
+        dec.clone(),
+        sp.order,
+        sp.potential(),
+        GridHaloOpts::default(),
+    )
+    .map_err(e2s)?;
+    let lay = h.layout().clone();
+    let opts = TimeOpts::crank_nicolson(sp.t_end / 40.0).with_inner(LinearOpts::new(1e-12, 300));
+    let cfg = CheckpointConfig::new(dir, 0x1d).with_sync(false);
+    let mut ck = Checkpointer::for_time(&mut cx.comm, cfg, &lay, &opts, &times).map_err(e2s)?;
+    let mut psi = vec![c64::new(0.0, 0.0); lay.local_len()];
+    let (start, how, from) = match ck
+        .load_time_remap(&mut cx.comm, &lay, &mut psi)
+        .map_err(e2s)?
+    {
+        TimeResume::Resumed { start, .. } => (Some(start), "resumed", cx.np),
+        TimeResume::Remapped { start, from_np, .. } => (Some(start), "remapped", from_np),
+        _ => {
+            fill_exact(&lay, &sp, 0.0, &mut psi).map_err(e2s)?;
+            (None, "fresh", cx.np)
+        }
+    };
+    let mut prob = UnitaryProblem::new(h);
+    let mut integ = Integrator::<c64>::new(opts, lay.local_len()).map_err(e2s)?;
+    let mut m =
+        Jacobi::new_agreed(&mut cx.comm, &integ.theta_system(prob.generator())).map_err(e2s)?;
+    let mut written = 0u64;
+    let res = integ.run_resumable(
+        &mut prob,
+        &mut m,
+        &mut cx.comm,
+        &mut psi,
+        &times,
+        start,
+        |_, _, _, _| Ok(()),
+        |_, comm, at| {
+            if at.cursor.step % 5 == 0 {
+                ck.write_time(comm, &at, None)?;
+                written += 1;
+                if stop_after == Some(written) {
+                    return Err("killed after a checkpoint".into());
+                }
+            }
+            Ok(())
+        },
+    );
+    match (res, stop_after) {
+        (Ok(_), None) => {}
+        (Err(SolverError::Callback(_)), Some(_)) => return Ok((None, how, from)),
+        (r, _) => return Err(format!("unexpected result {:?}", r.err())),
+    }
+    let gathered = gather_grid(&mut cx.comm, &lay, &psi).map_err(e2s)?;
+    Ok((gathered, how, from))
+}
+
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     std::fs::create_dir_all(to)?;
     for e in std::fs::read_dir(from)? {
@@ -940,18 +1015,49 @@ fn restart(cx: &mut Ctx, dir: &Path, mode: &str) -> R {
     let (sp, kopts) = restart_spec();
     let g = sp.grid().map_err(e2s)?;
     let dec = BoxDecomp::balanced(&g, cx.np, 1).map_err(e2s)?;
-    let refp = dir.join("ref.bin");
     let tier2 = 1e3 * kopts.tol;
+    for kind in ["lanczos", "cn"] {
+        // the Lanczos leg keeps the original names; the CN leg (time checkpoints) is suffixed
+        let sfx = if kind == "cn" { "-cn" } else { "" };
+        let refp = dir.join(format!("ref{sfx}.bin"));
+        let full_d = dir.join(format!("full{sfx}"));
+        let kill_d = dir.join(format!("kill{sfx}"));
+        restart_leg(
+            cx, kind, &dec, &g, dir, mode, &refp, &full_d, &kill_d, tier2,
+        )?;
+    }
+    Ok(())
+}
+
+/// One leg of [`restart`] (`kind`: `lanczos` or `cn`).
+#[allow(clippy::too_many_arguments)]
+fn restart_leg(
+    cx: &mut Ctx,
+    kind: &str,
+    dec: &BoxDecomp<3>,
+    g: &Grid<3>,
+    dir: &Path,
+    mode: &str,
+    refp: &Path,
+    full_d: &Path,
+    kill_d: &Path,
+    tier2: f64,
+) -> R {
+    let label = if kind == "cn" {
+        "restart-cn"
+    } else {
+        "restart"
+    };
     match mode {
         "write" => {
             if cx.me == 0 {
-                let _ = std::fs::remove_dir_all(dir.join("full"));
-                let _ = std::fs::remove_dir_all(dir.join("kill"));
+                let _ = std::fs::remove_dir_all(full_d);
+                let _ = std::fs::remove_dir_all(kill_d);
                 let _ = std::fs::create_dir_all(dir);
             }
             cx.agree(Ok(()))?;
-            let (full, _, _) = rs_run(cx, &dec, &dir.join("full"), None)?;
-            let (_, how, _) = rs_run(cx, &dec, &dir.join("kill"), Some(2))?;
+            let (full, _, _) = rs_run(cx, kind, dec, full_d, None)?;
+            let (_, how, _) = rs_run(cx, kind, dec, kill_d, Some(2))?;
             ensure!(how == "fresh", "the killed run started {how}");
             let np = cx.np;
             on_root(cx, || {
@@ -963,42 +1069,46 @@ fn restart(cx: &mut Ctx, dir: &Path, mode: &str) -> R {
                     bytes.extend_from_slice(&v.re.to_le_bytes());
                     bytes.extend_from_slice(&v.im.to_le_bytes());
                 }
-                std::fs::write(&refp, bytes).map_err(e2s)?;
+                std::fs::write(refp, bytes).map_err(e2s)?;
                 println!(
-                    "  restart: wrote the reference and a run killed after 2 checkpoints at P={} {:?}",
+                    "  {label}: wrote the reference and a run killed after 2 checkpoints at P={} {:?}",
                     np, dec.pes
                 );
                 Ok(())
             })?;
             if let Some(a) = &full {
-                cx.digest("restart-ref", digest(a));
+                cx.digest(&format!("{label}-ref"), digest(a));
             }
             if cx.me == 0 {
-                let _ = std::fs::remove_dir_all(dir.join("full"));
+                let _ = std::fs::remove_dir_all(full_d);
             }
             Ok(())
         }
         "resume" => {
             let mut cases = vec![dec.clone()];
-            if let Some(od) = decomps(&g, cx.np, 1).into_iter().find(|d| *d != dec) {
+            if let Some(od) = decomps(g, cx.np, 1).into_iter().find(|d| d != dec) {
                 cases.push(od);
             }
             for (ci, d) in cases.iter().enumerate() {
-                let rdir = dir.join(format!("resume-{}-{ci}", cx.np));
+                let rdir = dir.join(format!(
+                    "resume{sfx}-{}-{ci}",
+                    cx.np,
+                    sfx = if kind == "cn" { "-cn" } else { "" }
+                ));
                 let r = if cx.me == 0 {
                     let _ = std::fs::remove_dir_all(&rdir);
-                    copy_dir(&dir.join("kill"), &rdir).map_err(e2s)
+                    copy_dir(kill_d, &rdir).map_err(e2s)
                 } else {
                     Ok(())
                 };
                 cx.agree(r)?;
-                let (got, how, from) = rs_run(cx, d, &rdir, None)?;
+                let (got, how, from) = rs_run(cx, kind, d, &rdir, None)?;
                 let np = cx.np;
                 on_root(cx, || {
                     let Some(b) = &got else {
                         return Err("gather".into());
                     };
-                    let bytes = std::fs::read(&refp).map_err(e2s)?;
+                    let bytes = std::fs::read(refp).map_err(e2s)?;
                     let a: Vec<c64> = bytes
                         .as_chunks::<16>()
                         .0
@@ -1019,7 +1129,7 @@ fn restart(cx: &mut Ctx, dir: &Path, mode: &str) -> R {
                     let diff = rel_diff(&mut SerialComm, b, &a).map_err(e2s)?;
                     let bitwise = digest(&a) == digest(b);
                     println!(
-                        "  restart: P=4 -> P={np} {:?}: {how} from P={from}, rel diff {diff:.3e} (tier 2 bound {tier2:e}), bitwise {bitwise}",
+                        "  {label}: P=4 -> P={np} {:?}: {how} from P={from}, rel diff {diff:.3e} (tier 2 bound {tier2:e}), bitwise {bitwise}",
                         d.pes
                     );
                     if how == "resumed" {
@@ -1098,6 +1208,250 @@ fn wave(cx: &mut Ctx) -> R {
                     &format!("wave-{n}-{order:?}-{scheme:?}")
                         .replace([' ', '{', '}', ':', ','], ""),
                     digest(a),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ multigrid
+
+/// The `-Δ_h` (FD2, zero Dirichlet) level operator of `g`: serial, or distributed under `dec`.
+fn mg_op<const D: usize>(
+    team: Option<&Arc<LamellarTeam>>,
+    g: &Grid<D>,
+    dec: &BoxDecomp<D>,
+) -> Result<lamellar_pde::mg::LevelOp, lamellar_pde::error::PdeError<std::convert::Infallible>> {
+    let lap = Laplacian::fd2(g);
+    Ok(match team {
+        Some(t) => Box::new(Shifted::new(
+            StencilOperator::new(
+                t,
+                g.clone(),
+                dec.clone(),
+                lap,
+                Homogeneous,
+                GridHaloOpts::default(),
+            )?,
+            -1.0,
+            0.0,
+        )),
+        None => Box::new(Shifted::new(
+            StencilOperator::serial(g.clone(), lap, Homogeneous)?,
+            -1.0,
+            0.0,
+        )),
+    })
+}
+
+/// `cycles` V-cycles of `mg` on `a x = b` from 0 (x += M^-1 (b - A x)); returns x and the residual norms
+/// (local sums of squares are reduced with `comm`).
+fn mg_cycles<C: lamellar_solvers::comm::Comm>(
+    a: &mut lamellar_pde::mg::LevelOp,
+    mg: &mut lamellar_solvers::linear::mg::Multigrid<f64, std::convert::Infallible>,
+    comm: &mut C,
+    b: &[f64],
+    cycles: usize,
+) -> Result<(Vec<f64>, Vec<f64>), String> {
+    use lamellar_solvers::linear::Preconditioner;
+    let n = b.len();
+    let (mut x, mut r, mut z) = (vec![0.0; n], b.to_vec(), vec![0.0; n]);
+    let mut norms = Vec::new();
+    for c in 0..=cycles {
+        let mut ss = [r.iter().map(|v| v * v).sum::<f64>()];
+        comm.allreduce_sum(&mut ss).map_err(e2s)?;
+        norms.push(ss[0].sqrt());
+        if c == cycles {
+            break;
+        }
+        mg.apply_inv(&r, &mut z).map_err(e2s)?;
+        x.iter_mut().zip(&z).for_each(|(a, b)| *a += b);
+        a.apply(&x, &mut r).map_err(e2s)?;
+        r.iter_mut().zip(b).for_each(|(r, b)| *r = b - *r);
+    }
+    Ok((x, norms))
+}
+
+/// Geometric multigrid, distributed: Poisson `-Δ_h u = f` (FD2) on 31^3 under every decomposition of this PE count.
+/// Four red-black V(2,2) cycles: the gathered iterate equals bitwise that of the serial hierarchy with the same
+/// number of levels (the cycle has no reductions; coarsening stops earlier on more PEs), and the residual contracts
+/// by `< 0.2` per cycle. PCG with the damped-Jacobi cycle reaches 1e-10 in at most 12 iterations (with at least 3
+/// levels; more PEs than the grid can coarsen under leave fewer until coarse levels are agglomerated) and agrees
+/// with the serial PCG to the tier-2 bound 1e-7 relative (`c tol`, `c = 1e3`).
+fn mg(cx: &mut Ctx) -> R {
+    use lamellar_pde::mg::{GmgOpts, Smoother, hierarchy, serial_hierarchy};
+    use lamellar_solvers::linear::cg;
+    use lamellar_solvers::linear::mg::{MgOpts, Multigrid};
+    let g = Grid::<3>::cube(31, 0.0, 1.0, Boundary::Dirichlet).map_err(e2s)?;
+    let cycles = 4;
+    for dec in decomps(&g, cx.np, 1) {
+        for (smoother, hpd) in [
+            (Smoother::RedBlack, false),
+            (Smoother::Jacobi { omega: 0.8 }, true),
+        ] {
+            let opts = GmgOpts::default().with_smoother(smoother).with_spd(hpd);
+            let team = cx.team.clone();
+            let h = hierarchy(&cx.team, &g, &dec, &opts, |g, d| mg_op(Some(&team), g, d))
+                .map_err(e2s)?;
+            let levels = h.len();
+            let mut m = Multigrid::new(h, MgOpts::default().with_hpd(hpd)).map_err(e2s)?;
+            let mut a = mg_op(Some(&team), &g, &dec).map_err(e2s)?;
+            let lay = GridLayout::new(&g, &dec, cx.me).map_err(e2s)?;
+            let mut b = vec![0.0; lay.local_len()];
+            field::fill_indexed(&lay, &mut b, |k, _| seed::normal(17, 0, k)).map_err(e2s)?;
+            let (x, its) = if hpd {
+                let mut x = vec![0.0; b.len()];
+                let o = cg(
+                    &mut *a,
+                    &mut m,
+                    &mut cx.comm,
+                    &b,
+                    &mut x,
+                    &LinearOpts::new(1e-10, 100),
+                )
+                .map_err(e2s)?;
+                (x, vec![o.stats.counts.iters as f64])
+            } else {
+                mg_cycles(&mut a, &mut m, &mut cx.comm, &b, cycles)?
+            };
+            let gx = gather_grid(&mut cx.comm, &lay, &x).map_err(e2s)?;
+            let gb = gather_grid(&mut cx.comm, &lay, &b).map_err(e2s)?;
+            on_root(cx, || {
+                let (Some(x), Some(b)) = (&gx, &gb) else {
+                    return Err("gather".into());
+                };
+                let dec1 = BoxDecomp::new([1; 3]);
+                // the same levels as the distributed hierarchy (its coarsening may stop earlier)
+                let sopts = opts.clone().with_max_levels(levels);
+                let hs = serial_hierarchy(&g, &sopts, |g, _| {
+                    mg_op(None, g, &dec1)
+                        .map_err(|_| lamellar_pde::error::PdeLocalError::Invalid("serial level"))
+                })
+                .map_err(e2s)?;
+                let mut ms = Multigrid::new(hs, MgOpts::default().with_hpd(hpd)).map_err(e2s)?;
+                let mut a1 = mg_op(None, &g, &dec1).map_err(e2s)?;
+                if hpd {
+                    let mut xs = vec![0.0; b.len()];
+                    let o = cg(
+                        &mut *a1,
+                        &mut ms,
+                        &mut SerialComm,
+                        b,
+                        &mut xs,
+                        &LinearOpts::new(1e-10, 100),
+                    )
+                    .map_err(e2s)?;
+                    let d = rel_diff(&mut SerialComm, x, &xs).map_err(e2s)?;
+                    println!(
+                        "  mg 31^3 pes {:?} {levels} levels Jacobi PCG: {} iterations (serial {}), vs serial rel diff {d:.3e}",
+                        dec.pes, its[0], o.stats.counts.iters
+                    );
+                    // the iteration bound needs a real hierarchy: on many PEs the 31^3 grid stops coarsening early
+                    // (one level at 16 x 2 x 1) until coarse levels are agglomerated
+                    ensure!(levels < 3 || its[0] <= 12.0, "PCG: {} iterations", its[0]);
+                    ensure!(d <= 1e-7, "PCG: distributed vs serial {d:e}");
+                } else {
+                    let (xs, _) = mg_cycles(&mut a1, &mut ms, &mut SerialComm, b, cycles)?;
+                    let f = (its[cycles] / its[0]).powf(1.0 / cycles as f64);
+                    let bitwise = digest(x) == digest(&xs);
+                    println!(
+                        "  mg 31^3 pes {:?} {levels} levels red-black V(2,2): factor {f:.3} bitwise {bitwise}",
+                        dec.pes
+                    );
+                    ensure!(f < 0.2, "V-cycle factor {f}");
+                    ensure!(bitwise, "V-cycle: distributed differs from serial");
+                }
+                Ok(())
+            })?;
+            if !hpd && let Some(x) = &gx {
+                cx.digest(
+                    &format!(
+                        "mg-31-redblack-{}",
+                        dec.pes.map(|p| p.to_string()).join("x")
+                    ),
+                    digest(x),
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+// ------------------------------------------------------------------------------------------------ Monge-Ampère
+
+/// Case 2, distributed, under every decomposition of this PE count (boxes at least 2 wide): the residual and the
+/// Jacobian product of `MongeAmpere9` and `MongeAmpereWide { w: 2 }` at a seeded iterate equal the serial ones
+/// bitwise (pointwise arithmetic after one halo exchange), and the solved cases (9-point `Smooth`, wide `Degenerate`,
+/// n = 31) agree with the serial solves (Newton to 1e-10; the inner solves' reductions differ, and `BlockIlu0` drops
+/// the couplings between PEs, so this is tier 2): to 1e-7 relative for the 9-point case and 1e-6 for the
+/// degenerate one, whose Jacobian is nearly singular where `f = 0`.
+fn ma(cx: &mut Ctx) -> R {
+    use lamellar_pde::cases::monge_ampere::{CaseProblem, Exact, MaScheme, Spec, run};
+    use lamellar_solvers::nonlinear::NonlinearProblem;
+    for (exact, scheme) in [
+        (Exact::Smooth, MaScheme::NinePoint),
+        (Exact::Degenerate, MaScheme::Wide { w: 2 }),
+    ] {
+        let sp = Spec::new(31, exact, scheme);
+        let g = sp.grid().map_err(e2s)?;
+        for dec in decomps(&g, cx.np, 2) {
+            let mut p = CaseProblem::new(&cx.team, &sp, dec.clone()).map_err(e2s)?;
+            let lay = p.layout().clone();
+            let mut v = vec![0.0; lay.local_len()];
+            field::fill_indexed(&lay, &mut v, |k, x| {
+                exact.u(x) + 1e-3 * seed::normal(5, 0, k)
+            })
+            .map_err(e2s)?;
+            let mut f = vec![0.0; v.len()];
+            let Ok(()) = p.residual(&v, &mut f);
+            let Ok(()) = p.linearize(&v);
+            let mut jv = vec![0.0; v.len()];
+            let Ok(()) = p.apply_jacobian(&f, &mut jv);
+            let (rep, u) = run(&mut p, &mut cx.comm, &sp).map_err(e2s)?;
+            let gv = gather_grid(&mut cx.comm, &lay, &v).map_err(e2s)?;
+            let gf = gather_grid(&mut cx.comm, &lay, &f).map_err(e2s)?;
+            let gj = gather_grid(&mut cx.comm, &lay, &jv).map_err(e2s)?;
+            let gu = gather_grid(&mut cx.comm, &lay, &u).map_err(e2s)?;
+            on_root(cx, || {
+                let (Some(v), Some(f), Some(jv), Some(u)) = (&gv, &gf, &gj, &gu) else {
+                    return Err("gather".into());
+                };
+                let mut q = CaseProblem::serial(&sp).map_err(e2s)?;
+                let mut fs = vec![0.0; v.len()];
+                let Ok(()) = q.residual(v, &mut fs);
+                let Ok(()) = q.linearize(v);
+                let mut js = vec![0.0; v.len()];
+                let Ok(()) = q.apply_jacobian(&fs, &mut js);
+                let (_, us) = run(&mut q, &mut SerialComm, &sp).map_err(e2s)?;
+                let d = rel_diff(&mut SerialComm, u, &us).map_err(e2s)?;
+                let (bf, bj) = (digest(f) == digest(&fs), digest(jv) == digest(&js));
+                println!(
+                    "  ma {exact:?} {scheme:?} pes {:?}: residual bitwise {bf}, Jacobian bitwise {bj}, solve vs serial rel diff {d:.3e} {}",
+                    dec.pes,
+                    rep.to_json()
+                );
+                ensure!(bf && bj, "residual or Jacobian differs from serial");
+                // 9-point: tier 2 (1e3 rtol); wide Degenerate: f = 0 on a disc leaves the Jacobian nearly singular
+                // there, so the solution differences are about 1e3 times larger (1.9e-8 to 1.8e-7 observed)
+                let bound = if scheme == MaScheme::NinePoint {
+                    1e-7
+                } else {
+                    1e-6
+                };
+                ensure!(
+                    d <= bound,
+                    "solve: distributed vs serial {d:e} (bound {bound:e})"
+                );
+                Ok(())
+            })?;
+            if let Some(f) = &gf {
+                cx.digest(
+                    &format!(
+                        "ma-31-{exact:?}-residual-{}",
+                        dec.pes.map(|p| p.to_string()).join("x")
+                    ),
+                    digest(f),
                 );
             }
         }
@@ -1302,6 +1656,8 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "agree" => agree(cx),
         "wave" => wave(cx),
         "halo-fail" => halo_fail(cx),
+        "mg" => mg(cx),
+        "ma" => ma(cx),
         "restart" => restart(cx, &dir, rest.get(1).map(String::as_str).unwrap_or("")),
         _ => Err(format!("unknown subcommand {cmd}")),
     }
@@ -1331,6 +1687,8 @@ fn main() {
                 "agree",
                 "wave",
                 "halo-fail",
+                "mg",
+                "ma",
             ]
             .map(String::from)
             .to_vec(),

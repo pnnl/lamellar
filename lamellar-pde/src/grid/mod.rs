@@ -208,12 +208,42 @@ impl<const D: usize> IndexBox<D> {
 pub struct BoxDecomp<const D: usize> {
     /// PEs per dimension
     pub pes: [usize; D],
+    /// explicit slab boundaries per dimension (`pes[d] + 1` increasing values from 0 to `n[d]`); `None`: the even
+    /// split (the first `n % p` slabs one point longer)
+    splits: Option<[Vec<u64>; D]>,
 }
 
 impl<const D: usize> BoxDecomp<D> {
     /// The decomposition with `pes[d]` slabs in dimension `d`.
     pub fn new(pes: [usize; D]) -> Self {
-        Self { pes }
+        Self { pes, splits: None }
+    }
+
+    /// The decomposition with the slab boundaries `splits[d]` (`pes[d] = splits[d].len() - 1`; checked against the
+    /// grid by [`GridLayout::new`]: from 0 to `n[d]`, strictly increasing). Used by the multigrid coarsening, whose
+    /// coarse boxes follow the fine ones ([`crate::mg::coarsen`]).
+    pub fn from_splits(splits: [Vec<u64>; D]) -> Self {
+        Self {
+            pes: std::array::from_fn(|d| splits[d].len().saturating_sub(1)),
+            splits: Some(splits),
+        }
+    }
+
+    /// The slab boundaries of this decomposition on `grid`, per dimension (`pes[d] + 1` values).
+    pub fn splits_on(&self, grid: &Grid<D>) -> [Vec<u64>; D] {
+        match &self.splits {
+            Some(s) => s.clone(),
+            None => std::array::from_fn(|d| {
+                let (n, p) = (grid.n[d], self.pes[d] as u64);
+                let (q, r) = (n / p.max(1), n % p.max(1));
+                (0..=p).map(|k| k * q + k.min(r)).collect()
+            }),
+        }
+    }
+
+    /// Whether the slab boundaries are explicit ([`Self::from_splits`]).
+    pub fn has_explicit_splits(&self) -> bool {
+        self.splits.is_some()
     }
 
     /// Number of PEs.
@@ -227,7 +257,7 @@ impl<const D: usize> BoxDecomp<D> {
         if D > 0 {
             pes[0] = np;
         }
-        Self { pes }
+        Self::new(pes)
     }
 
     /// Pencils along `axis` (`pes[axis] = 1`), the other dimensions split as evenly as possible.
@@ -245,7 +275,7 @@ impl<const D: usize> BoxDecomp<D> {
                 best = Some(f);
             }
         }
-        best.map(|pes| Self { pes })
+        best.map(Self::new)
             .ok_or(PdeLocalError::Invalid("no pencil decomposition"))
     }
 
@@ -276,7 +306,7 @@ impl<const D: usize> BoxDecomp<D> {
                 best = Some((f, surf));
             }
         }
-        best.map(|(pes, _)| Self { pes })
+        best.map(|(pes, _)| Self::new(pes))
             .ok_or(PdeLocalError::Invalid(
                 "no decomposition with boxes at least `width` wide",
             ))
@@ -346,11 +376,18 @@ impl<const D: usize> GridLayout<D> {
                 "every dimension needs 1 <= pes[d] <= n[d] (no empty boxes)",
             ));
         }
-        let splits: [Vec<u64>; D] = std::array::from_fn(|d| {
-            let (n, p) = (grid.n[d], decomp.pes[d] as u64);
-            let (q, r) = (n / p, n % p);
-            (0..=p).map(|k| k * q + k.min(r)).collect()
-        });
+        let splits = decomp.splits_on(grid);
+        if (0..D).any(|d| {
+            let s = &splits[d];
+            s.len() != decomp.pes[d] + 1
+                || s.first() != Some(&0)
+                || s.last() != Some(&grid.n[d])
+                || s.windows(2).any(|w| w[0] >= w[1])
+        }) {
+            return Err(PdeLocalError::Invalid(
+                "slab boundaries must increase from 0 to n[d] (no empty boxes)",
+            ));
+        }
         let coords_of = |p: usize| -> [usize; D] {
             let mut c = [0usize; D];
             let mut rem = p;
@@ -553,12 +590,12 @@ impl<const D: usize> GridLayout<D> {
     }
 
     /// The checkpoint identity entries (keys `grid_*`): `n`, `lo`, `hi` (hex bit patterns), `bc`, `centring` and
-    /// the decomposition `pes`. A resumed checkpoint must match all of them (the decomposition decides the
-    /// grid-to-index map, so a mismatch is never silently accepted).
+    /// the decomposition `pes` (and `splits` when explicit). A resumed checkpoint must match all of them (the
+    /// decomposition decides the grid-to-index map, so a mismatch is never silently accepted).
     pub fn identity(&self) -> Vec<(String, String)> {
         let join = |v: Vec<String>| v.join(",");
         let g = &self.grid;
-        vec![
+        let mut v: Vec<(String, String)> = vec![
             ("grid_d".into(), D.to_string()),
             (
                 "grid_n".into(),
@@ -602,7 +639,18 @@ impl<const D: usize> GridLayout<D> {
                 "grid_pes".into(),
                 join(self.decomp.pes.iter().map(|x| x.to_string()).collect()),
             ),
-        ]
+        ];
+        if self.decomp.has_explicit_splits() {
+            v.push((
+                "grid_splits".into(),
+                self.splits
+                    .iter()
+                    .map(|s| join(s.iter().map(|x| x.to_string()).collect()))
+                    .collect::<Vec<_>>()
+                    .join(";"),
+            ));
+        }
+        v
     }
 }
 
@@ -619,7 +667,7 @@ impl<const D: usize> lamellar_solvers::checkpoint::RegionMap for GridLayout<D> {
         b.lo.iter().chain(b.hi.iter()).copied().collect()
     }
     fn decomposition_keys(&self) -> Vec<String> {
-        vec!["grid_pes".into()]
+        vec!["grid_pes".into(), "grid_splits".into()]
     }
     fn plan(
         &self,

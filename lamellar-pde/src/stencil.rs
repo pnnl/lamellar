@@ -219,6 +219,12 @@ impl<S: Scalar, const D: usize> Variable<S, D> {
     pub fn offsets(&self) -> &[[i8; D]] {
         &self.offsets
     }
+    /// The weights, point-major: point `k` of the box (lexicographic) holds `offsets().len()` weights from
+    /// `k * offsets().len()`, in the order of the offsets. Writing them changes the stencil in place (a Jacobian
+    /// relinearized at a new iterate, without rebuilding its operator or halo).
+    pub fn weights_mut(&mut self) -> &mut [S] {
+        &mut self.w
+    }
 }
 
 impl<S: Scalar, const D: usize> Stencil<S, D> for Variable<S, D> {
@@ -670,6 +676,11 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
         &self.stencil
     }
 
+    /// The stencil, mutably (crate-internal: its width, reach and box must not change).
+    pub(crate) fn stencil_mut(&mut self) -> &mut St {
+        &mut self.stencil
+    }
+
     /// The halo counters of the `cols`-column halo, if it exists (distributed operators).
     #[cfg(feature = "lamellar")]
     pub fn halo_stats(&self, cols: usize) -> Option<&crate::halo::HaloStats> {
@@ -679,6 +690,83 @@ impl<S: Scalar, St: Stencil<S, D>, B: BoundaryData<S, D>, const D: usize>
             .iter()
             .find(|h| h.cols() == cols)
             .map(|h| h.stats())
+    }
+
+    /// This PE's diagonal block of the linear part in CSR, for [`BlockIlu0`](lamellar_solvers::linear::BlockIlu0):
+    /// row and column `k` are local point `k` (lexicographic in the box), columns sorted. Couplings to other PEs'
+    /// points are dropped; a periodic wrap onto this PE's own box is kept, and the Dirichlet reflection terms are
+    /// included as in [`LinearOperator::diagonal`]. Exact zeros are dropped except on the diagonal (every row
+    /// holds its diagonal). Each entry is the stencil evaluated on a unit vector, so `(block x)_k` and
+    /// `(A x)_k` (with zero ghosts) agree to rounding (the summation order differs). Local.
+    pub fn local_block(&self) -> lamellar_solvers::sparse::CsrMatrix<S> {
+        let ext = self.layout.extent();
+        let origin = self.layout.local_box().lo;
+        let sd = crate::grid::field::strides(ext);
+        let geo = &self.geo;
+        let zero = |_: [isize; D]| S::zero();
+        // the local index of point j if it is on this PE (periodic dimensions wrapped)
+        let col = |j: [isize; D]| -> Option<usize> {
+            let g = geo.wrapped_global(j);
+            let mut k = 0usize;
+            for d in 0..D {
+                let l = g[d] - geo.lo[d];
+                if l < 0 || l >= geo.ext[d] {
+                    return None;
+                }
+                k += l as usize * sd[d];
+            }
+            Some(k)
+        };
+        let n = self.layout.local_len();
+        let mut indptr = Vec::with_capacity(n + 1);
+        let mut indices = Vec::new();
+        let mut vals = Vec::new();
+        indptr.push(0u64);
+        let mut k = 0usize;
+        for_each_index([0; D], ext, |i| {
+            let ii: [isize; D] = std::array::from_fn(|d| i[d] as isize);
+            let gi: [usize; D] = std::array::from_fn(|d| origin[d] as usize + i[d]);
+            let touched = std::cell::RefCell::new(vec![k]);
+            let rec = |j: [isize; D]| {
+                if let Some(c) = col(j) {
+                    touched.borrow_mut().push(c);
+                }
+                S::zero()
+            };
+            let _ = self.stencil.point(gi, |off| {
+                let j: [isize; D] = std::array::from_fn(|d| ii[d] + off[d]);
+                resolve(geo, j, &rec, &zero, false)
+            });
+            let mut cols = touched.into_inner();
+            cols.sort_unstable();
+            cols.dedup();
+            for c in cols {
+                let unit = |j: [isize; D]| {
+                    if col(j) == Some(c) {
+                        S::one()
+                    } else {
+                        S::zero()
+                    }
+                };
+                let v = self.stencil.point(gi, |off| {
+                    let j: [isize; D] = std::array::from_fn(|d| ii[d] + off[d]);
+                    resolve(geo, j, &unit, &zero, false)
+                });
+                if c == k || v.abs2() > 0.0 {
+                    indices.push(c as u32);
+                    vals.push(v);
+                }
+            }
+            indptr.push(indices.len() as u64);
+            k += 1;
+        });
+        lamellar_solvers::sparse::CsrMatrix {
+            nrows: n,
+            ncols: n,
+            indptr,
+            indices,
+            vals,
+        }
     }
 
     /// The boundary value at local point `j` at time `t`.

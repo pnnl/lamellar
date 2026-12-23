@@ -25,6 +25,7 @@ pub mod grid;
 #[cfg(feature = "lamellar")]
 pub mod halo;
 mod kernels;
+pub mod mg;
 pub mod prelude;
 pub mod report;
 pub mod stencil;

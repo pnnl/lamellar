@@ -33,5 +33,9 @@ name = "cn_bench"
 path = "src/cn_bench.rs"
 
 [[bin]]
+name = "wave_bench"
+path = "src/wave_bench.rs"
+
+[[bin]]
 name = "poisson_smoke"
 path = "src/poisson_smoke.rs"
