@@ -3501,17 +3501,23 @@ impl OptOfi {
         })
     }
 
-    /// LI-14: elements per staged piece for an unregistered local buffer of `len` `T`s, when the buffer is too big for
-    /// one pooled staging block: `Some(n)` with `n * size_of::<T>() <= LAMELLAR_RDMA_STAGING_MAX` and `n < len`.
-    /// `None`: stage it whole as before (it fits one block, staging is off, or one `T` is bigger than a block).
-    pub(crate) fn staging_piece_elems<T>(self: &Arc<OptOfi>, len: usize) -> Option<usize> {
+    /// LI-14: how an unregistered local buffer of `len` `T`s is staged in pieces when it is too big for one pooled
+    /// staging block (more than `LAMELLAR_RDMA_STAGING_MAX` bytes): `Some((n, w))`, `n` elements per piece (at most
+    /// `LAMELLAR_RDMA_STAGING_PIECE` bytes, LI14-PIECE1) and `w` pieces in flight. `None`: stage it whole as before
+    /// (it fits one block, staging is off, or one `T` is bigger than a block).
+    pub(crate) fn staging_piece_plan<T>(self: &Arc<OptOfi>, len: usize) -> Option<(usize, usize)> {
         let elem = std::mem::size_of::<T>();
         if elem == 0 || std::mem::align_of::<T>() > crate::lamellae::comm::staging::BLOCK_ALIGN {
             return None;
         }
-        let max = self.staging_pool().max_pooled_bytes()?;
-        let piece = max / elem;
-        (piece > 0 && piece < len).then_some(piece)
+        let pool = self.staging_pool();
+        let max = pool.max_pooled_bytes()?;
+        let whole = max / elem;
+        if whole == 0 || whole >= len {
+            return None;
+        }
+        let (piece_bytes, window) = pool.piece_plan(len.saturating_mul(elem));
+        Some(((piece_bytes / elem).clamp(1, whole), window))
     }
 
     /// Keep `staging` (and run `copy_out` on it afterwards, if given) until every operation issued so far has

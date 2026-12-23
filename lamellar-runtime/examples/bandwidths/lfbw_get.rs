@@ -9,7 +9,9 @@
 /// - `LFBW_PPN` PEs per node (default 16); `LFBW_K` issuers per node (default `1,2,4,8,16`);
 /// - `LFBW_SIZES` bytes per get (default `8,4096,65536,524288,4194304`); `LFBW_WINDOWS` (default `1,32`);
 /// - `LFBW_APIS`: `arr` (`UnsafeArray::get_into_buffer_pe`, managed, joined), `mr` (`SharedMemoryRegion::
-///   get_into_buffer`, managed, joined), `mru` (`get_into_buffer_unmanaged`, then `wait_all` per batch); default `arr`;
+///   get_into_buffer`, managed, joined), `mru` (`get_into_buffer_unmanaged`, then `wait_all` per batch), `abuf`
+///   (`UnsafeArray::get_buffer_pe`: a new `Vec` per get, which libfabric stages, LI14-PIECE1; the
+///   destination setting is ignored); default `arr`;
 /// - `LFBW_DSTS`: `vec` (an unregistered `Vec`, which the backends stage) or `reg` (a `OneSidedMemoryRegion`), default
 ///   `vec,reg`;
 /// - `LFBW_BYTES` per issuer and point (default 256 MiB), `LFBW_SECS` cap per point (default 0.5), `LFBW_MIN_GETS`
@@ -57,6 +59,27 @@ fn run_point<B: AsLamellarBuffer<u8>>(
     let t = Instant::now();
     let mut gets = 0usize;
     loop {
+        if p.api == "abuf" {
+            let (size, want) = (p.size, (p.partner % 256) as u8);
+            let tasks: Vec<_> = (0..p.w)
+                .map(|_| {
+                    // SAFETY: as below; the result is a new `Vec`.
+                    let h = unsafe { p.arr.get_buffer_pe(p.partner, 0, size) };
+                    p.world.spawn(async move {
+                        let v = h.await;
+                        assert_eq!(v.len(), size, "abuf: short result");
+                        assert_eq!(v[size - 1], want, "abuf: wrong data");
+                    })
+                })
+                .collect();
+            p.world.block_on(p.world.join_all(tasks));
+            gets += p.w;
+            let el = t.elapsed().as_secs_f64();
+            if gets >= p.min_gets && (gets * p.size >= p.target || el >= p.secs) {
+                return (backing, gets, el);
+            }
+            continue;
+        }
         let mut buf = mk(backing);
         let mut tasks = Vec::with_capacity(p.w);
         for _ in 0..p.w {
@@ -224,7 +247,8 @@ fn main() {
                                 vec_dst = b;
                                 (g, e)
                             };
-                            let last = if dst == "fresh" {
+                            // `fresh` and `abuf` check their own results
+                            let last = if dst == "fresh" || api == "abuf" {
                                 (partner % 256) as u8
                             } else if dst == "reg" {
                                 unsafe { reg_dst.as_slice()[size - 1] }
