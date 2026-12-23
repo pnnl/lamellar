@@ -1,0 +1,695 @@
+{
+ "schema": "painleve1-oracle-1",
+ "group": "poles",
+ "provenance": {
+  "scripts": [
+   "tools/oracles/painleve1/gen_poles.py",
+   "tools/oracles/painleve1/p1lib.py"
+  ],
+  "python": "3.12.13",
+  "mpmath": "1.3.0",
+  "mpmath_backend": "gmpy",
+  "numpy": "2.4.4",
+  "scipy": "1.17.1",
+  "mp_dps": 80,
+  "u": 1.1102230246251565e-16
+ },
+ "problem": {
+  "equation": "q'' = 6 q^2 + t",
+  "a_seed": "-6.206794377",
+  "seed_ts": "-7.129734490664746731869874504581919229873",
+  "seed_h": "0",
+  "seed_rule": "t* = a_seed / 2^(-1/5) = 2^(1/5) a_seed",
+  "d0": "0.25",
+  "laurent": "q = D^-2 - (t*/10) D^2 - (1/6) D^3 + h D^4 + ..., D = t - t*",
+  "invariant": "D^0 coefficient of H = q'^2/2 - 2 q^3 - t q at the pole = -14 h",
+  "dictionary": "a = 2^(-1/5) t*, b = -28 2^(-4/5) h (paper eq. 9.19)"
+ },
+ "method": {
+  "dps": [
+   60,
+   80
+  ],
+  "laurent_order_fit": 160,
+  "q_fit": 30,
+  "q_check": 100,
+  "q_stop_order14_fit": 100000.0,
+  "taylor_order": 176
+ },
+ "cases": {
+  "pole_m1": {
+   "kind": "pole_datum",
+   "index": -1,
+   "ref_error": {
+    "ts": 1.2746059265628631e-48,
+    "h": 1.438269826324117e-30,
+    "derivation": "max of |dps vs dps+20| and |order-14 fit vs order-160 fit|"
+   },
+   "amplification": {
+    "ts": 1403.1384689111608,
+    "h": 48451437.799651034,
+    "derivation": "A_j = sum_k |P_{j<-k}| (G_k + |K_k|) (row sums): G_k the sensitivity of the leg-k fit to relative errors in (q, q') at its matching point (the larger at |q| = 30 and 300), K_k that of the leg-k datum to relative errors in (q, q') at the leg's start point, P_{j<-k} the product of the leg Jacobians J_{k+1} ... J_j"
+   },
+   "fields": {
+    "ts": {
+     "value": -8.949391007930819,
+     "value_str": "-8.949391007930819717107894263684147844066",
+     "check": "abs_eps",
+     "tol_per_eps": 14031.384689111608,
+     "vacuous_above": 0.8949391007930819,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "h": {
+     "value": 0.12456629915519507,
+     "value_str": "0.1245662991551950724208667518489898726499",
+     "check": "abs_eps",
+     "tol_per_eps": 484514377.9965103,
+     "vacuous_above": 0.1,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "a": {
+     "value": -7.790897383111443,
+     "value_str": "-7.790897383111443277797167912371319480731",
+     "check": "info",
+     "derivation": "a_j = 2^(-1/5) t*_j (paper eq. 9.19); not enforced"
+    },
+    "b": {
+     "value": -2.003247440986976,
+     "value_str": "-2.003247440986975836293762103224337497921",
+     "check": "info",
+     "derivation": "b_j = -28 2^(-4/5) h_j (paper eq. 9.19); not enforced"
+    },
+    "finite_H_plus_14h": {
+     "value": 0.0,
+     "check": "abs_eps_scaled",
+     "tol_per_eps": 10.0,
+     "scale_field": "H_scale",
+     "derivation": "the implementation's finite part of H (H at its matching point minus the other terms of the Laurent series of H at its datum) plus 14 h. It is a difference of terms of size H_scale = q'^2/2 + 2|q|^3 + |t q| at the matching point (reported), so relative errors eps in (q, q') give about 3 eps H_scale: tol = 10 max(eps, 1e3 u) H_scale. reference: |e0 + 14 h| = 0.0 (series), 9.15e-74 (integrated data at D = 0.07049)"
+    }
+   },
+   "detail": {
+    "tc": "-8.805812377596561714448133969129239854113",
+    "D_fit": "0.1435786303342580026597602945549079899532",
+    "D_fit_order14": "0.003123484544478372080935357897196509791369",
+    "fit_residual": 1.5257695359449798e-79,
+    "newton_iters": 6,
+    "taylor_steps": 21,
+    "seconds": 8.2,
+    "J_leg": [
+     [
+      0.9495261891374336,
+      0.47957474178782095
+     ],
+     [
+      -0.003277859737892309,
+      1.0515012989473975
+     ]
+    ],
+    "K_start": [
+     [
+      845.1807078123489,
+      -557.8962092720938
+     ],
+     [
+      1853.2676727485489,
+      -1223.1523130661858
+     ]
+    ],
+    "laurent14_start_relerr": 4.655925579982322e-13,
+    "G_fit_q30": [
+     [
+      0.04104604081053857,
+      0.020505785907587448
+     ],
+     [
+      48943.85447417173,
+      -32589.11920475609
+     ]
+    ],
+    "G_fit_q300": [
+     [
+      0.014148194307500361,
+      0.007074011565883075
+     ],
+     [
+      29069222.938804213,
+      -19379138.44086101
+     ]
+    ],
+    "e0_series_plus_14h": 0.0,
+    "finite_H_integrated_plus_14h": -9.150890104608922e-74
+   },
+   "report": [
+    "ts",
+    "h",
+    "finite_H_plus_14h",
+    "H_scale"
+   ]
+  },
+  "pole_m2": {
+   "kind": "pole_datum",
+   "index": -2,
+   "ref_error": {
+    "ts": 1.8528428994521314e-49,
+    "h": 5.488611763964124e-31,
+    "derivation": "max of |dps vs dps+20| and |order-14 fit vs order-160 fit|"
+   },
+   "amplification": {
+    "ts": 14065705.194799423,
+    "h": 164625308.64354217,
+    "derivation": "A_j = sum_k |P_{j<-k}| (G_k + |K_k|) (row sums): G_k the sensitivity of the leg-k fit to relative errors in (q, q') at its matching point (the larger at |q| = 30 and 300), K_k that of the leg-k datum to relative errors in (q, q') at the leg's start point, P_{j<-k} the product of the leg Jacobians J_{k+1} ... J_j"
+   },
+   "fields": {
+    "ts": {
+     "value": -10.647355695268768,
+     "value_str": "-10.64735569526876796651170435238075262624",
+     "check": "abs_eps",
+     "tol_per_eps": 140657051.94799423,
+     "vacuous_above": 1.0647355695268768,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "h": {
+     "value": 0.2594661580737799,
+     "value_str": "0.2594661580737798484223027366573356741768",
+     "check": "abs_eps",
+     "tol_per_eps": 1646253086.4354217,
+     "vacuous_above": 0.1,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "a": {
+     "value": -9.269061498130421,
+     "value_str": "-9.269061498130421428902255004436023063525",
+     "check": "info",
+     "derivation": "a_j = 2^(-1/5) t*_j (paper eq. 9.19); not enforced"
+    },
+    "b": {
+     "value": -4.172676885394522,
+     "value_str": "-4.172676885394521911682426980038680070213",
+     "check": "info",
+     "derivation": "b_j = -28 2^(-4/5) h_j (paper eq. 9.19); not enforced"
+    },
+    "finite_H_plus_14h": {
+     "value": 0.0,
+     "check": "abs_eps_scaled",
+     "tol_per_eps": 10.0,
+     "scale_field": "H_scale",
+     "derivation": "the implementation's finite part of H (H at its matching point minus the other terms of the Laurent series of H at its datum) plus 14 h. It is a difference of terms of size H_scale = q'^2/2 + 2|q|^3 + |t q| at the matching point (reported), so relative errors eps in (q, q') give about 3 eps H_scale: tol = 10 max(eps, 1e3 u) H_scale. reference: |e0 + 14 h| = 0.0 (series), 1.04e-74 (integrated data at D = 0.08697)"
+    }
+   },
+   "detail": {
+    "tc": "-10.46983222507004330946433502830708043894",
+    "D_fit": "0.1775234701987246570473693240736721873067",
+    "D_fit_order14": "0.002721207497817992729300802328211855570921",
+    "fit_residual": 8.896002019785197e-79,
+    "newton_iters": 6,
+    "taylor_steps": 21,
+    "seconds": 8.2,
+    "J_leg": [
+     [
+      0.9654725180080039,
+      0.2902597294618855
+     ],
+     [
+      -0.002418152871539029,
+      1.035035269220812
+     ]
+    ],
+    "K_start": [
+     [
+      512.0476769234139,
+      -337.151581825191
+     ],
+     [
+      1826.1549456741452,
+      -1202.1239238534258
+     ]
+    ],
+    "laurent14_start_relerr": 1.055406633528757e-12,
+    "G_fit_q30": [
+     [
+      0.05080235018691732,
+      0.025341547220484276
+     ],
+     [
+      13711.632668342718,
+      -9109.566724667651
+     ]
+    ],
+    "G_fit_q300": [
+     [
+      0.012259204925469993,
+      0.006129552566518074
+     ],
+     [
+      68684325.80078724,
+      -45789004.20378486
+     ]
+    ],
+    "e0_series_plus_14h": 0.0,
+    "finite_H_integrated_plus_14h": 1.036244081766091e-74
+   },
+   "report": [
+    "ts",
+    "h",
+    "finite_H_plus_14h",
+    "H_scale"
+   ]
+  },
+  "pole_m3": {
+   "kind": "pole_datum",
+   "index": -3,
+   "ref_error": {
+    "ts": 4.150279799564473e-50,
+    "h": 2.623278584199381e-31,
+    "derivation": "max of |dps vs dps+20| and |order-14 fit vs order-160 fit|"
+   },
+   "amplification": {
+    "ts": 46932335.266578734,
+    "h": 196224035.13879484,
+    "derivation": "A_j = sum_k |P_{j<-k}| (G_k + |K_k|) (row sums): G_k the sensitivity of the leg-k fit to relative errors in (q, q') at its matching point (the larger at |q| = 30 and 300), K_k that of the leg-k datum to relative errors in (q, q') at the leg's start point, P_{j<-k} the product of the leg Jacobians J_{k+1} ... J_j"
+   },
+   "fields": {
+    "ts": {
+     "value": -12.261723583348425,
+     "value_str": "-12.26172358334842465614457035428522631052",
+     "check": "abs_eps",
+     "tol_per_eps": 469323352.66578734,
+     "vacuous_above": 1.2261723583348427,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "h": {
+     "value": 0.4021593008675712,
+     "value_str": "0.4021593008675711850405228538750343566404",
+     "check": "abs_eps",
+     "tol_per_eps": 1962240351.3879485,
+     "vacuous_above": 0.1,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "a": {
+     "value": -10.67445037246534,
+     "value_str": "-10.67445037246534085001568940665799998358",
+     "check": "info",
+     "derivation": "a_j = 2^(-1/5) t*_j (paper eq. 9.19); not enforced"
+    },
+    "b": {
+     "value": -6.467436182946714,
+     "value_str": "-6.467436182946713709119110905174150994518",
+     "check": "info",
+     "derivation": "b_j = -28 2^(-4/5) h_j (paper eq. 9.19); not enforced"
+    },
+    "finite_H_plus_14h": {
+     "value": 0.0,
+     "check": "abs_eps_scaled",
+     "tol_per_eps": 10.0,
+     "scale_field": "H_scale",
+     "derivation": "the implementation's finite part of H (H at its matching point minus the other terms of the Laurent series of H at its datum) plus 14 h. It is a difference of terms of size H_scale = q'^2/2 + 2|q|^3 + |t q| at the matching point (reported), so relative errors eps in (q, q') give about 3 eps H_scale: tol = 10 max(eps, 1e3 u) H_scale. reference: |e0 + 14 h| = 0.0 (series), 5.68e-75 (integrated data at D = 0.07762)"
+    }
+   },
+   "detail": {
+    "tc": "-12.10345218362590025985706382190573977216",
+    "D_fit": "0.158271399722524396287506532379486538363",
+    "D_fit_order14": "0.002441985897724353140404290415383351959162",
+    "fit_residual": 1.8189405471603668e-78,
+    "newton_iters": 6,
+    "taylor_steps": 21,
+    "seconds": 8.0,
+    "J_leg": [
+     [
+      0.9736684220795505,
+      0.2018912717607558
+     ],
+     [
+      -0.0019663296490207574,
+      1.0266359599826778
+     ]
+    ],
+    "K_start": [
+     [
+      356.48807115235223,
+      -234.17216366350723
+     ],
+     [
+      1813.1313067440149,
+      -1190.6110068034332
+     ]
+    ],
+    "laurent14_start_relerr": 2.047777508453076e-12,
+    "G_fit_q30": [
+     [
+      0.0452735096284092,
+      0.02259775464482084
+     ],
+     [
+      27292.90446652732,
+      -18149.165553953957
+     ]
+    ],
+    "G_fit_q300": [
+     [
+      0.015573546399057121,
+      0.007786583116660804
+     ],
+     [
+      16343285.225214425,
+      -10895133.54026682
+     ]
+    ],
+    "e0_series_plus_14h": 0.0,
+    "finite_H_integrated_plus_14h": 5.683661562804822e-75
+   },
+   "report": [
+    "ts",
+    "h",
+    "finite_H_plus_14h",
+    "H_scale"
+   ]
+  },
+  "pole_p1": {
+   "kind": "pole_datum",
+   "index": 1,
+   "ref_error": {
+    "ts": 6.035596997987503e-50,
+    "h": 1.1853927676583968e-31,
+    "derivation": "max of |dps vs dps+20| and |order-14 fit vs order-160 fit|"
+   },
+   "amplification": {
+    "ts": 3222.705798144014,
+    "h": 79386072.9477358,
+    "derivation": "A_j = sum_k |P_{j<-k}| (G_k + |K_k|) (row sums): G_k the sensitivity of the leg-k fit to relative errors in (q, q') at its matching point (the larger at |q| = 30 and 300), K_k that of the leg-k datum to relative errors in (q, q') at the leg's start point, P_{j<-k} the product of the leg Jacobians J_{k+1} ... J_j"
+   },
+   "fields": {
+    "ts": {
+     "value": -5.0933712386351155,
+     "value_str": "-5.093371238635115417527161814561027956793",
+     "check": "abs_eps",
+     "tol_per_eps": 32227.05798144014,
+     "vacuous_above": 0.5093371238635116,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "h": {
+     "value": -0.10836913112033199,
+     "value_str": "-0.1083691311203319868610599243807298822566",
+     "check": "abs_eps",
+     "tol_per_eps": 793860729.477358,
+     "vacuous_above": 0.1,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "a": {
+     "value": -4.434037200870077,
+     "value_str": "-4.434037200870077251640511661358704004227",
+     "check": "info",
+     "derivation": "a_j = 2^(-1/5) t*_j (paper eq. 9.19); not enforced"
+    },
+    "b": {
+     "value": 1.7427681971053668,
+     "value_str": "1.74276819710536685273838923139175445275",
+     "check": "info",
+     "derivation": "b_j = -28 2^(-4/5) h_j (paper eq. 9.19); not enforced"
+    },
+    "finite_H_plus_14h": {
+     "value": 0.0,
+     "check": "abs_eps_scaled",
+     "tol_per_eps": 10.0,
+     "scale_field": "H_scale",
+     "derivation": "the implementation's finite part of H (H at its matching point minus the other terms of the Laurent series of H at its datum) plus 14 h. It is a difference of terms of size H_scale = q'^2/2 + 2|q|^3 + |t q| at the matching point (reported), so relative errors eps in (q, q') give about 3 eps H_scale: tol = 10 max(eps, 1e3 u) H_scale. reference: |e0 + 14 h| = 0.0 (series), 1.05e-74 (integrated data at D = -0.09249)"
+    }
+   },
+   "detail": {
+    "tc": "-5.225442651028714646988045764487950022106",
+    "D_fit": "-0.1320714123935992294608839499269220653125",
+    "D_fit_order14": "-0.002885714985824167294806649812622502724189",
+    "fit_residual": 2.7756278728147965e-79,
+    "newton_iters": 6,
+    "taylor_steps": 22,
+    "seconds": 8.5,
+    "J_leg": [
+     [
+      1.09946905674744,
+      -1.1014975440158397
+     ],
+     [
+      0.0057213299016254,
+      0.9037980314830437
+     ]
+    ],
+    "K_start": [
+     [
+      -1940.1669010424769,
+      1282.4822879642009
+     ],
+     [
+      1592.0060422551114,
+      -1052.2668201786112
+     ]
+    ],
+    "laurent14_start_relerr": 4.156319033847735e-13,
+    "G_fit_q30": [
+     [
+      -0.03774406394467091,
+      -0.01886507339135902
+     ],
+     [
+      80772.6847188645,
+      -53819.236374813794
+     ]
+    ],
+    "G_fit_q300": [
+     [
+      -0.013030381766214886,
+      -0.006515157687717353
+     ],
+     [
+      47630199.827286504,
+      -31753228.847586863
+     ]
+    ],
+    "e0_series_plus_14h": 0.0,
+    "finite_H_integrated_plus_14h": -1.0519285530220706e-74
+   },
+   "report": [
+    "ts",
+    "h",
+    "finite_H_plus_14h",
+    "H_scale"
+   ]
+  },
+  "pole_p2": {
+   "kind": "pole_datum",
+   "index": 2,
+   "ref_error": {
+    "ts": 3.698493640712224e-51,
+    "h": 9.507303818047638e-33,
+    "derivation": "max of |dps vs dps+20| and |order-14 fit vs order-160 fit|"
+   },
+   "amplification": {
+    "ts": 28918330499803.582,
+    "h": 1233392449587.1025,
+    "derivation": "A_j = sum_k |P_{j<-k}| (G_k + |K_k|) (row sums): G_k the sensitivity of the leg-k fit to relative errors in (q, q') at its matching point (the larger at |q| = 30 and 300), K_k that of the leg-k datum to relative errors in (q, q') at the leg's start point, P_{j<-k} the product of the leg Jacobians J_{k+1} ... J_j"
+   },
+   "fields": {
+    "ts": {
+     "value": 2.7182666481452884,
+     "value_str": "2.718266648145288595731404800884535900266",
+     "check": "abs_eps",
+     "tol_per_eps": 289183304998035.8,
+     "vacuous_above": 0.27182666481452883,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "h": {
+     "value": -0.04902448449522778,
+     "value_str": "-0.04902448449522778506533723784888097950168",
+     "check": "abs_eps",
+     "tol_per_eps": 12333924495871.025,
+     "vacuous_above": 0.1,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "a": {
+     "value": 2.3663885617319482,
+     "value_str": "2.366388561731948263936311622165786263736",
+     "check": "info",
+     "derivation": "a_j = 2^(-1/5) t*_j (paper eq. 9.19); not enforced"
+    },
+    "b": {
+     "value": 0.7884008257194413,
+     "value_str": "0.7884008257194412670826419703396169056809",
+     "check": "info",
+     "derivation": "b_j = -28 2^(-4/5) h_j (paper eq. 9.19); not enforced"
+    },
+    "finite_H_plus_14h": {
+     "value": 0.0,
+     "check": "abs_eps_scaled",
+     "tol_per_eps": 10.0,
+     "scale_field": "H_scale",
+     "derivation": "the implementation's finite part of H (H at its matching point minus the other terms of the Laurent series of H at its datum) plus 14 h. It is a difference of terms of size H_scale = q'^2/2 + 2|q|^3 + |t q| at the matching point (reported), so relative errors eps in (q, q') give about 3 eps H_scale: tol = 10 max(eps, 1e3 u) H_scale. reference: |e0 + 14 h| = 0.0 (series), 1.05e-74 (integrated data at D = -0.08884)"
+    }
+   },
+   "detail": {
+    "tc": "2.536888952782679591590788403847437584809",
+    "D_fit": "-0.1813776953626090041406163970370983154573",
+    "D_fit_order14": "-0.002776890562636580790500492223485475381983",
+    "fit_residual": 1.8915371137515984e-79,
+    "newton_iters": 6,
+    "taylor_steps": 31,
+    "seconds": 9.1,
+    "J_leg": [
+     [
+      21532.17422357714,
+      -364260.30808387755
+     ],
+     [
+      -918.2912088581456,
+      15534.754464466452
+     ]
+    ],
+    "K_start": [
+     [
+      -640894586.2269899,
+      424823843.13929296
+     ],
+     [
+      27332486.72361415,
+      -18117631.669877768
+     ]
+    ],
+    "laurent14_start_relerr": 1.7856733512794927e-13,
+    "G_fit_q30": [
+     [
+      -0.05180097451799131,
+      -0.02591562235594506
+     ],
+     [
+      12032.972802629525,
+      -8028.765722445924
+     ]
+    ],
+    "G_fit_q300": [
+     [
+      -0.01251995295513114,
+      -0.006259990280309324
+     ],
+     [
+      60533288.98681479,
+      -40355656.02073275
+     ]
+    ],
+    "e0_series_plus_14h": 0.0,
+    "finite_H_integrated_plus_14h": 1.0527636005211539e-74
+   },
+   "report": [
+    "ts",
+    "h",
+    "finite_H_plus_14h",
+    "H_scale"
+   ]
+  },
+  "pole_p3": {
+   "kind": "pole_datum",
+   "index": 3,
+   "ref_error": {
+    "ts": 1.0291128213047427e-49,
+    "h": 1.7056321214220702e-31,
+    "derivation": "max of |dps vs dps+20| and |order-14 fit vs order-160 fit|"
+   },
+   "amplification": {
+    "ts": 24070871525620.445,
+    "h": 1538026260202.0059,
+    "derivation": "A_j = sum_k |P_{j<-k}| (G_k + |K_k|) (row sums): G_k the sensitivity of the leg-k fit to relative errors in (q, q') at its matching point (the larger at |q| = 30 and 300), K_k that of the leg-k datum to relative errors in (q, q') at the leg's start point, P_{j<-k} the product of the leg Jacobians J_{k+1} ... J_j"
+   },
+   "fields": {
+    "ts": {
+     "value": 5.936558136411968,
+     "value_str": "5.936558136411967603069652359843441027048",
+     "check": "abs_eps",
+     "tol_per_eps": 240708715256204.47,
+     "vacuous_above": 0.5936558136411968,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "h": {
+     "value": -0.22255586229195054,
+     "value_str": "-0.222555862291950552084183699600943549646",
+     "check": "abs_eps",
+     "tol_per_eps": 15380262602020.059,
+     "vacuous_above": 0.1,
+     "derivation": "see README: tol = 10 A_j max(eps, 1e3 u)"
+    },
+    "a": {
+     "value": 5.168074029693627,
+     "value_str": "5.168074029693627364367459726849268491622",
+     "check": "info",
+     "derivation": "a_j = 2^(-1/5) t*_j (paper eq. 9.19); not enforced"
+    },
+    "b": {
+     "value": 3.5790937407359436,
+     "value_str": "3.579093740735943532225512009655175330355",
+     "check": "info",
+     "derivation": "b_j = -28 2^(-4/5) h_j (paper eq. 9.19); not enforced"
+    },
+    "finite_H_plus_14h": {
+     "value": 0.0,
+     "check": "abs_eps_scaled",
+     "tol_per_eps": 10.0,
+     "scale_field": "H_scale",
+     "derivation": "the implementation's finite part of H (H at its matching point minus the other terms of the Laurent series of H at its datum) plus 14 h. It is a difference of terms of size H_scale = q'^2/2 + 2|q|^3 + |t q| at the matching point (reported), so relative errors eps in (q, q') give about 3 eps H_scale: tol = 10 max(eps, 1e3 u) H_scale. reference: |e0 + 14 h| = 0.0 (series), 1.48e-75 (integrated data at D = -0.09488)"
+    }
+   },
+   "detail": {
+    "tc": "5.801061487862806593275037072674201479697",
+    "D_fit": "-0.1354966485491610097946152871692395473504",
+    "D_fit_order14": "-0.00295660029921088079010761313870529425549",
+    "fit_residual": 8.564904677559753e-79,
+    "newton_iters": 6,
+    "taylor_steps": 25,
+    "seconds": 8.6,
+    "J_leg": [
+     [
+      0.8211613750212841,
+      -0.2628972541717449
+     ],
+     [
+      -0.0012263484002965762,
+      1.2181800484724066
+     ]
+    ],
+    "K_start": [
+     [
+      -460.6352459399647,
+      308.49723650245375
+     ],
+     [
+      2134.704530937988,
+      -1429.3394944386207
+     ]
+    ],
+    "laurent14_start_relerr": 2.647335290373134e-14,
+    "G_fit_q30": [
+     [
+      -0.038701711211509955,
+      -0.019359337794449268
+     ],
+     [
+      69237.3130001114,
+      -46187.86193322987
+     ]
+    ],
+    "G_fit_q300": [
+     [
+      -0.01336313359501629,
+      -0.006681609301775355
+     ],
+     [
+      40940407.46578008,
+      -27293859.29738384
+     ]
+    ],
+    "e0_series_plus_14h": 0.0,
+    "finite_H_integrated_plus_14h": -1.4822414645765661e-75
+   },
+   "report": [
+    "ts",
+    "h",
+    "finite_H_plus_14h",
+    "H_scale"
+   ]
+  }
+ }
+}

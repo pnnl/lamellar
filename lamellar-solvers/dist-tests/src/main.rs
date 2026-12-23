@@ -3,8 +3,11 @@
 //! backends and processes.
 //!
 //! ```text
-//! solvers-dist [all | fold | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
-//!               | ckpt DIR full|die:K|resume | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR | modp-kill DIR full|run|resume]
+//! solvers-dist [all | fold | tree | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
+//!               | ckpt DIR full|die:K|resume | ckpt-reuse DIR ROUNDS | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR | modp-kill DIR full|run|resume
+//!               | s1-oracle ROOT OUT auto|chfsi|lobpcg|lanczos [standard|pencil|all|IDS] | s1-bench chfsi|lobpcg|lanczos NX NY NZ K [REPS] [TOL]
+//!               | s4-oracle ROOT OUT case|even [GROUPS] [tsqr|tall_svd] | s4-bench weak|strong ROWS N r|c REPS [factors|inplace]
+//!               | s2 [DIR] | s2-ckpt-rate DIR GB | s2-oracle CASES OUT]
 //!               -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
@@ -14,9 +17,12 @@
 
 use lamellar::{LamellarTeam, LamellarWorld};
 use lamellar_solvers::c64;
-use lamellar_solvers::checkpoint::{CheckpointConfig, Checkpointer, Resume, Slots};
+use lamellar_solvers::checkpoint::{
+    BlockResume, CheckpointConfig, Checkpointer, CrashPoint, Resume, Slots,
+};
 use lamellar_solvers::comm::{
-    Comm, CommError, ReduceOp, TeamComm, any_failed, check_agreement, left_fold, left_fold_u64,
+    Comm, CommError, CommOpts, ReduceOp, TeamComm, TreeSync, any_failed, check_agreement,
+    left_fold, left_fold_u64,
 };
 use lamellar_solvers::dist::{HaloOpts, Partition};
 use lamellar_solvers::krylov::{
@@ -32,6 +38,13 @@ use std::sync::Arc;
 use std::time::Instant;
 
 mod modp_tests;
+mod s1_bench;
+mod s1_io;
+mod s1_oracle;
+mod s2;
+mod s4_bench;
+mod s4_io;
+mod s4_oracle;
 
 type R = Result<(), String>;
 
@@ -122,6 +135,57 @@ fn fold(cx: &mut Ctx) -> R {
 }
 
 /// check_agreement: equal values pass; one bit on the last PE fails on every PE.
+/// The tree reduction (both synchronizations, the flag one with stress delays) gives the same bits as the default
+/// all-gather for every length up to `tree_max` (and past it, where it falls back), for f64 sums and the u64 ops,
+/// over many consecutive calls (both slots, several epochs).
+fn tree(cx: &mut Ctx) -> R {
+    let me = cx.me;
+    let syncs = [
+        TreeSync::Barrier,
+        TreeSync::EpochFlag {
+            timeout_s: 120.0,
+            stress: true,
+        },
+    ];
+    let mut total = 0usize;
+    for sync in syncs {
+        let mut tc = TeamComm::with_opts(
+            &cx.team,
+            CommOpts::tree().with_tree_max(64).with_tree_sync(sync),
+        )
+        .map_err(e2s)?;
+        for len in (1usize..=66).chain([4096]) {
+            for rep in 0..3u64 {
+                let seed = 0x7ee ^ (len as u64) << 8 ^ rep;
+                let x: Vec<f64> = (0..len).map(|i| val(seed, me, i)).collect();
+                let (mut a, mut b) = (x.clone(), x);
+                cx.comm.allreduce_sum(&mut a).map_err(e2s)?;
+                tc.allreduce_sum(&mut b).map_err(e2s)?;
+                ensure!(
+                    a.iter().zip(&b).all(|(p, q)| p.to_bits() == q.to_bits()),
+                    "{sync:?} f64 len {len}: the tree differs from the all-gather"
+                );
+                for op in [ReduceOp::Sum, ReduceOp::Max, ReduceOp::Or] {
+                    let y: Vec<u64> = (0..len)
+                        .map(|i| mix(seed ^ (me as u64) << 40 ^ i as u64))
+                        .collect();
+                    let (mut a, mut b) = (y.clone(), y);
+                    cx.comm.allreduce_u64(&mut a, op).map_err(e2s)?;
+                    tc.allreduce_u64(&mut b, op).map_err(e2s)?;
+                    ensure!(a == b, "{sync:?} u64 {op:?} len {len}: the tree differs");
+                }
+                total += 1;
+            }
+        }
+        let used = tc.stats().tree_reductions;
+        if me == 0 {
+            println!("  tree {sync:?}: {total} reductions compared, {used} went by the tree");
+        }
+        ensure!(cx.np == 1 || used > 0, "the tree was never used");
+    }
+    Ok(())
+}
+
 fn agree(cx: &mut Ctx) -> R {
     check_agreement(&mut cx.comm, &[1, 2, u64::MAX, 0xdead_beef]).map_err(e2s)?;
     if cx.np >= 2 {
@@ -663,6 +727,82 @@ fn ckpt(cx: &mut Ctx, dir: &Path, mode: &str) -> R {
     Ok(())
 }
 
+/// A crashed write followed by a resumed write, `rounds` times per crash point (AfterBlocks, AfterDirRename), all in
+/// one directory shared by the nodes: each round a checkpointer with the crash point fails in its write (leaving
+/// `.step-N.tmp`, or `step-N` without `LATEST`, holding every PE's block), then a new checkpointer loads the latest
+/// checkpoint and writes the next one, which must succeed and be loadable. Reports the number the resumed write used.
+fn ckpt_reuse(cx: &mut Ctx, dir: &Path, rounds: usize) -> R {
+    let len = 64usize;
+    let lo = (cx.me * len) as u64;
+    let ng = (cx.np * len) as u64;
+    let mk = |comm: &mut TeamComm, at: Option<CrashPoint>| {
+        let mut c = CheckpointConfig::new(dir, 0x7265_7573);
+        if let Some(at) = at {
+            c = c.with_crash_point(at);
+        }
+        Checkpointer::with_identity(comm, c, lo, len, ng, Vec::new()).map_err(e2s)
+    };
+    let block = |v: u64| {
+        (0..len as u64)
+            .map(|i| v * 1_000_000 + lo + i)
+            .collect::<Vec<u64>>()
+    };
+    let mut buf = vec![0u64; len];
+    let mut v = 1u64;
+    mk(&mut cx.comm, None)?
+        .write_blocks(&mut cx.comm, &block(v), &[], None)
+        .map_err(e2s)?;
+    let mut fails = 0usize;
+    for round in 0..rounds {
+        for at in [CrashPoint::AfterBlocks, CrashPoint::AfterDirRename] {
+            let mut k = mk(&mut cx.comm, Some(at))?;
+            ensure!(
+                k.write_blocks(&mut cx.comm, &block(v + 1), &[], None)
+                    .is_err(),
+                "round {round} {at:?}: the crash point did not fire"
+            );
+            drop(k);
+            let mut k = mk(&mut cx.comm, None)?;
+            let got = k.load_blocks(&mut cx.comm, &mut buf).map_err(e2s)?;
+            ensure!(
+                matches!(got, BlockResume::Resumed { .. }) && buf == block(v),
+                "round {round} {at:?}: resume did not give the last published block"
+            );
+            let n = k.next_step();
+            match k.write_blocks(&mut cx.comm, &block(v + 1), &[], None) {
+                Ok(()) => v += 1,
+                Err(e) => {
+                    fails += 1;
+                    eprintln!(
+                        "PE {}: round {round} {at:?}: resumed write of {n}: {e}",
+                        cx.me
+                    );
+                    // start the next round from a clean directory state
+                    let mut k = mk(&mut cx.comm, None)?;
+                    k.load_blocks(&mut cx.comm, &mut buf).map_err(e2s)?;
+                    k.write_blocks(&mut cx.comm, &block(v), &[], None)
+                        .map_err(e2s)?;
+                    continue;
+                }
+            }
+            let mut k = mk(&mut cx.comm, None)?;
+            k.load_blocks(&mut cx.comm, &mut buf).map_err(e2s)?;
+            ensure!(
+                buf == block(v),
+                "round {round} {at:?}: reload after the resumed write"
+            );
+        }
+    }
+    if cx.me == 0 {
+        println!(
+            "  ckpt-reuse: {fails} of {} resumed writes failed",
+            2 * rounds
+        );
+    }
+    ensure!(fails == 0, "{fails} resumed writes failed");
+    Ok(())
+}
+
 // ------------------------------------------------------------------------------------------------ main
 
 fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
@@ -673,6 +813,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
     };
     match cmd {
         "fold" => fold(cx),
+        "tree" => tree(cx),
         "agree" => agree(cx),
         "layout" => layout(cx),
         "xx" => xx(cx),
@@ -681,6 +822,11 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
         "fail" => fail(cx),
         "empty" => empty(cx, &dir()?),
         "ckpt-inproc" => ckpt_inproc(cx, &dir()?),
+        "ckpt-reuse" => ckpt_reuse(
+            cx,
+            &dir()?,
+            rest.get(1).map_or(Ok(20), |s| s.parse()).map_err(e2s)?,
+        ),
         "ckpt" => ckpt(
             cx,
             &dir()?,
@@ -709,6 +855,18 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
             );
             Ok(())
         }
+        "s1-oracle" => s1_oracle::run(&mut cx.comm, rest),
+        "s1-bench" => s1_bench::run(&mut cx.comm, rest),
+        "s4-oracle" => s4_oracle::run(&mut cx.comm, rest),
+        "s2" => {
+            for (name, d) in s2::run(&mut cx.comm, rest)? {
+                cx.digest(&name, d);
+            }
+            Ok(())
+        }
+        "s2-ckpt-rate" => s2::ckpt_rate(&mut cx.comm, rest),
+        "s2-oracle" => s2::oracle(&mut cx.comm, rest),
+        "s4-bench" => s4_bench::run(&mut cx.comm, rest),
         "modp-ckpt" => {
             let r = modp_tests::ckpt(&mut cx.comm, &dir()?)?;
             cx.digest("modp-ckpt-rank", r);
@@ -736,6 +894,7 @@ fn main() {
         None | Some("all") => (
             [
                 "fold",
+                "tree",
                 "agree",
                 "layout",
                 "xx",
@@ -748,6 +907,7 @@ fn main() {
                 "modp-wiedemann",
                 "modp-fail",
                 "modp-ckpt",
+                "s2",
             ]
             .map(String::from)
             .to_vec(),

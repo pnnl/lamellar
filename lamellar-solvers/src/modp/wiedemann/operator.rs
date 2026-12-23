@@ -332,7 +332,7 @@ pub(crate) fn network_serial<F: PrimeField>(
 }
 
 /// Scale row `i` (global `lo + i`) of a width-`w` block by the diagonal entry `d[i]`.
-fn scale_rows<F: PrimeField>(f: &F, d: &[F::Elem], w: usize, x: &mut [F::Elem]) {
+pub(crate) fn scale_rows<F: PrimeField>(f: &F, d: &[F::Elem], w: usize, x: &mut [F::Elem]) {
     for (i, row) in x.chunks_mut(w.max(1)).enumerate() {
         let di = d[i];
         for v in row.iter_mut() {
@@ -353,13 +353,14 @@ pub(crate) trait Products<F: PrimeField> {
     /// This PE's part of the matrix identity of `A` (`cert::partial_id` of its rows), `A`'s shape, and whether the
     /// operator is on the rows.
     fn id_part(&self, f: &F) -> IdPart;
-    /// operator side -> other side (`A^T` if the operator is on the rows)
+    /// operator side -> other side (`A^T` if the operator is on the rows), then row `i` of `t` times `d[i]`
     fn out(
         &mut self,
         f: &F,
         w: usize,
         v: &[F::Elem],
         t: &mut [F::Elem],
+        d: &[F::Elem],
     ) -> Result<(), OperatorError>;
     /// other side -> operator side
     fn back(
@@ -428,12 +429,14 @@ impl<F: PrimeField, V: ModpValue<F>> Products<F> for SerialProducts<V> {
         w: usize,
         v: &[F::Elem],
         t: &mut [F::Elem],
+        d: &[F::Elem],
     ) -> Result<(), OperatorError> {
         if self.on_rows {
             self.a.spmm_t(f, w, v, t, self.par)?
         } else {
             self.a.spmm(f, w, v, t, self.par)?
         }
+        scale_rows(f, d, w, t);
         Ok(())
     }
     fn back(
@@ -454,7 +457,7 @@ impl<F: PrimeField, V: ModpValue<F>> Products<F> for SerialProducts<V> {
 
 /// The options of [`RankOperator`], taken by value by [`RankOperator::serial`] and `RankOperator::new`.
 ///
-/// Defaults: `Diagonal`, `precond_seed = 0`, `width = 0`, `par = true`.
+/// Defaults: `Diagonal`, `precond_seed = 0`, `width = 0`, `par = false`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[must_use]
@@ -469,7 +472,7 @@ pub struct RankOperatorOpts {
     /// value than 0 or the `DistSpmv` block is `InvalidOpts`).
     pub width: usize,
     /// Rayon in the serial products (results identical; ignored by the distributed backend, whose
-    /// `SpmvOpts` has its own `par`).
+    /// `SpmvOpts` has its own `par`). Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
 }
 
@@ -479,7 +482,7 @@ impl Default for RankOperatorOpts {
             precond: Preconditioner::Diagonal,
             precond_seed: 0,
             width: 0,
-            par: true,
+            par: false,
         }
     }
 }
@@ -531,6 +534,13 @@ pub struct RankOperator<F: PrimeField> {
     prod: Box<dyn Products<F>>,
     seed: u64,
     t_butterfly: f64,
+    /// workspaces kept across products (empty until first used): the other-side block `t`, and the operator-side
+    /// blocks `v` and `yy` (one chunk of a block wider than the native width)
+    ws_t: Vec<F::Elem>,
+    ws_v: Vec<F::Elem>,
+    ws_y: Vec<F::Elem>,
+    /// the butterfly's operator-side block (input, then output)
+    ws_b: Vec<F::Elem>,
 }
 
 impl<F: PrimeField> RankOperator<F> {
@@ -562,6 +572,10 @@ impl<F: PrimeField> RankOperator<F> {
             prod,
             seed,
             t_butterfly: 0.0,
+            ws_t: Vec::new(),
+            ws_v: Vec::new(),
+            ws_y: Vec::new(),
+            ws_b: Vec::new(),
         }
     }
 
@@ -684,75 +698,108 @@ impl<F: PrimeField> ModpOperator<F> for RankOperator<F> {
             return first.map_or(Ok(()), Err);
         }
         let w = if self.width == 0 { b } else { self.width };
+        let ok = first.is_none();
         if w == b {
-            let v = if x.len() == nl {
-                x.to_vec()
-            } else {
-                vec![f.zero(); nl]
-            };
-            let r = self.native(w, v);
-            return match (first, r) {
-                (Some(e), _) | (None, Err(e)) => Err(e),
-                (None, Ok(yy)) => {
-                    y.copy_from_slice(&yy);
-                    Ok(())
-                }
-            };
+            if ok {
+                // straight from x into y
+                return self.native(w, x, y);
+            }
+            // a bad block: zeros in, the result dropped (every collective call is still made)
+            let v = vec![f.zero(); nl];
+            let mut yy = vec![f.zero(); nl];
+            let _ = self.native(w, &v, &mut yy);
+            return first.map_or(Ok(()), Err);
         }
-        let mut out = vec![f.zero(); nl];
+        // columns c0..c1 at a time through the native width: v and yy are kept across calls
+        let mut v = std::mem::take(&mut self.ws_v);
+        let mut yy = std::mem::take(&mut self.ws_y);
+        v.resize(nr * w, f.zero());
+        yy.resize(nr * w, f.zero());
         let mut c0 = 0;
         while c0 < b {
             let c1 = (c0 + w).min(b);
-            let mut v = vec![f.zero(); nr * w];
-            if x.len() == nl {
-                for i in 0..nr {
-                    v[i * w..i * w + (c1 - c0)].copy_from_slice(&x[i * b + c0..i * b + c1]);
+            let k = c1 - c0;
+            for i in 0..nr {
+                let vr = &mut v[i * w..(i + 1) * w];
+                if ok {
+                    vr[..k].copy_from_slice(&x[i * b + c0..i * b + c1]);
+                } else {
+                    vr[..k].fill(f.zero());
                 }
+                vr[k..].fill(f.zero());
             }
-            match self.native(w, v) {
-                Ok(yy) => {
+            match self.native(w, &v, &mut yy) {
+                Ok(()) if ok => {
                     for i in 0..nr {
-                        out[i * b + c0..i * b + c1].copy_from_slice(&yy[i * w..i * w + (c1 - c0)]);
+                        y[i * b + c0..i * b + c1].copy_from_slice(&yy[i * w..i * w + k]);
                     }
                 }
+                Ok(()) => {}
                 Err(e) => {
                     first.get_or_insert(e);
                 }
             }
             c0 = c1;
         }
-        if let Some(e) = first {
-            return Err(e);
-        }
-        y.copy_from_slice(&out);
-        Ok(())
+        self.ws_v = v;
+        self.ws_y = yy;
+        first.map_or(Ok(()), Err)
     }
 }
 
 impl<F: PrimeField> RankOperator<F> {
-    /// One native product of width `w` (the native width, or any `w` when it is 0) on a block of the right length.
-    /// Every stage runs on every path (a distributed stage is collective); the first error is returned after.
-    fn native(&mut self, w: usize, mut v: Vec<F::Elem>) -> Result<Vec<F::Elem>, OperatorError> {
+    /// One native product `y = B x` of width `w` (the native width, or any `w` when it is 0) on blocks of the right
+    /// length. Every stage runs on every path (a distributed stage is collective); the first error is returned after
+    /// (`y` is then unspecified). Without the butterfly, `x` is read in place and the result lands in `y`; the other
+    /// side's block is a kept workspace, scaled by `D2` inside the product.
+    fn native(&mut self, w: usize, x: &[F::Elem], y: &mut [F::Elem]) -> Result<(), OperatorError> {
         let f = self.f;
-        let nl = v.len();
+        let nl = x.len();
         let mut first: Option<OperatorError> = None;
         let bfly = self.precond == Preconditioner::Butterfly;
-        if bfly && let Err(e) = self.network(true, w, &mut v) {
+        let mut v = Vec::new();
+        if bfly {
+            // the network works on an owned block (stages swap buffers)
+            v = std::mem::take(&mut self.ws_b);
+            v.clear();
+            v.extend_from_slice(x);
+            if let Err(e) = self.network(true, w, &mut v) {
+                first.get_or_insert(e);
+            }
+        }
+        let mut t = std::mem::take(&mut self.ws_t);
+        t.resize(self.d2.len() * w, f.zero());
+        let vin: &[F::Elem] = if bfly { &v } else { x };
+        if let Err(e) = self.prod.out(&f, w, vin, &mut t, &self.d2) {
             first.get_or_insert(e);
         }
-        let mut t = vec![f.zero(); self.d2.len() * w];
-        if let Err(e) = self.prod.out(&f, w, &v, &mut t) {
-            first.get_or_insert(e);
+        if bfly {
+            let mut yy = v;
+            yy.resize(nl, f.zero());
+            if let Err(e) = self.prod.back(&f, w, &t, &mut yy) {
+                first.get_or_insert(e);
+            }
+            if let Err(e) = self.network(false, w, &mut yy) {
+                first.get_or_insert(e);
+            }
+            // D1 in the pass that writes y
+            for ((yr, sr), &di) in y
+                .chunks_mut(w.max(1))
+                .zip(yy.chunks(w.max(1)))
+                .zip(&self.d1)
+            {
+                for (yv, &sv) in yr.iter_mut().zip(sr) {
+                    *yv = f.mul(sv, di);
+                }
+            }
+            self.ws_b = yy;
+        } else {
+            if let Err(e) = self.prod.back(&f, w, &t, y) {
+                first.get_or_insert(e);
+            }
+            scale_rows(&f, &self.d1, w, y);
         }
-        scale_rows(&f, &self.d2, w, &mut t);
-        let mut yy = vec![f.zero(); nl];
-        if let Err(e) = self.prod.back(&f, w, &t, &mut yy) {
-            first.get_or_insert(e);
-        }
-        if bfly && let Err(e) = self.network(false, w, &mut yy) {
-            first.get_or_insert(e);
-        }
-        scale_rows(&f, &self.d1, w, &mut yy);
-        first.map_or(Ok(yy), Err)
+        self.ws_t = t;
+        first.map_or(Ok(()), Err)
     }
 }

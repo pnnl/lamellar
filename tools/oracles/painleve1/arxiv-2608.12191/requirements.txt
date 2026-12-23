@@ -1,0 +1,9 @@
+# Origin: ancillary files of arXiv:2608.12191 v2 (https://arxiv.org/abs/2608.12191v2), section numbers as in v2.
+# Modified for this repository (this header; MODS below). Distributed under the license of this repository
+# (the Battelle BSD-style LICENSE at the repository root), with the permission of the author.
+# MODS: this header; versions pinned to those named in README.md, plus mpmath for the oracles.
+numpy==2.4.4
+scipy==1.17.1
+sympy==1.14.0
+numba==0.64.0
+mpmath==1.3.0

@@ -1345,3 +1345,41 @@ fn an_inverted_local_range_on_one_pe_is_reported_on_every_pe() {
         assert!(h.join().unwrap());
     }
 }
+
+/// The operator keeps its workspaces across products: one operator applied to a sequence of widths (native, narrower,
+/// wider, with a wrong-length call in between) and into dirty outputs gives what a fresh operator gives each time.
+#[test]
+fn rank_operator_workspaces_reused() {
+    let f = Mont64::new(P_BIG).unwrap();
+    for (m, n) in [(23usize, 31usize), (31, 23)] {
+        let a = planted(m, n, m.min(n) - 3, 11 + m as u64, &[], 3);
+        for pre in [Preconditioner::Diagonal, Preconditioner::Butterfly] {
+            let mk = || {
+                RankOperator::serial(
+                    sm(&a),
+                    f,
+                    RankOperatorOpts::default()
+                        .with_precond(pre)
+                        .with_precond_seed(9)
+                        .with_width(3),
+                )
+                .unwrap()
+            };
+            let mut op = mk();
+            let nl = op.global_len() as usize;
+            for (k, b) in [3usize, 1, 5, 3, 2, 7, 3].into_iter().enumerate() {
+                let x: Vec<u64> = (0..nl * b)
+                    .map(|i| f.from_u64((i as u64 + 1) * (k as u64 + 7)))
+                    .collect();
+                let mut y = vec![f.one(); nl * b];
+                op.apply_block(b, &x, &mut y).unwrap();
+                let mut want = vec![f.zero(); nl * b];
+                mk().apply_block(b, &x, &mut want).unwrap();
+                assert_eq!(y, want, "{m}x{n} {pre:?} call {k} b = {b}");
+                if k == 3 {
+                    assert!(op.apply_block(b, &x[1..], &mut y[1..]).is_err());
+                }
+            }
+        }
+    }
+}

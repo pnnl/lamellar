@@ -5,7 +5,7 @@
 use super::{Comm, CommError, ReduceOp};
 use lamellar::array::prelude::*;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// Elements per round of [`TeamComm::allreduce_sum`]; longer buffers go in rounds of this many.
 pub(crate) const ROUND: usize = 1 << 16;
@@ -19,6 +19,81 @@ pub const ALLGATHER_MAX: usize = 4096;
 const SLOT: usize = 2 * ROUND;
 /// Two slots per PE.
 const PER_PE: usize = 2 * SLOT;
+
+/// The default [`CommOpts::tree_max`] when the tree is switched on: buffers of at most this many words go by the
+/// tree (64 words: 1 MiB gathered at the root at 2048 PEs).
+pub const TREE_MAX: usize = 64;
+
+/// How the levels of the tree reduction wait for their inputs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum TreeSync {
+    /// A team barrier per level (`2 ceil(log2 P)` barriers per reduction). The default.
+    Barrier,
+    /// 8-byte epoch flags per PE (a gather flag and a broadcast flag, written by their owner with local stores; a
+    /// reader polls the flag with gets until it is `>=` the epoch, then gets the data). No barriers. `timeout_s`
+    /// bounds a wait (an error, not a hang); `stress` adds a seeded delay before every flag store, for tests.
+    EpochFlag {
+        /// seconds before a flag wait reports [`CommError::Runtime`]
+        timeout_s: f64,
+        /// seeded delays before the flag stores
+        stress: bool,
+    },
+}
+
+/// Options of [`TeamComm::with_opts`].
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct CommOpts {
+    /// Buffers of at most this many words are reduced by the tree (a binomial gather of the unsummed contributions,
+    /// the left fold in PE order at PE 0, a binomial broadcast): the same bits as the all-gather, `2 ceil(log2 P)`
+    /// hops instead of `P - 1` gets per PE. 0 (the default) switches the tree off.
+    pub tree_max: usize,
+    /// the tree's synchronization
+    pub tree_sync: TreeSync,
+}
+
+impl Default for CommOpts {
+    fn default() -> Self {
+        Self {
+            tree_max: 0,
+            tree_sync: TreeSync::Barrier,
+        }
+    }
+}
+
+impl CommOpts {
+    /// The tree for buffers up to [`TREE_MAX`] words, with a barrier per level.
+    #[must_use]
+    pub fn tree() -> Self {
+        Self {
+            tree_max: TREE_MAX,
+            tree_sync: TreeSync::Barrier,
+        }
+    }
+    /// Set [`Self::tree_max`].
+    #[must_use]
+    pub fn with_tree_max(mut self, v: usize) -> Self {
+        self.tree_max = v;
+        self
+    }
+    /// Set [`Self::tree_sync`].
+    #[must_use]
+    pub fn with_tree_sync(mut self, v: TreeSync) -> Self {
+        self.tree_sync = v;
+        self
+    }
+}
+
+/// The tree's scratch: per PE two slots of a gather area (`P * tree_max` words) and a result area (`tree_max`).
+struct Tree {
+    max: usize,
+    sync: TreeSync,
+    data: UnsafeArray<u64>,
+    /// [`TreeSync::EpochFlag`]: per PE, the gather-complete and result-ready epochs
+    flags: Option<UnsafeArray<u64>>,
+    calls: u64,
+}
 
 /// Counters of a [`TeamComm`] (this PE).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -34,6 +109,8 @@ pub struct CommStats {
     pub t_allreduce: f64,
     /// calls of [`Comm::barrier`]
     pub barriers: u64,
+    /// reductions that went by the tree
+    pub tree_reductions: u64,
 }
 
 /// A Lamellar team as a [`Comm`], with the library's own fixed-order all-reduce.
@@ -51,6 +128,17 @@ pub struct CommStats {
 /// The alternating slots make a barrier at the end unnecessary: a PE overwrites a slot two calls later, after the
 /// barrier of the call in between, which every PE enters only after it finished reading.
 ///
+/// # The tree ([`CommOpts::tree_max`], an option)
+///
+/// Buffers of at most `tree_max` words can instead go by a binomial tree: PE `p` with `p % 2s == 0` appends the `s`
+/// unsummed contributions of PE `p + s` at level `s = 1, 2, 4, ...`, PE 0 left-folds all `P` in PE order, and the
+/// result travels back down the same tree. The operands and their order are those of the all-gather, so the bits are
+/// identical, with `2 ceil(log2 P)` hops instead of `P - 1` gets per PE. Levels wait by a team barrier
+/// ([`TreeSync::Barrier`], the default) or by 8-byte epoch flags ([`TreeSync::EpochFlag`]). Two alternating slots
+/// make a final barrier unnecessary: a PE rewrites a slot two calls later, after the call in between, which every
+/// reader of that slot entered only after it finished reading (with flags: a child waits for its parent's result
+/// of the call in between, which the parent produces only after it finished the earlier call).
+///
 /// It bypasses the backends' native collectives (UCC, `fi_allreduce`, the ROFI collective), whose order may depend on
 /// the message size and the backend. For speed without the ordering guarantee use `UnsafeArray::sum_all` directly.
 ///
@@ -66,15 +154,51 @@ pub struct TeamComm {
     scratch: UnsafeArray<u64>,
     calls: u64,
     stats: CommStats,
+    tree: Option<Tree>,
 }
 
 impl TeamComm {
     /// **Collective** (every PE of `team` calls it or none): allocate the scratch array (`4 * 2^16` words, 2 MiB, per
     /// PE) over `team`.
     pub fn new(team: &Arc<LamellarTeam>) -> Result<Self, CommError> {
+        Self::with_opts(team, CommOpts::default())
+    }
+
+    /// **Collective** (every PE of `team` calls it or none, with the same options): [`Self::new`], with the tree
+    /// reduction for short buffers if `opts.tree_max > 0` (its scratch: `2 (P + 1) tree_max` words per PE, and 2
+    /// flag words with [`TreeSync::EpochFlag`]).
+    pub fn with_opts(team: &Arc<LamellarTeam>, opts: CommOpts) -> Result<Self, CommError> {
         let me = team.team_pe_id().map_err(|_| CommError::NotInTeam)?;
         let np = team.num_pes();
+        if let TreeSync::EpochFlag { timeout_s, .. } = opts.tree_sync
+            && !(timeout_s.is_finite() && timeout_s > 0.0)
+        {
+            return Err(CommError::InvalidArgument(
+                "the tree flag timeout must be finite and > 0",
+            ));
+        }
         let scratch = UnsafeArray::<u64>::new(team, PER_PE * np, Distribution::Block).block();
+        let tree = if opts.tree_max > 0 && np > 1 {
+            let per = 2 * (np + 1) * opts.tree_max;
+            let data = UnsafeArray::<u64>::new(team, per * np, Distribution::Block).block();
+            let flags = match opts.tree_sync {
+                TreeSync::EpochFlag { .. } => {
+                    Some(UnsafeArray::<u64>::new(team, 2 * np, Distribution::Block).block())
+                }
+                TreeSync::Barrier => None,
+            };
+            // the flag words start at 0 on every PE before anyone reads them
+            team.barrier();
+            Some(Tree {
+                max: opts.tree_max,
+                sync: opts.tree_sync,
+                data,
+                flags,
+                calls: 0,
+            })
+        } else {
+            None
+        };
         Ok(Self {
             team: team.clone(),
             me,
@@ -82,6 +206,7 @@ impl TeamComm {
             scratch,
             calls: 0,
             stats: CommStats::default(),
+            tree,
         })
     }
 
@@ -216,6 +341,166 @@ fn fold_into(
 }
 
 impl TeamComm {
+    /// Wait until PE `pe`'s flag word `which` (0 = gather complete, 1 = result ready) is at least `e`.
+    fn tree_wait(&self, pe: usize, which: usize, e: u64) -> Result<(), CommError> {
+        let Some(t) = &self.tree else { return Ok(()) };
+        let (Some(f), TreeSync::EpochFlag { timeout_s, .. }) = (&t.flags, t.sync) else {
+            return Ok(());
+        };
+        let deadline = Instant::now() + Duration::from_secs_f64(timeout_s);
+        loop {
+            // SAFETY: 2 words per PE, `which < 2`. The owner writes the word with plain local stores; a racing get
+            // reads an older or the newer (8-byte aligned) value, and the values only grow, so `>=` tolerates both.
+            let got = unsafe { f.blocking_get_pe(pe, which) };
+            if got >= e {
+                std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+                return Ok(());
+            }
+            if Instant::now() > deadline {
+                return Err(CommError::Runtime("tree reduction flag wait timed out"));
+            }
+            std::thread::yield_now();
+        }
+    }
+
+    /// Store this PE's flag word `which`, after a release fence (the data it announces is stored before).
+    fn tree_flag(&self, which: usize, e: u64) {
+        let Some(t) = &self.tree else { return };
+        let (Some(f), TreeSync::EpochFlag { stress, .. }) = (&t.flags, t.sync) else {
+            return;
+        };
+        if stress {
+            let d = crate::seed::bits(e, self.me as u64, which as u64) % 200;
+            std::thread::sleep(Duration::from_micros(d));
+        }
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+        // SAFETY: only this PE writes its own flag words; readers only get them.
+        unsafe { f.mut_local_data()[which] = e };
+        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// The synchronization point of one tree level: a barrier, or nothing (the flags are waited for per get).
+    fn tree_level(&self) {
+        if let Some(t) = &self.tree
+            && t.sync == TreeSync::Barrier
+        {
+            self.team.barrier();
+        }
+    }
+
+    /// One reduction of `ch` (at most `tree_max` words) by the tree.
+    fn tree_round(
+        &mut self,
+        ch: &mut [u64],
+        op: &impl Fn(u64, u64) -> u64,
+    ) -> Result<(), CommError> {
+        let (me, np, n) = (self.me, self.np, ch.len());
+        let Some(t) = self.tree.as_mut() else {
+            return Err(CommError::Runtime("no tree"));
+        };
+        let max = t.max;
+        let per = 2 * (np + 1) * max;
+        let slot = (t.calls % 2) as usize * (np + 1) * max;
+        t.calls += 1;
+        let e = t.calls;
+        let gather = slot;
+        let result = slot + np * max;
+        {
+            // SAFETY: this PE's own block; the slot's previous readers (two calls ago) finished before this PE could
+            // pass the synchronization of the call in between (module documentation of the tree in `CommOpts`).
+            let loc = unsafe { t.data.mut_local_data() };
+            loc[gather..gather + n].copy_from_slice(ch);
+        }
+        let mut res = Ok(());
+        // binomial gather: at level s, PE p (p % 2s == 0) appends the s contributions of PE p + s
+        let mut s = 1usize;
+        while s < np {
+            self.tree_level();
+            if me.is_multiple_of(2 * s) && me + s < np {
+                let child = me + s;
+                let cnt = s.min(np - child);
+                if res.is_ok() {
+                    res = self.tree_wait(child, 0, e);
+                }
+                if res.is_ok() {
+                    let Some(t) = self.tree.as_ref() else {
+                        return Err(CommError::Runtime("no tree"));
+                    };
+                    // SAFETY: PE `child` completed its subtree's contributions (it passed this level's barrier or
+                    // set its gather flag after its own gets completed) and does not write the slot again before
+                    // this PE finished this call.
+                    let v = unsafe { t.data.get_buffer(child * per + gather, cnt * n) }
+                        .spawn()
+                        .block();
+                    if v.len() == cnt * n {
+                        // SAFETY: this PE's own block, a range no one reads before this call's later levels.
+                        let loc = unsafe { t.data.mut_local_data() };
+                        loc[gather + s * n..gather + (s + cnt) * n].copy_from_slice(&v);
+                    } else {
+                        res = Err(CommError::Runtime("tree piece of the wrong length"));
+                    }
+                    self.stats.elements_fetched += (cnt * n) as u64;
+                }
+            }
+            s *= 2;
+        }
+        self.tree_flag(0, e);
+        // the left fold in PE order at the root
+        if me == 0 {
+            let Some(t) = self.tree.as_ref() else {
+                return Err(CommError::Runtime("no tree"));
+            };
+            // SAFETY: this PE's own block, complete after the gather.
+            let loc = unsafe { t.data.mut_local_data() };
+            let (g, r) = loc[gather..].split_at_mut(np * max);
+            let r = &mut r[..n];
+            r.copy_from_slice(&g[..n]);
+            for p in 1..np {
+                for (o, x) in r.iter_mut().zip(&g[p * n..(p + 1) * n]) {
+                    *o = op(*o, *x);
+                }
+            }
+            ch.copy_from_slice(r);
+            self.tree_flag(1, e);
+        }
+        // binomial broadcast, top level first: at level s, PE p (p % 2s == s) gets the result of PE p - s
+        let mut s = 1usize;
+        while 2 * s < np {
+            s *= 2;
+        }
+        while s >= 1 {
+            self.tree_level();
+            if me % (2 * s) == s {
+                let parent = me - s;
+                if res.is_ok() {
+                    res = self.tree_wait(parent, 1, e);
+                }
+                if res.is_ok() {
+                    let Some(t) = self.tree.as_ref() else {
+                        return Err(CommError::Runtime("no tree"));
+                    };
+                    // SAFETY: the parent stored the result before this level's barrier (or its result flag).
+                    let v = unsafe { t.data.get_buffer(parent * per + result, n) }
+                        .spawn()
+                        .block();
+                    if v.len() == n {
+                        ch.copy_from_slice(&v);
+                        // SAFETY: this PE's own result area, read by its children at the next levels.
+                        let loc = unsafe { t.data.mut_local_data() };
+                        loc[result..result + n].copy_from_slice(&v);
+                    } else {
+                        res = Err(CommError::Runtime("tree result of the wrong length"));
+                    }
+                    self.stats.elements_fetched += n as u64;
+                }
+                self.tree_flag(1, e);
+            }
+            s /= 2;
+        }
+        self.stats.tree_reductions += 1;
+        res
+    }
+
     /// Every round of a reduction of `buf` (as words) with `op`.
     fn reduce_words(
         &mut self,
@@ -227,6 +512,16 @@ impl TeamComm {
         }
         let t0 = Instant::now();
         let mut res = Ok(());
+        if let Some(t) = &self.tree
+            && buf.len() <= t.max
+            && !buf.is_empty()
+        {
+            let r = self.tree_round(buf, &op);
+            self.stats.allreduces += 1;
+            self.stats.elements += buf.len() as u64;
+            self.stats.t_allreduce += t0.elapsed().as_secs_f64();
+            return r;
+        }
         for ch in buf.chunks_mut(ROUND) {
             // every PE runs every round (same length everywhere), even after a local error, so that the barriers match
             let r = self.round(ch, &op);
@@ -262,5 +557,65 @@ impl Comm for TeamComm {
         self.stats.barriers += 1;
         self.team.barrier();
         Ok(())
+    }
+    /// A Lamellar sub-team of `members` (`LamellarTeam::create_subteam_from_arch`, collective over this team) and a
+    /// [`TeamComm`] on it (collective over the members), with this communicator's options.
+    fn split(&mut self, members: &[u32]) -> Result<Option<Box<dyn Comm + Send>>, CommError> {
+        super::check_members(members, self.np)?;
+        let arch = ListArch {
+            pes: members.iter().map(|&p| p as usize).collect(),
+        };
+        let mine = members.binary_search(&(self.me as u32)).is_ok();
+        // Collective over the parent. The runtime returns a team handle on every parent PE, members or not; on a
+        // non-member its `team_pe_id` is an error and the handle is dropped here (every PE drops its handle, so the
+        // team is torn down consistently).
+        let sub = LamellarTeam::create_subteam_from_arch(self.team.clone(), arch);
+        let member = sub.as_ref().map(|t| t.team_pe_id().is_ok());
+        match (sub, mine && member == Some(true)) {
+            (Some(_), false) if !mine && member == Some(false) => Ok(None),
+            (Some(t), true) => {
+                let opts = CommOpts {
+                    tree_max: self.tree.as_ref().map_or(0, |t| t.max),
+                    tree_sync: self.tree.as_ref().map_or(TreeSync::Barrier, |t| t.sync),
+                };
+                Ok(Some(Box::new(TeamComm::with_opts(&t, opts)?)))
+            }
+            (None, false) => Ok(None),
+            _ => Err(CommError::Runtime(
+                "sub-team membership differs from the member list",
+            )),
+        }
+    }
+}
+
+/// The PEs of a [`Comm::split`] sub-team, as ranks of the parent team.
+#[derive(Clone, Debug, Hash)]
+struct ListArch {
+    pes: Vec<usize>,
+}
+
+impl lamellar::LamellarArch for ListArch {
+    fn num_pes(&self) -> usize {
+        self.pes.len()
+    }
+    fn start_pe(&self) -> usize {
+        self.pes.first().copied().unwrap_or(0)
+    }
+    fn end_pe(&self) -> usize {
+        self.pes.last().copied().unwrap_or(0)
+    }
+    fn parent_pe_id(&self, team_pe: &usize) -> Result<usize, lamellar::IdError> {
+        self.pes.get(*team_pe).copied().ok_or(lamellar::IdError {
+            parent_pe: usize::MAX,
+            team_pe: *team_pe,
+        })
+    }
+    fn team_pe_id(&self, parent_pe: &usize) -> Result<usize, lamellar::IdError> {
+        self.pes
+            .binary_search(parent_pe)
+            .map_err(|_| lamellar::IdError {
+                parent_pe: *parent_pe,
+                team_pe: usize::MAX,
+            })
     }
 }

@@ -102,6 +102,58 @@ impl<E, K> SolverError<E, K> {
         matches!(self, SolverError::Remote)
     }
 
+    /// Map the family failure (`Method(k)` becomes `Method(f(k))`); every other variant is kept.
+    pub fn map_method<K2>(self, f: impl FnOnce(K) -> K2) -> SolverError<E, K2> {
+        match self {
+            SolverError::InvalidOpts(s) => SolverError::InvalidOpts(s),
+            SolverError::InvalidInput(s) => SolverError::InvalidInput(s),
+            SolverError::Shape {
+                what,
+                expected,
+                got,
+            } => SolverError::Shape {
+                what,
+                expected,
+                got,
+            },
+            SolverError::Operator(e) => SolverError::Operator(e),
+            SolverError::Callback(e) => SolverError::Callback(e),
+            SolverError::Checkpoint(e) => SolverError::Checkpoint(e),
+            SolverError::Comm(e) => SolverError::Comm(e),
+            #[cfg(feature = "lamellar")]
+            SolverError::Dist(e) => SolverError::Dist(e),
+            SolverError::Unsupported(s) => SolverError::Unsupported(s),
+            SolverError::Remote => SolverError::Remote,
+            SolverError::Method(k) => SolverError::Method(f(k)),
+        }
+    }
+
+    /// Map the operator error (`Operator(e)` becomes `Operator(f(e))`); every other variant is kept.
+    pub fn map_operator<E2>(self, f: impl FnOnce(E) -> E2) -> SolverError<E2, K> {
+        match self {
+            SolverError::InvalidOpts(s) => SolverError::InvalidOpts(s),
+            SolverError::InvalidInput(s) => SolverError::InvalidInput(s),
+            SolverError::Shape {
+                what,
+                expected,
+                got,
+            } => SolverError::Shape {
+                what,
+                expected,
+                got,
+            },
+            SolverError::Operator(e) => SolverError::Operator(f(e)),
+            SolverError::Callback(e) => SolverError::Callback(e),
+            SolverError::Checkpoint(e) => SolverError::Checkpoint(e),
+            SolverError::Comm(e) => SolverError::Comm(e),
+            #[cfg(feature = "lamellar")]
+            SolverError::Dist(e) => SolverError::Dist(e),
+            SolverError::Unsupported(s) => SolverError::Unsupported(s),
+            SolverError::Remote => SolverError::Remote,
+            SolverError::Method(k) => SolverError::Method(k),
+        }
+    }
+
     /// One meaning per word: a wrapped "another PE" or communicator error becomes `Remote` / `Comm` itself.
     pub(crate) fn normalize(self) -> Self {
         match self {
@@ -211,6 +263,27 @@ pub(crate) fn agree<T, E, K, C: Comm + ?Sized>(
         Ok(_) if any => Err(SolverError::Remote),
         Ok(v) => Ok(v),
     }
+}
+
+/// **Collective** (every PE calls it with its own local result): agree on a PE-local result before a collective
+/// call, so that no PE goes on into a collective operation while another returns. One all-reduce of an error flag;
+/// the PE that failed gets its error back, every other PE [`SolverError::Remote`]. Use it on local constructors and
+/// checks (for example [`Jacobi::new`](crate::linear::Jacobi::new), or an application's own input checks) whose
+/// outcome can differ between PEs:
+///
+/// ```
+/// use lamellar_solvers::comm::SerialComm;
+/// use lamellar_solvers::error::{SolverError, agree_result};
+/// use lamellar_solvers::linear::LinearFailure;
+/// let local: Result<u32, SolverError<std::convert::Infallible, LinearFailure>> =
+///     Err(SolverError::InvalidInput("bad"));
+/// assert!(matches!(agree_result(&mut SerialComm, local), Err(SolverError::InvalidInput(_))));
+/// ```
+pub fn agree_result<T, E, K, C: Comm + ?Sized>(
+    comm: &mut C,
+    res: Result<T, SolverError<E, K>>,
+) -> Result<T, SolverError<E, K>> {
+    agree(comm, res, false)
 }
 
 /// Whether `E` can fail (`Infallible` cannot): the per-product agreement is skipped otherwise.

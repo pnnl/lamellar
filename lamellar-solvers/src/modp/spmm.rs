@@ -151,7 +151,8 @@ impl CsrMatrix<i64> {
     }
 }
 
-/// Rows per rayon task in the products (fixed, so the split never depends on the thread count).
+/// Rows per rayon task in `spmm` (fixed, so the split never depends on the thread count); `spmm_t` splits into at
+/// most one range per thread, and runs serially on `PAR_ROWS` rows or fewer.
 #[cfg(feature = "rayon")]
 const PAR_ROWS: usize = 1024;
 
@@ -168,8 +169,10 @@ pub trait SpmmModp<F: PrimeField> {
         y: &mut [F::Elem],
         par: bool,
     ) -> Result<(), SparseError>;
-    /// `x = A^T y` without forming `A^T`: per-chunk partial outputs added mod `p` (exact, so the result does not
-    /// depend on the partition of rows among threads). Costs one output buffer of `ncols * b` per chunk with `par`.
+    /// `x = A^T y` without forming `A^T`: with `par`, the rows are split into at most one range per rayon thread
+    /// (balanced by nonzeros), each range accumulates into its own `ncols * b` buffer (the first into `x`), and the
+    /// buffers are added mod `p` (exact, so the result does not depend on the split). Costs at most `threads - 1`
+    /// extra buffers of `ncols * b`, and no more than the nonzeros pay for (`ncols` per thread).
     fn spmm_t(
         &self,
         f: &F,
@@ -235,6 +238,59 @@ pub(crate) fn spmm_t_rows<F: PrimeField, V: ModpValue<F>>(
     }
 }
 
+/// `x = A^T y` (`x` zeroed by the caller) on `nt >= 2` row ranges balanced by nonzeros: range 0 accumulates into `x`,
+/// ranges 1.. into one buffer each (`nt - 1` buffers of `ncols * b`), then the buffers are added into `x`. Exact, so
+/// the result equals the serial one bit for bit.
+#[cfg(feature = "rayon")]
+fn spmm_t_par<F: PrimeField, V: ModpValue<F>>(
+    a: &CsrMatrix<V>,
+    f: &F,
+    b: usize,
+    y: &[F::Elem],
+    nt: usize,
+    x: &mut [F::Elem],
+) {
+    use rayon::prelude::*;
+    let nnz = a.indptr[a.nrows];
+    let cuts: Vec<usize> = (0..=nt)
+        .map(|k| {
+            if k == nt {
+                a.nrows
+            } else {
+                let target = (nnz as u128 * k as u128 / nt as u128) as u64;
+                a.indptr[..a.nrows].partition_point(|&p| p < target)
+            }
+        })
+        .collect();
+    let run = |k: usize, out: &mut [F::Elem]| {
+        let (r0, r1) = (cuts[k], cuts[k + 1]);
+        spmm_t_rows(a, f, b, &y[r0 * b..r1 * b], r0..r1, out);
+    };
+    let (_, parts) = rayon::join(
+        || run(0, x),
+        || {
+            (1..nt)
+                .into_par_iter()
+                .map(|k| {
+                    let mut xp = vec![f.zero(); a.ncols * b];
+                    run(k, &mut xp);
+                    xp
+                })
+                .collect::<Vec<_>>()
+        },
+    );
+    let chunk = (PAR_ROWS * b).max(1);
+    x.par_chunks_mut(chunk).enumerate().for_each(|(ci, xs)| {
+        let o = ci * chunk;
+        let n = xs.len();
+        for p in &parts {
+            for (xi, &pi) in xs.iter_mut().zip(&p[o..o + n]) {
+                *xi = f.add(*xi, pi);
+            }
+        }
+    });
+}
+
 fn check_shape(what: &'static str, expected: usize, got: usize) -> Result<(), SparseError> {
     if expected == got {
         Ok(())
@@ -295,24 +351,16 @@ impl<F: PrimeField, V: ModpValue<F>> SpmmModp<F> for CsrMatrix<V> {
         }
         #[cfg(feature = "rayon")]
         if par && self.nrows > PAR_ROWS {
-            use rayon::prelude::*;
-            let nchunks = self.nrows.div_ceil(PAR_ROWS);
-            let parts: Vec<Vec<F::Elem>> = (0..nchunks)
-                .into_par_iter()
-                .map(|ci| {
-                    let r0 = ci * PAR_ROWS;
-                    let r1 = (r0 + PAR_ROWS).min(self.nrows);
-                    let mut xp = vec![f.zero(); self.ncols * b];
-                    spmm_t_rows(self, f, b, &y[r0 * b..r1 * b], r0..r1, &mut xp);
-                    xp
-                })
-                .collect();
-            for p in parts {
-                for (xi, pi) in x.iter_mut().zip(p) {
-                    *xi = f.add(*xi, pi);
-                }
+            // one range per thread, but no more ranges than row chunks, and no more extra `ncols * b` buffers to
+            // zero and add than the nonzeros pay for
+            let nnz = self.indptr[self.nrows] as usize;
+            let nt = rayon::current_num_threads()
+                .min(self.nrows.div_ceil(PAR_ROWS))
+                .min((nnz / self.ncols.max(1)).max(1));
+            if nt > 1 {
+                spmm_t_par(self, f, b, y, nt, x);
+                return Ok(());
             }
-            return Ok(());
         }
         let _ = par;
         spmm_t_rows(self, f, b, y, 0..self.nrows, x);
@@ -427,6 +475,63 @@ mod tests {
         a8.spmm_t(&f, 3, &y, &mut x2, true).unwrap();
         assert_eq!(x1, x2);
         assert_eq!(x1, dense_mul(&f, &a.transpose(), 3, &y));
+    }
+
+    /// The per-thread transpose equals the serial one bit for bit, for several pool sizes, fields, widths and shapes
+    /// (including fewer nonzeros than columns per thread, and empty rows at the range cuts).
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn par_spmm_t_thread_counts() {
+        fn check<F: PrimeField>(f: F, a: &CsrMatrix<i64>, b: usize)
+        where
+            F::Elem: ModpValue<F>,
+        {
+            let af = a.to_field(&f);
+            let a32: CsrMatrix<i32> = a.to_small().unwrap();
+            let s = Sampler::new(4);
+            let y: Vec<F::Elem> = (0..a.nrows * b)
+                .map(|i| s.elem(&f, 1, i as u64, 0))
+                .collect();
+            let mut want = vec![f.zero(); a.ncols * b];
+            af.spmm_t(&f, b, &y, &mut want, false).unwrap();
+            for nt in [1usize, 2, 3, 4, 7, 16] {
+                let pool = rayon::ThreadPoolBuilder::new()
+                    .num_threads(nt)
+                    .build()
+                    .unwrap();
+                pool.install(|| {
+                    // a dirty output: spmm_t overwrites it
+                    let mut x = vec![f.one(); a.ncols * b];
+                    af.spmm_t(&f, b, &y, &mut x, true).unwrap();
+                    assert_eq!(x, want, "field, {nt} threads, b = {b}");
+                    let mut x = vec![f.one(); a.ncols * b];
+                    a32.spmm_t(&f, b, &y, &mut x, true).unwrap();
+                    assert_eq!(x, want, "i32, {nt} threads, b = {b}");
+                });
+            }
+        }
+        // empty rows in the middle third, so that range cuts fall on empty rows
+        let full = rand_small(9000, 4_000, 3, 8, 5);
+        let t: Vec<(u32, u32, i64)> = (0..9000)
+            .filter(|i| !(3000..6000).contains(i))
+            .flat_map(|i| {
+                let (c, v) = full.row(i);
+                c.iter().zip(v).map(move |(&c, &v)| (i as u32, c, v))
+            })
+            .collect();
+        let gappy = CsrMatrix::from_triplets(9000, 4_000, t, |a, _| a, |a| a == 0).unwrap();
+        for (a, b) in [
+            (rand_small(5000, 300, 4, 3, 2), 3usize),
+            (rand_small(20_000, 2_000, 6, 11, 1 << 15), 5),
+            (gappy, 2),
+            // fewer nonzeros than columns: the serial path
+            (rand_small(9000, 40_000, 3, 8, 5), 2),
+        ] {
+            check(Mersenne61, &a, b);
+            check(Mont64::new(P61).unwrap(), &a, b);
+            check(Barrett31::new((1 << 31) - 1).unwrap(), &a, b);
+            check(Barrett31::new(3).unwrap(), &a, 1);
+        }
     }
 
     #[test]

@@ -233,6 +233,14 @@ pub trait DistOperator {
         let r = self.local_range();
         r.end.saturating_sub(r.start) as usize
     }
+    /// Checkpoint identity entries (`key = value`, keys prefixed, for example `grid_*`) that say what this PE's block
+    /// means beyond its offsets: a grid's dimensions and decomposition, whose box-blocked numbering changes with the
+    /// decomposition while the offsets may not. [`Checkpointer::for_operator`](crate::checkpoint::Checkpointer::for_operator)
+    /// records them, so a resume under another decomposition is refused. Provided: none (a contiguous block of a
+    /// globally numbered vector). Wrappers forward them.
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
 }
 
 impl<O: DistOperator + ?Sized> DistOperator for &mut O {
@@ -241,6 +249,9 @@ impl<O: DistOperator + ?Sized> DistOperator for &mut O {
     }
     fn local_range(&self) -> Range<u64> {
         (**self).local_range()
+    }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        (**self).identity_entries()
     }
     fn local_len(&self) -> usize {
         (**self).local_len()

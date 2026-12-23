@@ -17,7 +17,7 @@ use crate::modp::ModpError;
 use crate::modp::field::{PrimeField, Sampler};
 use crate::modp::spmm::{ModpValue, SpmmModp};
 use crate::modp::wiedemann::operator::{
-    OperatorError, Products, Stage, remote_partner_runs, stage_crosses, stage_local,
+    OperatorError, Products, Stage, remote_partner_runs, scale_rows, stage_crosses, stage_local,
 };
 use crate::modp::wiedemann::{Preconditioner, RankOperator, RankOperatorOpts};
 use crate::sparse::SparseValue;
@@ -51,18 +51,18 @@ pub struct SpmvOpts {
     pub transpose: Transpose,
     /// The largest single get, in rows (as in [`HaloOpts`]).
     pub get_piece: usize,
-    /// rayon in the local products. A no-op without the `rayon` feature; never changes results.
+    /// rayon in the local products. A no-op without the `rayon` feature; never changes results. Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
 }
 
 impl SpmvOpts {
-    /// Width `block`, `ScatterAdd`, default get size, `par = true`.
+    /// Width `block`, `ScatterAdd`, default get size, `par = false`.
     pub fn new(block: usize) -> Self {
         Self {
             block,
             transpose: Transpose::ScatterAdd,
             get_piece: HaloOpts::default().get_piece,
-            par: true,
+            par: false,
         }
     }
 
@@ -131,6 +131,10 @@ where
     hs: Option<Halo<F::Elem>>,
     /// scatter-add receipts: (global slot index, len, owned local column), in source-PE order
     recv: Vec<(u64, usize, usize)>,
+    /// workspace of `(n_own + ghost_len) * b`: `[x_own | ghosts]` in `apply`, the local `A^T y` in `apply_t`
+    ws: Vec<F::Elem>,
+    /// workspace of the longest receipt (`apply_t`)
+    rbuf: Vec<F::Elem>,
     stats: SpmvStats,
 }
 
@@ -225,6 +229,8 @@ where
         } else {
             (None, Vec::new())
         };
+        let ws = vec![f.zero(); (a.n_own() + a.ghost_len()) * w];
+        let rbuf = vec![f.zero(); recv.iter().map(|r| r.1).max().unwrap_or(0) * w];
         Ok(Self {
             f,
             a,
@@ -233,6 +239,8 @@ where
             hx,
             hs,
             recv,
+            ws,
+            rbuf,
             stats: SpmvStats::default(),
         })
     }
@@ -263,41 +271,57 @@ where
             &zx
         };
         let t0 = Instant::now();
-        let mut xf = Vec::with_capacity((n_own + self.a.ghost_len()) * w);
-        xf.extend_from_slice(xs);
+        // [x_own | ghosts] in the persistent workspace; the ghost gets land in its tail
+        let own = n_own * w;
+        let mut xf = std::mem::take(&mut self.ws);
         xf.resize((n_own + self.a.ghost_len()) * w, f.zero());
-        let runs = self.a.ghost_runs().to_vec();
-        let r = self.hx.with_published(xs, |p| -> Result<(), DistError> {
-            let mut at = n_own * w;
-            for r in &runs {
-                p.get(r.start..r.start + r.len as u64, &mut xf[at..at + r.len * w])?;
-                at += r.len * w;
-            }
-            Ok(())
+        xf[..own].copy_from_slice(xs);
+        let a = &self.a;
+        let r = self.hx.with_published(xs, |p| {
+            p.get_runs_into(
+                a.ghost_runs()
+                    .iter()
+                    .map(|r| r.start..r.start + r.len as u64),
+                &mut xf,
+                own,
+            )
         });
         self.stats.t_exchange += t0.elapsed().as_secs_f64();
         self.stats.fetched += (self.a.ghost_len() * w) as u64;
         let r = r.and_then(|x| x);
-        let t0 = Instant::now();
-        let mut out = vec![f.zero(); nrows * w];
-        let c = self
-            .a
-            .local()
-            .spmm(&f, w, &xf, &mut out, self.opts.par)
-            .map_err(|_| DistError::Runtime("local product"));
-        self.stats.t_compute += t0.elapsed().as_secs_f64();
+        // the product goes straight into y; with a bad block or a failed exchange, y is left as it was
+        let mut c = Ok(());
+        if bad.is_none() && r.is_ok() {
+            let t0 = Instant::now();
+            c = self
+                .a
+                .local()
+                .spmm(&f, w, &xf, y, self.opts.par)
+                .map_err(|_| DistError::Runtime("local product"));
+            self.stats.t_compute += t0.elapsed().as_secs_f64();
+        }
+        self.ws = xf;
         self.stats.applies += 1;
         if let Some(e) = bad {
             return Err(e);
         }
         r?;
-        c?;
-        y.copy_from_slice(&out);
-        Ok(())
+        c
     }
 
     /// **Collective:** `x = A^T y`. With `Transpose::None`, `Err` on every PE before any collective call.
     pub fn apply_t(&mut self, y: &[F::Elem], x: &mut [F::Elem]) -> Result<(), DistError> {
+        self.apply_t_scaled(y, x, None)
+    }
+
+    /// [`Self::apply_t`], with row `i` of `x` then multiplied by `d[i]` (`d.len() == n_own`) in the same pass that
+    /// writes `x` (the same products as a separate scaling pass).
+    pub(crate) fn apply_t_scaled(
+        &mut self,
+        y: &[F::Elem],
+        x: &mut [F::Elem],
+        d: Option<&[F::Elem]>,
+    ) -> Result<(), DistError> {
         let f = self.f;
         let w = self.opts.block;
         let n_own = self.a.n_own();
@@ -315,7 +339,14 @@ where
                 what: "x block",
                 expected: (n_own * w) as u64,
                 got: x.len() as u64,
-            }));
+            }))
+            .or(d
+                .is_some_and(|d| d.len() != n_own)
+                .then_some(DistError::Shape {
+                    what: "scaling",
+                    expected: n_own as u64,
+                    got: d.map_or(0, |d| d.len()) as u64,
+                }));
         let zy;
         let ys: &[F::Elem] = if y.len() == nrows * w {
             y
@@ -325,7 +356,9 @@ where
         };
         let t0 = Instant::now();
         let ncl = n_own + self.a.ghost_len();
-        let mut t = vec![f.zero(); ncl * w];
+        // the local A^T y in the persistent workspace: [owned columns | partial sums of the ghost columns]
+        let mut t = std::mem::take(&mut self.ws);
+        t.resize(ncl * w, f.zero());
         let c = self
             .a
             .local()
@@ -333,16 +366,18 @@ where
             .map_err(|_| DistError::Runtime("local product"));
         self.stats.t_compute += t0.elapsed().as_secs_f64();
         let t0 = Instant::now();
-        let (own, partial) = t.split_at(n_own * w);
-        let mut out = own.to_vec();
+        let (own, partial) = t.split_at_mut(n_own * w);
         let recv = &self.recv;
+        let rbuf = &mut self.rbuf;
+        // the receipts are added into the owned part in place, in source-PE order
         let r = hs.with_published(partial, |p| -> Result<u64, DistError> {
             let mut got = 0u64;
-            let mut buf = Vec::new();
             for &(slot, len, col) in recv {
-                buf.resize(len * w, f.zero());
-                p.get(slot..slot + len as u64, &mut buf)?;
-                for (o, &v) in out[col * w..(col + len) * w].iter_mut().zip(&buf) {
+                p.get_runs_into(std::iter::once(slot..slot + len as u64), rbuf, 0)?;
+                for (o, &v) in own[col * w..(col + len) * w]
+                    .iter_mut()
+                    .zip(&rbuf[..len * w])
+                {
                     *o = f.add(*o, v);
                 }
                 got += (len * w) as u64;
@@ -351,13 +386,26 @@ where
         });
         self.stats.t_exchange += t0.elapsed().as_secs_f64();
         self.stats.applies_t += 1;
-        if let Some(e) = bad {
-            return Err(e);
-        }
-        self.stats.fetched += r.clone().and_then(|x| x)?;
-        c?;
-        x.copy_from_slice(&out);
-        Ok(())
+        let done = (|| {
+            if let Some(e) = bad {
+                return Err(e);
+            }
+            self.stats.fetched += r.and_then(|x| x)?;
+            c?;
+            match d {
+                None => x.copy_from_slice(own),
+                Some(d) => {
+                    for ((xr, or), &di) in x.chunks_mut(w).zip(own.chunks(w)).zip(d) {
+                        for (xv, &ov) in xr.iter_mut().zip(or) {
+                            *xv = f.mul(ov, di);
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+        self.ws = t;
+        done
     }
 
     /// The field.
@@ -419,15 +467,18 @@ where
     }
     fn out(
         &mut self,
-        _f: &F,
-        _w: usize,
+        f: &F,
+        w: usize,
         v: &[F::Elem],
         t: &mut [F::Elem],
+        d: &[F::Elem],
     ) -> Result<(), OperatorError> {
         if self.on_rows {
-            self.spmv.apply_t(v, t)?
+            // D2 in the pass that writes t
+            self.spmv.apply_t_scaled(v, t, Some(d))?
         } else {
-            self.spmv.apply(v, t)?
+            self.spmv.apply(v, t)?;
+            scale_rows(f, d, w, t);
         }
         Ok(())
     }

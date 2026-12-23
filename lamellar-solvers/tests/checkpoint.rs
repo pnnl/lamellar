@@ -253,6 +253,65 @@ fn crash_points_one_slot() {
     assert!(ok);
 }
 
+/// A crash at every point of a write, then a resumed run that writes again (the case the resume helper above does
+/// not reach: it continues without checkpoints). The resumed write must succeed, must not reuse the crashed write's
+/// number (a crash between the two renames leaves `step-N` without `LATEST`; another client may still resolve
+/// `.step-N.tmp` to the removed directory), and must be what the next load returns.
+#[test]
+fn resumed_run_writes_after_every_crash_point() {
+    let points = |slots| match slots {
+        Slots::Two => vec![
+            CrashPoint::AfterBlocks,
+            CrashPoint::AfterDirRename,
+            CrashPoint::AfterLatestTmp,
+            CrashPoint::AfterLatestRename,
+        ],
+        Slots::One => vec![
+            CrashPoint::OneAfterLatestRemoved,
+            CrashPoint::OneAfterOldRemoved,
+            CrashPoint::AfterBlocks,
+            CrashPoint::AfterDirRename,
+            CrashPoint::AfterLatestTmp,
+            CrashPoint::AfterLatestRename,
+        ],
+    };
+    for slots in [Slots::Two, Slots::One] {
+        for at in points(slots) {
+            let d = tmpdir(&format!("rewrite-{slots:?}-{at:?}"));
+            let mk = |c: CheckpointConfig| {
+                Checkpointer::with_identity(&mut SerialComm, c, 0, 4, 4, Vec::new()).unwrap()
+            };
+            let mut out = [0u64; 4];
+            mk(cfg(&d, slots))
+                .write_blocks(&mut SerialComm, &[1u64; 4], &[], None)
+                .unwrap();
+            let mut k = mk(cfg(&d, slots).with_crash_point(at));
+            let crashed = k.next_step();
+            assert!(matches!(
+                k.write_blocks(&mut SerialComm, &[2u64; 4], &[], None),
+                Err(CkptError::InjectedCrash)
+            ));
+            let mut k = mk(cfg(&d, slots));
+            k.load_blocks(&mut SerialComm, &mut out).unwrap();
+            // (Slots::One may legitimately find nothing and start again from 1)
+            if slots == Slots::Two {
+                assert!(
+                    k.next_step() > crashed,
+                    "{slots:?} {at:?}: resumed write reuses {crashed}"
+                );
+            }
+            k.write_blocks(&mut SerialComm, &[3u64; 4], &[], None)
+                .unwrap_or_else(|e| panic!("{slots:?} {at:?}: resumed write: {e}"));
+            let r = mk(cfg(&d, slots))
+                .load_blocks(&mut SerialComm, &mut out)
+                .unwrap();
+            assert!(matches!(r, BlockResume::Resumed { .. }), "{slots:?} {at:?}");
+            assert_eq!(out, [3u64; 4], "{slots:?} {at:?}");
+            let _ = std::fs::remove_dir_all(&d);
+        }
+    }
+}
+
 #[test]
 fn stale_tmp_is_cleaned_and_numbering_continues() {
     let d = tmpdir("stale");
@@ -491,5 +550,166 @@ fn due_policy() {
         !ck.due(&mut SerialComm, &CheckpointPolicy::every_seconds(1e9))
             .unwrap()
     );
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A block of a globally numbered vector that is its own region map (the role a grid layout plays).
+struct Mapped {
+    lo: u64,
+    len: u64,
+    n: u64,
+}
+
+impl lamellar_solvers::layout::DistOperator for Mapped {
+    fn global_len(&self) -> u64 {
+        self.n
+    }
+    fn local_range(&self) -> std::ops::Range<u64> {
+        self.lo..self.lo + self.len
+    }
+    fn identity_entries(&self) -> Vec<(String, String)> {
+        vec![("map_n".into(), self.n.to_string())]
+    }
+}
+
+impl RegionMap for Mapped {
+    fn kind(&self) -> String {
+        "mapped".into()
+    }
+    fn region(&self) -> Vec<u64> {
+        vec![self.lo, self.len]
+    }
+    fn plan(&self, old: &[&[u64]]) -> Result<Vec<Piece>, &'static str> {
+        Contiguous {
+            lo: self.lo,
+            len: self.len,
+        }
+        .plan(old)
+    }
+}
+
+/// A serial communicator that counts its collective calls.
+#[derive(Default)]
+struct Counting(usize);
+
+impl lamellar_solvers::comm::Comm for Counting {
+    fn rank(&self) -> usize {
+        0
+    }
+    fn size(&self) -> usize {
+        1
+    }
+    fn allreduce_sum(&mut self, buf: &mut [f64]) -> Result<(), lamellar_solvers::comm::CommError> {
+        self.0 += 1;
+        SerialComm.allreduce_sum(buf)
+    }
+    fn barrier(&mut self) -> Result<(), lamellar_solvers::comm::CommError> {
+        self.0 += 1;
+        Ok(())
+    }
+    fn allreduce_u64(
+        &mut self,
+        buf: &mut [u64],
+        op: lamellar_solvers::comm::ReduceOp,
+    ) -> Result<(), lamellar_solvers::comm::CommError> {
+        self.0 += 1;
+        SerialComm.allreduce_u64(buf, op)
+    }
+}
+
+/// `for_region_map` records the map's regions in one construction: fewer collectives than `for_operator` followed by
+/// `with_regions` (exactly the default regions' gather fewer), the same manifest, and a redistributing load of it.
+#[test]
+fn for_region_map_folds_the_region_gathers() {
+    let op = Mapped {
+        lo: 0,
+        len: 12,
+        n: 12,
+    };
+    let block: Vec<f64> = (0..12).map(|i| f64::from(i) * 0.5).collect();
+    let (d1, d2) = (tmpdir("frm-two"), tmpdir("frm-one"));
+    let mut c = Counting::default();
+    let mut two =
+        Checkpointer::for_operator(&mut c, cfg(&d1, Slots::One), &op, &opts(), &TIMES).unwrap();
+    let n_for_operator = c.0;
+    two = two.with_regions(&mut c, &op).unwrap();
+    let n_two = c.0;
+    let mut c = Counting::default();
+    let mut one =
+        Checkpointer::for_region_map(&mut c, cfg(&d2, Slots::One), &op, &opts(), &TIMES).unwrap();
+    let n_one = c.0;
+    assert_eq!(n_one, n_for_operator, "for_region_map gathers once");
+    assert!(n_one < n_two, "{n_one} collectives, {n_two} before");
+    two.write_blocks(&mut SerialComm, &block, &[], None)
+        .unwrap();
+    one.write_blocks(&mut SerialComm, &block, &[], None)
+        .unwrap();
+    let manifest = |d: &PathBuf| {
+        let step = std::fs::read_dir(d)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.join("manifest").is_file())
+            .unwrap();
+        std::fs::read_to_string(step.join("manifest")).unwrap()
+    };
+    assert_eq!(manifest(&d1), manifest(&d2));
+    let mut back = vec![0.0f64; 12];
+    let got =
+        Checkpointer::for_region_map(&mut SerialComm, cfg(&d2, Slots::One), &op, &opts(), &TIMES)
+            .unwrap()
+            .load_blocks_remap(&mut SerialComm, &op, &mut back)
+            .unwrap();
+    assert!(matches!(got, BlockResume::Resumed { .. }), "{got:?}");
+    assert_eq!(bits_f64(&back), bits_f64(&block));
+    let _ = std::fs::remove_dir_all(&d1);
+    let _ = std::fs::remove_dir_all(&d2);
+}
+
+fn bits_f64(x: &[f64]) -> Vec<u64> {
+    x.iter().map(|v| v.to_bits()).collect()
+}
+
+/// Array elements: `[f64; 1]` is the same format as `f64` (a block written as `f64` loads as `[f64; 1]`, as a
+/// manifest from before arrays would), `[f64; 2]` round-trips exactly, and a block of another width is refused.
+#[test]
+fn array_block_elements() {
+    let d = tmpdir("arr");
+    let cfgd = || cfg(&d, Slots::One);
+    let n = 6usize;
+    let open =
+        || Checkpointer::with_identity(&mut SerialComm, cfgd(), 0, n, n as u64, vec![]).unwrap();
+    let x: Vec<f64> = (0..n).map(|i| i as f64 * 0.25 - 1.0).collect();
+    open().write_blocks(&mut SerialComm, &x, &[], None).unwrap();
+    let mut one = vec![[0.0f64; 1]; n];
+    assert!(matches!(
+        open().load_blocks(&mut SerialComm, &mut one).unwrap(),
+        BlockResume::Resumed { .. }
+    ));
+    assert!(
+        one.iter()
+            .zip(&x)
+            .all(|(a, b)| a[0].to_bits() == b.to_bits())
+    );
+    let mut two = vec![[0.0f64; 2]; n];
+    let got = open().load_blocks(&mut SerialComm, &mut two);
+    assert!(matches!(got, Err(CkptError::Format(_))), "{got:?}");
+    let pairs: Vec<[f64; 2]> = x.iter().map(|&v| [v, -2.0 * v]).collect();
+    open()
+        .write_blocks(&mut SerialComm, &pairs, &[], None)
+        .unwrap();
+    assert!(matches!(
+        open().load_blocks(&mut SerialComm, &mut two).unwrap(),
+        BlockResume::Resumed { .. }
+    ));
+    assert!(
+        two.iter()
+            .zip(&pairs)
+            .all(|(a, b)| a[0].to_bits() == b[0].to_bits() && a[1].to_bits() == b[1].to_bits())
+    );
+    let mut scalar = vec![0.0f64; n];
+    assert!(matches!(
+        open().load_blocks(&mut SerialComm, &mut scalar),
+        Err(CkptError::Format(_))
+    ));
     let _ = std::fs::remove_dir_all(&d);
 }

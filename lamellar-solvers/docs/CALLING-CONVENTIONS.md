@@ -67,7 +67,7 @@ version it pins.
 - Halo geometry (`runs_of`): [what it returns]; `part_rows` = [value]; `gap` = [value]; `get_piece` = [value]
 
 ## Options
-- m = [..], tol = [..] (absolute, per step), reorth = [Full2], estimate = [Leading], par = [true], eigensolver = [ImplicitQl]
+- m = [..], tol = [..] (absolute, per step), reorth = [Full2], estimate = [Leading], par = [false (default) | true inside `pool.install`], eigensolver = [ImplicitQl]
 - [modp: WiedemannOpts target = [Rank | MinPoly], blocks = [b_u, b_v], seed = [..], max_steps = [..]; RankOperatorOpts precond = [Diagonal], precond_seed = [..]]
 - Results read from `Outcome { result, stats, resumed }`: [which counts are logged; timings informational only]
 - check_agreement = [off in production | on in tests]
