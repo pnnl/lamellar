@@ -710,6 +710,70 @@ impl<T: HaloElem> Published<'_, T> {
     }
 }
 
+impl<T: HaloElem> Published<'_, T> {
+    /// One-sided: the global row ranges `runs` of the published vector, one after the other, straight into
+    /// `dst[at..]` (`width` elements per row), in pieces of at most `get_piece` rows: no staging buffer and no copy
+    /// (the gets land in `dst`, which is lent to the runtime as one buffer and split per piece, as in
+    /// [`Self::fetch_part`]). `dst` keeps its length; on `Err` its contents are unspecified.
+    #[cfg(feature = "modp")]
+    pub(crate) fn get_runs_into<I>(
+        &mut self,
+        runs: I,
+        dst: &mut Vec<T>,
+        at: usize,
+    ) -> Result<(), DistError>
+    where
+        I: IntoIterator<Item = Range<u64>>,
+        I::IntoIter: Clone,
+    {
+        let runs = runs.into_iter();
+        let mut need = 0usize;
+        for r in runs.clone() {
+            if r.end > self.part.n() || r.start > r.end {
+                return Err(DistError::OutOfRange);
+            }
+            need += (r.end - r.start) as usize * self.width;
+        }
+        if at > dst.len() || dst.len() - at < need {
+            return Err(DistError::Shape {
+                what: "get buffer",
+                expected: (at + need) as u64,
+                got: dst.len() as u64,
+            });
+        }
+        if need == 0 {
+            return Ok(());
+        }
+        let t0 = Instant::now();
+        let cap = dst.len();
+        let mut lb = LamellarBuffer::from_vec(self.team, std::mem::take(dst));
+        let mut rest = lb.split_off(at);
+        for r in runs {
+            for (idx, k) in self.pieces(r.start, (r.end - r.start) as usize) {
+                let tail = rest.split_off(k * self.width);
+                let head = std::mem::replace(&mut rest, tail);
+                self.get_into(idx, head);
+            }
+        }
+        drop(rest);
+        let back = if lb.try_reset() {
+            lb.try_unwrap().ok()
+        } else {
+            None
+        };
+        let ok = back.is_some();
+        *dst = back.unwrap_or_else(|| vec![T::default(); cap]);
+        self.stats.bytes_fetched += (need * std::mem::size_of::<T>()) as u64;
+        self.stats.t_fetch += t0.elapsed().as_secs_f64();
+        if !ok {
+            return Err(DistError::Runtime(
+                "transfer buffer still referenced after the gets",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Published<'_, f64> {
     /// [`Published::get`] for a complex vector (`width` 2).
     pub fn get_c64(&mut self, range: Range<u64>, out: &mut [c64]) -> Result<(), DistError> {

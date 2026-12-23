@@ -562,6 +562,10 @@ pub fn verify(a: &CsrMatrix<i64>, c: &Certificate) -> Result<Verified, CertError
 }
 
 /// Exact check that `D_k D_{k+1} = 0` over Z (entries in i128, overflow-checked; big integers on overflow).
+///
+/// Row by row (Gustavson): row `i` of the product is `sum_l D_k[i, l] * row_l(D_{k+1})`, accumulated in a sparse
+/// accumulator of `ncols(D_{k+1})` entries that is reset only where it was touched. No transpose is formed; the work is
+/// the number of multiplications of the product, plus `O(nrows + ncols)`.
 pub fn verify_composition_exact(
     d_k: &CsrMatrix<i64>,
     d_k1: &CsrMatrix<i64>,
@@ -569,44 +573,50 @@ pub fn verify_composition_exact(
     if d_k.ncols != d_k1.nrows {
         return Err(CertError::Malformed("shapes"));
     }
-    let mut acc: Vec<i128> = vec![0; d_k.nrows];
-    let mut big: Vec<Option<BigInt>> = vec![None; d_k.nrows];
-    let dt = d_k.transpose(); // column l of D_k
-    for j in 0..d_k1.ncols {
-        acc.fill(0);
-        big.iter_mut().for_each(|b| *b = None);
-        let mut touched = Vec::new();
-        // column j of D_{k+1}
-        for l in 0..d_k1.nrows {
-            let (c, v) = d_k1.row(l);
-            let Ok(pos) = c.binary_search(&(j as u32)) else {
-                continue;
-            };
-            let b = v[pos] as i128;
-            let (ri, rv) = dt.row(l);
-            for (&i, &a) in ri.iter().zip(rv) {
-                let iu = i as usize;
-                touched.push(iu);
+    let n = d_k1.ncols;
+    let mut acc: Vec<i128> = vec![0; n];
+    let mut big: Vec<Option<BigInt>> = vec![None; n];
+    let mut seen = vec![false; n];
+    let mut touched: Vec<usize> = Vec::new();
+    for i in 0..d_k.nrows {
+        let (ls, avs) = d_k.row(i);
+        for (&l, &a) in ls.iter().zip(avs) {
+            let (js, bvs) = d_k1.row(l as usize);
+            for (&j, &b) in js.iter().zip(bvs) {
+                let ju = j as usize;
+                if ju >= n {
+                    // outside the matrix: not an entry of the product
+                    continue;
+                }
+                if !seen[ju] {
+                    seen[ju] = true;
+                    touched.push(ju);
+                }
                 match (a as i128)
-                    .checked_mul(b)
-                    .and_then(|t| acc[iu].checked_add(t))
+                    .checked_mul(b as i128)
+                    .and_then(|t| acc[ju].checked_add(t))
                 {
-                    Some(s) if big[iu].is_none() => acc[iu] = s,
+                    Some(s) if big[ju].is_none() => acc[ju] = s,
                     _ => {
-                        let cur = big[iu].take().unwrap_or_else(|| BigInt::from(acc[iu]));
-                        big[iu] = Some(cur + BigInt::from(a) * BigInt::from(b as i64));
+                        let cur = big[ju].take().unwrap_or_else(|| BigInt::from(acc[ju]));
+                        big[ju] = Some(cur + BigInt::from(a) * BigInt::from(b));
                     }
                 }
             }
         }
-        for &i in &touched {
-            let nz = match &big[i] {
+        let mut nonzero = false;
+        for &j in &touched {
+            nonzero |= match &big[j] {
                 Some(b) => !b.is_zero(),
-                None => acc[i] != 0,
+                None => acc[j] != 0,
             };
-            if nz {
-                return Err(CertError::Invalid("D_k D_{k+1} has a nonzero entry"));
-            }
+            acc[j] = 0;
+            big[j] = None;
+            seen[j] = false;
+        }
+        touched.clear();
+        if nonzero {
+            return Err(CertError::Invalid("D_k D_{k+1} has a nonzero entry"));
         }
     }
     Ok(())
@@ -1172,6 +1182,155 @@ mod tests {
         );
     }
 
+    /// The column-by-column check with a stored transpose (the implementation before the row-wise one), as the
+    /// reference for its verdict.
+    fn composition_by_columns(
+        d_k: &CsrMatrix<i64>,
+        d_k1: &CsrMatrix<i64>,
+    ) -> Result<(), CertError> {
+        if d_k.ncols != d_k1.nrows {
+            return Err(CertError::Malformed("shapes"));
+        }
+        let mut acc: Vec<i128> = vec![0; d_k.nrows];
+        let mut big: Vec<Option<BigInt>> = vec![None; d_k.nrows];
+        let dt = d_k.transpose();
+        for j in 0..d_k1.ncols {
+            acc.fill(0);
+            big.iter_mut().for_each(|b| *b = None);
+            let mut touched = Vec::new();
+            for l in 0..d_k1.nrows {
+                let (c, v) = d_k1.row(l);
+                let Ok(pos) = c.binary_search(&(j as u32)) else {
+                    continue;
+                };
+                let b = v[pos] as i128;
+                let (ri, rv) = dt.row(l);
+                for (&i, &a) in ri.iter().zip(rv) {
+                    let iu = i as usize;
+                    touched.push(iu);
+                    match (a as i128)
+                        .checked_mul(b)
+                        .and_then(|t| acc[iu].checked_add(t))
+                    {
+                        Some(s) if big[iu].is_none() => acc[iu] = s,
+                        _ => {
+                            let cur = big[iu].take().unwrap_or_else(|| BigInt::from(acc[iu]));
+                            big[iu] = Some(cur + BigInt::from(a) * BigInt::from(b as i64));
+                        }
+                    }
+                }
+            }
+            for &i in &touched {
+                let nz = match &big[i] {
+                    Some(b) => !b.is_zero(),
+                    None => acc[i] != 0,
+                };
+                if nz {
+                    return Err(CertError::Invalid("D_k D_{k+1} has a nonzero entry"));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// `[A A]` and `[C; -C]`: the product `A C - A C` is zero, with cancellation across different inner indices;
+    /// entries up to `2^bits` in magnitude. With `bits = 62` the entries are positive, so with a few output columns
+    /// the partial sums of the `A C` half overflow i128 (the big-integer path).
+    fn cancelling_pair(
+        r: usize,
+        s: usize,
+        t: usize,
+        per_row: usize,
+        bits: u32,
+        seed: u64,
+    ) -> (CsrMatrix<i64>, CsrMatrix<i64>) {
+        let mut st = seed;
+        let mut next = move || {
+            st = st
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            st >> 1
+        };
+        let val = move |x: u64| {
+            let m = 1i64 << bits;
+            let v = if bits >= 62 {
+                (x % m as u64) as i64
+            } else {
+                (x % (2 * m as u64)) as i64 - m
+            };
+            if v == 0 { 1 } else { v }
+        };
+        let mut ta = Vec::new();
+        for i in 0..r {
+            for _ in 0..per_row {
+                let l = (next() % s as u64) as u32;
+                let v = val(next());
+                ta.push((i as u32, l, v));
+                ta.push((i as u32, l + s as u32, v));
+            }
+        }
+        let mut tc = Vec::new();
+        for l in 0..s {
+            for _ in 0..per_row {
+                let j = (next() % t as u64) as u32;
+                let v = val(next());
+                tc.push((l as u32, j, v));
+                tc.push(((l + s) as u32, j, -v));
+            }
+        }
+        let a = CsrMatrix::from_triplets(r, 2 * s, ta, |a, _| a, |a| a == 0).unwrap();
+        let c = CsrMatrix::from_triplets(2 * s, t, tc, |a, _| a, |a| a == 0).unwrap();
+        (a, c)
+    }
+
+    /// The row-wise check gives the column-wise verdict: on the boundary cases, a full simplex, and large random
+    /// cancelling pairs (small and 62-bit entries), each also with one entry changed.
+    #[test]
+    fn composition_rowwise_matches_columns() {
+        let (v, e, t) = rp2();
+        let mut cases = vec![(boundary(&v, &e), boundary(&e, &t))];
+        let s1 = subsets(9, 1);
+        let s2 = subsets(9, 2);
+        let s3 = subsets(9, 3);
+        let s4 = subsets(9, 4);
+        cases.push((boundary(&s1, &s2), boundary(&s2, &s3)));
+        cases.push((boundary(&s2, &s3), boundary(&s3, &s4)));
+        cases.push(cancelling_pair(3000, 2500, 4000, 6, 20, 1));
+        cases.push(cancelling_pair(400, 300, 500, 12, 62, 2));
+        cases.push(cancelling_pair(200, 300, 4, 12, 62, 4));
+        cases.push(cancelling_pair(50, 40, 60, 3, 62, 3));
+        let mut errs = 0;
+        for (k, (a, c)) in cases.into_iter().enumerate() {
+            assert_eq!(
+                verify_composition_exact(&a, &c),
+                composition_by_columns(&a, &c),
+                "case {k}"
+            );
+            assert_eq!(verify_composition_exact(&a, &c), Ok(()), "case {k}");
+            // one entry of D_{k+1} changed (its first and its middle entry), and one of D_k
+            for at in [0, c.vals.len() / 2] {
+                let mut bad = c.clone();
+                bad.vals[at] = if bad.vals[at] == -1 {
+                    1
+                } else {
+                    bad.vals[at] + 1
+                };
+                let want = composition_by_columns(&a, &bad);
+                assert_eq!(verify_composition_exact(&a, &bad), want, "case {k} at {at}");
+                errs += want.is_err() as usize;
+            }
+            let mut bad = a.clone();
+            let at = a.vals.len() / 3;
+            bad.vals[at] = if bad.vals[at] == 1 { 2 } else { 1 };
+            assert_eq!(
+                verify_composition_exact(&bad, &c),
+                composition_by_columns(&bad, &c),
+                "case {k}, D_k changed"
+            );
+        }
+        assert!(errs >= 8, "too few nonzero products: {errs}");
+    }
+
     #[test]
     fn compositions() {
         let (v, e, t) = rp2();
@@ -1183,6 +1342,10 @@ mod tests {
         assert!(verify_composition_exact(&d1, &bad).is_err());
         let s = subsets(5, 3);
         let _ = s;
+        assert_eq!(
+            verify_composition_exact(&d1, &d1),
+            Err(CertError::Malformed("shapes"))
+        );
         // a random check without an entry bound proves only "zero mod p" (M5b)
         let ev = CompositionEvidence::Random {
             primes: vec![1_000_003],
