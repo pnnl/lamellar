@@ -1585,7 +1585,11 @@ impl LamellarTeamRT {
             // Each PE's dropped word is written by that PE over the network; poll it atomically (CORE-9 / H-15).
             for pe in 0..self.dropped.local_len() {
                 while self.dropped.atomic_load_usize(pe, Ordering::SeqCst) != 1 {
-                    // std::thread::yield_now();
+                    // Progress the lamellae while waiting, as `barrier.rs` does. A peer's `put_dropped` flush can need this
+                    // PE's progress (AM-emulated RMA on UCX, e.g. RC+UD above RC's endpoint cap); without this the spin
+                    // relied on the runtime's worker threads still progressing in the background (UCX-TEARDOWN2, the
+                    // progress model's `fixed-nobg` case).
+                    self.lamellae.comm().flush_all();
                     if s.elapsed().as_secs_f64() > config().deadlock_warning_timeout {
                         println!(
                             "[WARNING]  Potential deadlock detected when trying to drop a LamellarTeam.\n\
