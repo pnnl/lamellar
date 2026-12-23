@@ -14,9 +14,10 @@ ignore = [
     # Unmaintained, no known vulnerability. Used by the runtime's internal macros; a drop-in fork
     # (`pastey`) exists. Replacing it is a dependency change, so it needs benchmarks before and after.
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained (archived), not vulnerable; replacement tracked separately" },
-    # Unmaintained, no known vulnerability. bincode 2 is the active-message wire format, so changing
-    # it is a protocol decision (and relates to the Darc serde finding CORE-2).
-    { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained, not vulnerable; wire-format change needs a design decision" },
+    # Unmaintained, no known vulnerability. A dev-dependency only: the serde_rdma_pingpong example
+    # compares it with other codecs. The active-message wire format is postcard; bincode is not in
+    # the library's dependency tree.
+    { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained, not vulnerable; dev-dependency of one codec-comparison example only" },
 ]
 
 [licenses]

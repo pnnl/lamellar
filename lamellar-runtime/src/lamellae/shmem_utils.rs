@@ -1,4 +1,3 @@
-use shared_memory::{Shmem, ShmemConf, ShmemError};
 use std::os::unix::io::AsRawFd;
 use std::path::PathBuf;
 
@@ -23,7 +22,7 @@ use std::path::PathBuf;
 /// the PEs of the node must stay within three quarters of the `/dev/shm` capacity), memfd for the rest.  The choice is a
 /// pure function of the segment size and node-wide constants, so the owner and every attaching PE of a segment agree.
 enum Backing {
-    Posix(#[allow(dead_code)] Shmem),
+    Posix(#[allow(dead_code)] PosixShm),
     /// The owner of an xpmem segment: anonymous memory that is exported, not shared memory.
     #[cfg(feature = "enable-xpmem")]
     XpmemOwner {
@@ -110,10 +109,8 @@ impl ShmemSegment {
     pub(crate) fn unlink_name(&self) {
         match &self.backing {
             Backing::Posix(shm) => {
-                if let Ok(name) = std::ffi::CString::new(shm.get_os_id()) {
-                    // SAFETY: `name` is a live NUL-terminated string; a missing name only yields an ignored error.
-                    unsafe { libc::shm_unlink(name.as_ptr()) };
-                }
+                // SAFETY: `name` is a live NUL-terminated string; a missing name only yields an ignored error.
+                unsafe { libc::shm_unlink(shm.name.as_ptr()) };
             }
             Backing::Memfd {
                 side: Some(side), ..
@@ -603,38 +600,177 @@ fn attach_memfd(
     }
 }
 
-/// Identity of a `/dev/shm` object: device and inode. Two stats that agree on both saw the same object.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct ShmIdentity {
-    dev: u64,
-    ino: u64,
+/// A POSIX shared-memory object (`/dev/shm/<name>`) mapped into this process: `shm_open` + `ftruncate` (creator) or
+/// `fstat` (attacher) + `mmap(MAP_SHARED)`. The descriptor stays open for the life of the mapping (the start-up sweep
+/// relies on every live segment being held, see `shm_sweep`). Drop unmaps, removes the name when this process created
+/// it (`owner`), and closes the descriptor.
+struct PosixShm {
+    name: std::ffi::CString,
+    /// -1 once closed (never seen by users: only during construction failures)
+    fd: libc::c_int,
+    /// null until mapped
+    map: *mut u8,
+    map_len: usize,
+    owner: bool,
 }
 
-/// Open `/dev/shm` object `name` read-only and check that it is ours: owned by this process's effective uid and
-/// mode 0600, which is what `ShmemConf::create` makes. The `shared_memory` crate does not expose the descriptor,
-/// so the check is a second `shm_open` on the same name. Returns the object's identity when it matches, so a
-/// caller that maps the name afterwards can confirm it mapped this same object; `Err(reason)` otherwise.
+/// Why `PosixShm::create` failed.
+enum CreateError {
+    /// the name exists (`O_EXCL`)
+    Exists,
+    Os(String),
+}
+
+/// Why `PosixShm::open` failed. Both are retried by `attach_posix` while it waits for the creator.
+enum OpenError {
+    /// the name is missing, or the object behind it is not ours (`check_shm_fd_is_ours`)
+    Refused(String),
+    /// the object is ours but not usable yet (not sized by its creator) or could not be mapped
+    Map(String),
+}
+
+impl PosixShm {
+    fn cname(name: &str) -> Result<std::ffi::CString, String> {
+        std::ffi::CString::new(name).map_err(|e| format!("bad segment name: {e}"))
+    }
+
+    /// Map the open descriptor `self.fd` (`self.map_len` bytes, shared, read/write).
+    fn map(&mut self) -> Result<(), String> {
+        // SAFETY: a shared mapping of `map_len` bytes of the open descriptor `fd` at a kernel-chosen address; the
+        // result is checked.
+        let p = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                self.map_len,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_SHARED,
+                self.fd,
+                0,
+            )
+        };
+        if p == libc::MAP_FAILED {
+            return Err(format!("mmap: {}", std::io::Error::last_os_error()));
+        }
+        self.map = p.cast::<u8>();
+        Ok(())
+    }
+
+    /// Create `name` exclusively with mode 0600 and `size` bytes, and map it. On failure nothing is left behind (the
+    /// partly built object is dropped, which removes the name it created).
+    fn create(name: &str, size: usize) -> Result<PosixShm, CreateError> {
+        let cname = Self::cname(name).map_err(CreateError::Os)?;
+        // SAFETY: `cname` is a live NUL-terminated string; flags and mode are plain integers; the result is checked.
+        let fd = unsafe {
+            libc::shm_open(
+                cname.as_ptr(),
+                libc::O_CREAT | libc::O_EXCL | libc::O_RDWR,
+                0o600 as libc::mode_t,
+            )
+        };
+        if fd < 0 {
+            let e = std::io::Error::last_os_error();
+            return Err(if e.raw_os_error() == Some(libc::EEXIST) {
+                CreateError::Exists
+            } else {
+                CreateError::Os(format!("shm_open: {e}"))
+            });
+        }
+        let mut shm = PosixShm {
+            name: cname,
+            fd,
+            map: std::ptr::null_mut(),
+            map_len: size,
+            owner: true,
+        };
+        // The creation mode is filtered by the umask; set it explicitly so that the attachers' 0600 check
+        // (`check_shm_fd_is_ours`) holds whatever the umask is. `fchmod` is not subject to the umask.
+        // SAFETY: `fd` is the descriptor just opened, owned by `shm`.
+        if unsafe { libc::fchmod(fd, 0o600) } != 0 {
+            return Err(CreateError::Os(format!(
+                "fchmod: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let len = libc::off_t::try_from(size)
+            .map_err(|_| CreateError::Os(format!("segment size {size} does not fit in off_t")))?;
+        // SAFETY: `fd` is the descriptor just opened, owned by `shm`.
+        if unsafe { libc::ftruncate(fd, len) } != 0 {
+            return Err(CreateError::Os(format!(
+                "ftruncate to {size} bytes: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        shm.map().map_err(CreateError::Os)?;
+        Ok(shm)
+    }
+
+    /// Open the existing object `name` read/write, check on the opened descriptor that it is ours (owner uid, mode
+    /// 0600) and at least `min_len` bytes, and map all of it.
+    fn open(name: &str, min_len: usize) -> Result<PosixShm, OpenError> {
+        let cname = Self::cname(name).map_err(OpenError::Refused)?;
+        // SAFETY: `cname` is a live NUL-terminated string; flags and mode are plain integers; the result is checked.
+        let fd = unsafe { libc::shm_open(cname.as_ptr(), libc::O_RDWR, 0) };
+        if fd < 0 {
+            return Err(OpenError::Refused(format!(
+                "shm_open({name}) for the ownership check failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
+        let mut shm = PosixShm {
+            name: cname,
+            fd,
+            map: std::ptr::null_mut(),
+            map_len: 0,
+            owner: false,
+        };
+        let size = check_shm_fd_is_ours(fd, name).map_err(OpenError::Refused)?;
+        if size < min_len {
+            // created but not sized yet (the creator's `ftruncate` comes after its `shm_open`)
+            return Err(OpenError::Map(format!(
+                "segment {name} is {size} bytes, expected {min_len}"
+            )));
+        }
+        shm.map_len = size;
+        shm.map().map_err(OpenError::Map)?;
+        Ok(shm)
+    }
+
+    fn as_ptr(&self) -> *mut u8 {
+        self.map
+    }
+}
+
+impl Drop for PosixShm {
+    fn drop(&mut self) {
+        if !self.map.is_null() {
+            // SAFETY: `map`/`map_len` are the mapping `PosixShm::map` made; nothing uses it after drop.
+            unsafe { libc::munmap(self.map.cast::<libc::c_void>(), self.map_len) };
+        }
+        if self.owner {
+            // SAFETY: `name` is a live NUL-terminated string; a name already removed (`unlink_name`) only yields an
+            // ignored error.
+            unsafe { libc::shm_unlink(self.name.as_ptr()) };
+        }
+        if self.fd >= 0 {
+            // SAFETY: the descriptor this object owns, closed once (here).
+            unsafe { libc::close(self.fd) };
+        }
+    }
+}
+
+/// Check that the open `/dev/shm` object `fd` (named `name`, for messages) is ours: owned by this process's
+/// effective uid and mode 0600, which is what `PosixShm::create` makes. Returns its size in bytes; `Err(reason)`
+/// otherwise.
 ///
 /// Why this exists (review finding NET-2): segment names are predictable (`lamellar_<job>_<size>_<id>`), so
 /// another local user can pre-create one with mode 0666. The old attach path then opened it and treated it as
-/// job memory, which gave that user read/write access to the heap and its inline reference counts.
-fn check_posix_segment_is_ours(name: &str) -> Result<ShmIdentity, String> {
-    let cname = std::ffi::CString::new(name).map_err(|e| format!("bad segment name: {e}"))?;
-    // SAFETY: `cname` is a live NUL-terminated string; flags and mode are plain integers; the result is checked.
-    let fd = unsafe { libc::shm_open(cname.as_ptr(), libc::O_RDONLY, 0) };
-    if fd < 0 {
-        return Err(format!(
-            "shm_open({name}) for the ownership check failed: {}",
-            std::io::Error::last_os_error()
-        ));
-    }
+/// job memory, which gave that user read/write access to the heap and its inline reference counts. The check is
+/// made on the descriptor that is then mapped, so the object cannot be replaced between the check and the map.
+fn check_shm_fd_is_ours(fd: libc::c_int, name: &str) -> Result<usize, String> {
     // SAFETY: an all-zero bit pattern is a valid value for the plain-data C struct `libc::stat`.
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    // SAFETY: `fd` is the open descriptor just returned by `shm_open` and `&mut st` is a valid, exclusively borrowed `stat`.
-    let rc = unsafe { libc::fstat(fd, &raw mut st) };
-    // SAFETY: `fd` is an open descriptor owned here and not used again after this close.
-    unsafe { libc::close(fd) };
-    if rc != 0 {
+    // SAFETY: `fd` is an open descriptor (the caller's) and `&mut st` is a valid, exclusively borrowed `stat`.
+    if unsafe { libc::fstat(fd, &raw mut st) } != 0 {
         return Err(format!(
             "fstat({name}) failed: {}",
             std::io::Error::last_os_error()
@@ -654,10 +790,7 @@ fn check_posix_segment_is_ours(name: &str) -> Result<ShmIdentity, String> {
             "segment {name} has mode {mode:o}; a Lamellar segment is created with mode 600"
         ));
     }
-    Ok(ShmIdentity {
-        dev: st.st_dev as u64,
-        ino: st.st_ino as u64,
-    })
+    Ok(usize::try_from(st.st_size).unwrap_or(0))
 }
 
 fn attach_posix(
@@ -676,16 +809,12 @@ fn attach_posix(
     let shmem = if create {
         // The creator never opens a pre-existing object under its name: that object is either a stale segment from a
         // crashed run of this job id (remove it and create afresh, as the shmem lamellae's heap does) or something
-        // another local user put there (which must not become job memory; see `check_posix_segment_is_ours`).
+        // another local user put there (which must not become job memory; see `check_shm_fd_is_ours`).
         if let Ok(cname) = std::ffi::CString::new(shmem_id.as_str()) {
             // SAFETY: `cname` is a live NUL-terminated string; a missing name only yields an ignored error.
             unsafe { libc::shm_unlink(cname.as_ptr()) };
         }
-        match ShmemConf::new()
-            .size(shmem_size)
-            .os_id(shmem_id.clone())
-            .create()
-        {
+        match PosixShm::create(&shmem_id, shmem_size) {
             Ok(m) => {
                 // SAFETY: `m` maps `shmem_size >= size_of::<usize>()` bytes at a page boundary and lives in the
                 // returned segment.
@@ -693,59 +822,38 @@ fn attach_posix(
                     .store(header, std::sync::atomic::Ordering::Release);
                 m
             }
-            Err(ShmemError::LinkExists) | Err(ShmemError::MappingIdExists) => panic!(
+            Err(CreateError::Exists) => panic!(
                 "unable to create shared memory {shmem_id}: the name exists and could not be removed; either another \
                  process is creating segment {id} of job {job_id} at the same time (several processes claim the same \
                  PE?) or another user holds the name"
             ),
-            Err(e) => panic!("unable to create shared memory {shmem_id:?} {e:?}"),
+            Err(CreateError::Os(e)) => panic!("unable to create shared memory {shmem_id:?}: {e}"),
         }
     } else {
         // Attachers wait for the creator (the memfd path waits the same way for its side file); a name that is present
-        // but not ours is an error, not something to use.
-        //
-        // Check BEFORE mapping, then map, then check again and require the same device+inode. A check only after
-        // the map is a time-of-check/time-of-use hole: another user plants a 0666 object, we map it, they unlink
-        // their object (allowed: /dev/shm is sticky, each user may remove their own names), the creator's exclusive
-        // create then succeeds, and a name-based check afterwards sees the creator's good object while we hold the
-        // planted mapping. With the check first, the mapped object is one that was ours at check time, and the
-        // inode comparison afterwards rejects any replacement in between (which, under the sticky bit, only our
-        // own job could do - a duplicate PE recreating the segment - and that is also wrong).
+        // but not ours is an error, not something to use. The ownership check is made on the descriptor that is
+        // mapped (`PosixShm::open`), so there is no window in which another user's object could be swapped in.
         let start = std::time::Instant::now();
         loop {
-            let before = match check_posix_segment_is_ours(&shmem_id) {
-                Ok(identity) => identity,
+            match PosixShm::open(&shmem_id, shmem_size) {
+                Ok(m) => break m,
+                // not published yet (or not ours, or not sized yet); the final verdict is given when the wait runs out
                 Err(_) if start.elapsed().as_secs() < 120 => {
-                    // not published yet (or not ours yet); the final verdict is given when the wait runs out
                     std::thread::sleep(std::time::Duration::from_millis(1));
-                    continue;
                 }
-                Err(why) => panic!(
+                Err(OpenError::Refused(why)) => panic!(
                     "refusing to attach shared memory {shmem_id} after {:?}: {why}",
                     start.elapsed()
                 ),
-            };
-            match ShmemConf::new().os_id(shmem_id.clone()).open() {
-                Ok(m) => match check_posix_segment_is_ours(&shmem_id) {
-                    Ok(after) if after == before => break m,
-                    Ok(after) => panic!(
-                        "refusing to attach shared memory {shmem_id}: the object was replaced between the ownership \
-                         check and the mapping ({before:?} -> {after:?})"
-                    ),
-                    Err(why) => panic!("refusing to attach shared memory {shmem_id}: {why}"),
-                },
-                Err(ShmemError::MapOpenFailed(_)) if start.elapsed().as_secs() < 120 => {
-                    std::thread::sleep(std::time::Duration::from_millis(1));
-                }
-                Err(e) => panic!(
-                    "unable to open shared memory {shmem_id:?} after {:?}: {e:?} (the creating PE has not published it)",
+                Err(OpenError::Map(e)) => panic!(
+                    "unable to open shared memory {shmem_id:?} after {:?}: {e} (the creating PE has not published it)",
                     start.elapsed()
                 ),
             }
         }
     };
 
-    // SAFETY: `shmem` maps `shmem_size` bytes at a page boundary and moves into the returned segment.
+    // SAFETY: `shmem` maps at least `shmem_size` bytes at a page boundary and moves into the returned segment.
     let word = unsafe { header_word(shmem.as_ptr()) };
     while word.load(std::sync::atomic::Ordering::Acquire) != header {
         std::thread::yield_now();
@@ -784,10 +892,10 @@ pub(crate) fn attach_xpmem_peers(
 
 #[cfg(test)]
 mod posix_ownership_tests {
-    //! The ownership check behind S-1 / NET-2. These create real `/dev/shm` objects under test-only names
-    //! (removed again at the end), so they need a writable `/dev/shm`; they do not need a launcher or more
-    //! than one process.
-    use super::check_posix_segment_is_ours;
+    //! The ownership check behind S-1 / NET-2, and the `PosixShm` wrapper's create/open/drop rules. These create real
+    //! `/dev/shm` objects under test-only names (removed again at the end), so they need a writable `/dev/shm`; they
+    //! do not need a launcher or more than one process.
+    use super::{CreateError, OpenError, PosixShm, check_shm_fd_is_ours};
 
     fn shm_create(name: &str, mode: libc::mode_t) -> i32 {
         let cname = std::ffi::CString::new(name).unwrap();
@@ -815,6 +923,27 @@ mod posix_ownership_tests {
         unsafe { libc::shm_unlink(cname.as_ptr()) };
     }
 
+    fn shm_exists(name: &str) -> bool {
+        std::path::Path::new("/dev/shm").join(name).exists()
+    }
+
+    /// The ownership check on a descriptor opened read-only by name (what `PosixShm::open` does with its own).
+    fn check(name: &str) -> Result<usize, String> {
+        let cname = std::ffi::CString::new(name).unwrap();
+        // SAFETY: `cname` is a live NUL-terminated string; the result is checked.
+        let fd = unsafe { libc::shm_open(cname.as_ptr(), libc::O_RDONLY, 0) };
+        if fd < 0 {
+            return Err(format!(
+                "shm_open({name}) failed: {}",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let r = check_shm_fd_is_ours(fd, name);
+        // SAFETY: `fd` is the open descriptor just returned, not used again.
+        unsafe { libc::close(fd) };
+        r
+    }
+
     #[test]
     fn our_own_0600_segment_is_accepted() {
         let name = format!("lamellar_test_s1_ok_{}", std::process::id());
@@ -825,37 +954,11 @@ mod posix_ownership_tests {
             "shm_open failed: {}",
             std::io::Error::last_os_error()
         );
-        let result = check_posix_segment_is_ours(&name);
+        let result = check(&name);
         // SAFETY: `fd` is the open descriptor from `shm_create`, not used again.
         unsafe { libc::close(fd) };
         shm_remove(&name);
         assert!(result.is_ok(), "own 0600 segment rejected: {result:?}");
-    }
-
-    /// The attacher checks before mapping and again after, and requires the same object. A name that was unlinked
-    /// and recreated in between (what the TOCTOU sequence in `attach_posix` relies on) yields a different inode.
-    #[test]
-    fn a_recreated_segment_has_a_different_identity() {
-        let name = format!("lamellar_test_s1_ident_{}", std::process::id());
-        shm_remove(&name);
-        let fd1 = shm_create(&name, 0o600);
-        assert!(fd1 >= 0);
-        let first = check_posix_segment_is_ours(&name).expect("first object is ours");
-        let again = check_posix_segment_is_ours(&name).expect("same object, second look");
-        assert_eq!(first, again, "two stats of one object must agree");
-        // SAFETY: `fd1` is the open descriptor from `shm_create`, not used again.
-        unsafe { libc::close(fd1) };
-        shm_remove(&name);
-        let fd2 = shm_create(&name, 0o600);
-        assert!(fd2 >= 0);
-        let second = check_posix_segment_is_ours(&name).expect("recreated object is ours");
-        // SAFETY: `fd2` is the open descriptor from `shm_create`, not used again.
-        unsafe { libc::close(fd2) };
-        shm_remove(&name);
-        assert_ne!(
-            first, second,
-            "a recreated object must not have the same identity as the one it replaced"
-        );
     }
 
     /// NET-2: an object with mode 0666 is what another local user would plant to get at the job's memory. Even
@@ -870,20 +973,89 @@ mod posix_ownership_tests {
             "shm_open failed: {}",
             std::io::Error::last_os_error()
         );
-        let result = check_posix_segment_is_ours(&name);
+        let result = check(&name);
+        let opened = PosixShm::open(&name, 0);
         // SAFETY: `fd` is the open descriptor from `shm_create`, not used again.
         unsafe { libc::close(fd) };
-        shm_remove(&name);
         let why = result.expect_err("a mode-0666 segment must not pass the ownership check");
         assert!(why.contains("mode 666"), "unexpected reason: {why}");
+        match opened {
+            Err(OpenError::Refused(why)) => {
+                assert!(why.contains("mode 666"), "unexpected reason: {why}")
+            }
+            Err(OpenError::Map(e)) => panic!("expected a refusal, got a map error: {e}"),
+            Ok(_) => panic!("a mode-0666 segment must not be attached"),
+        }
+        // the refused attacher does not remove the name (it is not the owner)
+        assert!(shm_exists(&name));
+        shm_remove(&name);
     }
 
     #[test]
     fn a_missing_segment_is_an_error_not_a_panic() {
         let name = format!("lamellar_test_s1_missing_{}", std::process::id());
         shm_remove(&name);
-        let why = check_posix_segment_is_ours(&name).expect_err("missing object must be Err");
-        assert!(why.contains("shm_open"), "unexpected reason: {why}");
+        match PosixShm::open(&name, 8) {
+            Err(OpenError::Refused(why)) => {
+                assert!(why.contains("shm_open"), "unexpected reason: {why}")
+            }
+            Err(OpenError::Map(e)) => panic!("expected a refusal, got a map error: {e}"),
+            Ok(_) => panic!("missing object must be Err"),
+        }
+    }
+
+    /// The creator makes a 0600 object of the requested size; an attacher maps the same memory; only the creator's
+    /// drop removes the name, and an attacher's mapping outlives the name.
+    #[test]
+    fn create_open_share_memory_and_only_the_owner_unlinks() {
+        let name = format!("lamellar_test_shm1_rt_{}", std::process::id());
+        shm_remove(&name);
+        let owner = PosixShm::create(&name, 4096 + 8).ok().expect("create");
+        assert_eq!(
+            check(&name),
+            Ok(4096 + 8),
+            "0600 object of the requested size"
+        );
+        let peer = PosixShm::open(&name, 4096 + 8).ok().expect("open");
+        // SAFETY: both map at least 4104 bytes of the same object; this test is the only user.
+        unsafe {
+            owner.as_ptr().add(4100).write(0x5a);
+            assert_eq!(peer.as_ptr().add(4100).read(), 0x5a);
+        }
+        // a second exclusive create of the same name fails as `Exists`
+        assert!(matches!(
+            PosixShm::create(&name, 16),
+            Err(CreateError::Exists)
+        ));
+        drop(peer);
+        assert!(
+            shm_exists(&name),
+            "an attacher's drop must not remove the name"
+        );
+        let peer = PosixShm::open(&name, 16).ok().expect("reopen");
+        drop(owner);
+        assert!(!shm_exists(&name), "the creator's drop removes the name");
+        // SAFETY: `peer` still maps the object; the memory lives until its last mapping goes.
+        assert_eq!(unsafe { peer.as_ptr().add(4100).read() }, 0x5a);
+    }
+
+    /// An object that exists but is not sized yet (between the creator's `shm_open` and `ftruncate`) is "not ready",
+    /// which the attacher retries, not a refusal.
+    #[test]
+    fn an_unsized_segment_is_not_ready() {
+        let name = format!("lamellar_test_shm1_unsized_{}", std::process::id());
+        shm_remove(&name);
+        let fd = shm_create(&name, 0o600);
+        assert!(fd >= 0);
+        let r = PosixShm::open(&name, 8);
+        // SAFETY: `fd` is the open descriptor from `shm_create`, not used again.
+        unsafe { libc::close(fd) };
+        shm_remove(&name);
+        match r {
+            Err(OpenError::Map(e)) => assert!(e.contains("0 bytes"), "unexpected reason: {e}"),
+            Err(OpenError::Refused(why)) => panic!("expected not-ready, got a refusal: {why}"),
+            Ok(_) => panic!("an unsized object must not be attached"),
+        }
     }
 }
 
