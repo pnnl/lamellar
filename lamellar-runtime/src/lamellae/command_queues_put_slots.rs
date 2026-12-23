@@ -433,7 +433,7 @@ impl InnerCQ {
                     // allocated as `data.len()` + 8 bytes; a by-value put needs no alignment (that word is unaligned
                     // when `data.len()` is not a multiple of 8, as the receiver expects: it polls it with unaligned
                     // reads).
-                    unsafe { magic_data.put_unmanaged::<u64>(done, dst, 0) };
+                    unsafe { magic_data.put_flag_unmanaged::<u64>(done, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;
@@ -555,7 +555,7 @@ impl InnerCQ {
                     // SAFETY: `magic_data` is the `u64` word right after the `data_len` data bytes of the buffer `dst`
                     // allocated as `data_len` + 8 bytes; a by-value put needs no alignment (that word is unaligned when
                     // `data_len` is not a multiple of 8, as the receiver expects: it polls it with unaligned reads).
-                    unsafe { magic_data.put_unmanaged::<u64>(done, dst, 0) };
+                    unsafe { magic_data.put_flag_unmanaged::<u64>(done, dst, 0) };
 
                     stats!(sent_cnt.fetch_add(1, Ordering::SeqCst));
                     break;

@@ -212,6 +212,18 @@ impl<T> CommAllocRdma for CommSlice<T> {
         // slice's allocation (offsets are relative to it, as for the slice).
         unsafe { self.inner_alloc.put_unmanaged(src, pe, offset) }
     }
+    unsafe fn put_flag_unmanaged<U: Remote>(&self, src: U, pe: usize, offset: usize) {
+        if std::any::type_name::<T>() != std::any::type_name::<U>() {
+            println!(
+                "Type mismatch in put_flag_unmanaged: CommSlice<{:?}> vs put_flag_unmanaged<{:?}>",
+                std::any::type_name::<T>(),
+                std::any::type_name::<U>()
+            );
+        }
+        // SAFETY: forwards this method's `CommAllocRdma` contract (same `pe`, `offset` and data) unchanged to the
+        // slice's allocation (offsets are relative to it, as for the slice).
+        unsafe { self.inner_alloc.put_flag_unmanaged(src, pe, offset) }
+    }
     unsafe fn put_buffer<U: Remote>(
         &self,
         scheduler: &Arc<Scheduler>,

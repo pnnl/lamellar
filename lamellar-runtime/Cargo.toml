@@ -963,6 +963,10 @@ name = "issue_gate_bench"
 path = "examples/bandwidths/issue_gate_bench.rs"
 
 [[example]]
+name = "lfbw_get"
+path = "examples/bandwidths/lfbw_get.rs"
+
+[[example]]
 name = "am_bw"
 path = "examples/bandwidths/am_bw.rs"
 
@@ -1257,6 +1261,10 @@ path = "examples/array_examples/prefix_sum.rs"
 [[example]]
 name = "rdma_put"
 path = "examples/rdma_examples/rdma_put.rs"
+
+[[example]]
+name = "ro_order_stress"
+path = "examples/rdma_examples/ro_order_stress.rs"
 
 [[example]]
 name = "rdma_get"

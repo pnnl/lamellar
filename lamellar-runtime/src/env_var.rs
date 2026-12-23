@@ -87,6 +87,18 @@
 //!       libfabric backends 1 B and 16 MiB (larger buffers are staged in an exact-size block of the runtime heap).
 //!     - `LAMELLAR_RDMA_STAGING_POOL` - the most registered memory in bytes the staging pool may hold. Default: ucx and
 //!       ucx-basic 256 MiB; libfabric backends half of `LAMELLAR_HEAP_SIZE`
+//! - `LAMELLAR_LF_MR_RELAXED_ORDERING` - (libfabric backend) `0`, `1` or `auto`: whether the backend registers its
+//!   memory with PCIe relaxed ordering (`FI_MR_RELAXED_ORDERING`; the verbs provider maps it to
+//!   `IBV_ACCESS_RELAXED_ORDERING`, other providers ignore it). `auto` turns it on for the CPUs on which UCX turns it on
+//!   by default (`UCX_IB_PCI_RELAXED_ORDERING=auto`): AMD EPYC Naples through Turin. On those hosts it lifts concurrent
+//!   inter-node gets from many PEs per node from about 2 GB/s to line rate per node. Any other value warns and is taken
+//!   as `auto`. Default: `auto`.
+//!     - With relaxed ordering the NIC may write incoming data to memory in any order, so the order in which two
+//!       separate puts become visible at the target is not guaranteed, even when the first put had completed before
+//!       the second was issued. UCX, and so the ucx backend, also runs with relaxed ordering on these CPUs by default
+//!       (the ucx backend fences small blocking puts, see `LAMELLAR_UCX_FENCE_PUT_MAX`). The data a get, an atomic or
+//!       a collective returns is complete once the operation completes. Code that polls memory for a flag written by
+//!       a separate put has no ordering guarantee: signal with an active message instead, or set this variable to `0`.
 //! - `LAMELLAR_DEADLOCK_WARNING_TIMEOUT` - the timeout in seconds before a deadlock warning is printed. Defaults to 600, set to 0 to disable. Note this does not cause your application to terminate
 //! - `LAMELLAR_AM_GROUP_BATCH_SIZE` - The maximum number of sub messages that will be sent in a single AMGroup Active Message, default: 10000
 //! - `LAMELLAR_BLOCKING_CALL_WARNING` - flag used to print warnings when users call barriers on worker threads. Default: true
