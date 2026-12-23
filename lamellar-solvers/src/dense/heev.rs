@@ -3,11 +3,16 @@
 //! implicit QL / QR (`linalg::tridiag`, LAPACK `xSTEQR`). [`eigvalsh`] runs the same iteration without accumulating
 //! vectors (`O(d^2)` after the `(4/3) d^3` reduction) and gives the same bits as the eigenvalues of [`eigh`].
 //!
+//! If the iteration does not converge within its budget (`30 d` sweeps) and `d <= 300`, both fall back to cyclic
+//! Jacobi on the (scaled) Hermitian matrix ([`super::jacobi`]); again both take the same path and give the same
+//! eigenvalue bits. Otherwise the `Tridiag` error is returned.
+//!
 //! The input is scaled by a power of two first (exact; none for an all-zero input, which returns exactly zero
 //! eigenvalues and the identity), and the eigenvalues are scaled back.
 
+use super::jacobi::{JACOBI_MAX_D, jacobi_eigh};
 use super::{DenseError, Mat, MatRef, householder::larfg, mul_pow2, pow2_exp, scal_pow2};
-use crate::linalg::tridiag::{self, ImplicitQl, SymTridiagEigen};
+use crate::linalg::tridiag::{self, ImplicitQl, SymTridiagEigen, TridiagError};
 use crate::scalar::Scalar;
 
 /// The reduction: the scaled full Hermitian copy reduced in place, the tridiagonal and the reflectors.
@@ -145,11 +150,14 @@ pub fn eigvalsh<S: Scalar>(h: MatRef<'_, S>) -> Result<Vec<f64>, DenseError> {
     if red.d == 0 {
         return Ok(Vec::new());
     }
-    let mut vals = tridiag::eigvals(
+    let mut vals = match tridiag::eigvals(
         &red.diag,
         &red.off,
         ImplicitQl::default().max_iter_per_eigenvalue,
-    )?;
+    ) {
+        Ok(v) => v,
+        Err(err) => fallback(h, err, false)?.0,
+    };
     for v in vals.iter_mut() {
         *v = unscale(*v, red.k);
     }
@@ -166,7 +174,13 @@ pub fn eigh<S: Scalar>(h: MatRef<'_, S>) -> Result<(Vec<f64>, Mat<S>), DenseErro
     }
     let mut vals = vec![0.0; d];
     let mut zc = vec![0.0; d * d];
-    ImplicitQl::default().eigen(&red.diag, &red.off, &mut vals, &mut zc)?;
+    if let Err(err) = ImplicitQl::default().eigen(&red.diag, &red.off, &mut vals, &mut zc) {
+        let (mut vals, z) = fallback(h, err, true)?;
+        for v in vals.iter_mut() {
+            *v = unscale(*v, red.k);
+        }
+        return Ok((vals, Mat::from_row_major(d, d, z.unwrap_or_default())?));
+    }
     for v in vals.iter_mut() {
         *v = unscale(*v, red.k);
     }
@@ -203,9 +217,27 @@ pub fn eigh<S: Scalar>(h: MatRef<'_, S>) -> Result<(Vec<f64>, Mat<S>), DenseErro
     Ok((vals, Mat::from_row_major(d, d, z)?))
 }
 
+/// The Jacobi fallback after a tridiagonal `err`: the scaled eigenvalues (ascending) and, if `want_vectors`, the
+/// row-major eigenvectors; `err` itself when `d > JACOBI_MAX_D`, the error is not `NoConvergence`, or Jacobi does not
+/// converge either.
+#[allow(clippy::type_complexity)]
+fn fallback<S: Scalar>(
+    h: MatRef<'_, S>,
+    err: TridiagError,
+    want_vectors: bool,
+) -> Result<(Vec<f64>, Option<Vec<S>>), DenseError> {
+    let d = h.rows();
+    if !matches!(err, TridiagError::NoConvergence { .. }) || d > JACOBI_MAX_D {
+        return Err(err.into());
+    }
+    let (mut a, _) = scaled_full(h)?;
+    jacobi_eigh(&mut a, d, want_vectors).ok_or_else(|| err.into())
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::c64;
 
     /// The recorded Rayleigh-Ritz and search-direction Gram matrices (`tests/data`).
     pub(crate) const DUMPS: [(&str, &str); 5] = [
@@ -262,5 +294,35 @@ pub(crate) mod tests {
             assert_eq!(st, st2);
             assert!(d.iter().zip(&d2).all(|(a, b)| a.to_bits() == b.to_bits()));
         }
+    }
+
+    #[test]
+    fn jacobi_fallback() {
+        let h = load_hex(DUMPS[4].1);
+        let d = h.rows();
+        let err = TridiagError::NoConvergence { index: 0 };
+        let (v1, z) = fallback(h.as_ref(), err.clone(), true).unwrap();
+        let (v2, none) = fallback(h.as_ref(), err.clone(), false).unwrap();
+        assert!(none.is_none() && z.as_ref().map(|z| z.len()) == Some(d * d));
+        assert!(v1.iter().zip(&v2).all(|(a, b)| a.to_bits() == b.to_bits()));
+        let (vq, _) = eigh(h.as_ref()).unwrap();
+        let k = red_k(&h);
+        let norm = vq.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        for (a, b) in vq.iter().zip(&v1) {
+            assert!((a - unscale(*b, k)).abs() <= 10.0 * d as f64 * f64::EPSILON * norm);
+        }
+        // only NoConvergence falls back, and only up to JACOBI_MAX_D
+        assert!(fallback(h.as_ref(), TridiagError::NonFinite, false).is_err());
+        let big: Mat<c64> = Mat::zeros(JACOBI_MAX_D + 1, JACOBI_MAX_D + 1);
+        assert!(matches!(
+            fallback(big.as_ref(), err, false),
+            Err(DenseError::Tridiag(TridiagError::NoConvergence {
+                index: 0
+            }))
+        ));
+    }
+
+    fn red_k(h: &Mat<f64>) -> Option<i32> {
+        reduce(h.as_ref()).unwrap().k
     }
 }

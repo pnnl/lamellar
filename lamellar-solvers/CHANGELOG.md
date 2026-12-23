@@ -54,6 +54,9 @@ Fixes (found in review and by the oracle and S1 runs before any release):
   returns `NoConvergence` on the Rayleigh-Ritz and search-direction Gram matrices of a block eigensolver with tens of
   eigenvalues at rounding level (32 recorded cases, d = 49 to 180), whose
   first eigenvalue needs up to 55 sweeps. Every other result moves by a few ulp of `|T|`.
+- `dense::eigh` and `eigvalsh` fall back to cyclic Jacobi (crate-internal, `d <= 300`, relative threshold of Demmel and
+  Veselic) if the tridiagonal iteration still does not converge. Both take the same path, so their eigenvalues have
+  the same bits.
 
 ## 0.1.0 (unreleased)
 
