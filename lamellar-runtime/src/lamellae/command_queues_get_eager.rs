@@ -51,12 +51,10 @@ pub(crate) mod flag_check {
     pub(crate) fn checksum(data: &[u8]) -> u32 {
         const K: u64 = 0x9E37_79B9_7F4A_7C15;
         let mut h = K ^ data.len() as u64;
-        let mut words = data.chunks_exact(8);
-        for w in &mut words {
-            let w = u64::from_le_bytes(w.try_into().expect("8-byte chunk"));
-            h = (h ^ w).wrapping_mul(K).rotate_left(29);
+        let (words, rest) = data.as_chunks::<8>();
+        for w in words {
+            h = (h ^ u64::from_le_bytes(*w)).wrapping_mul(K).rotate_left(29);
         }
-        let rest = words.remainder();
         if !rest.is_empty() {
             let mut w = [0u8; 8];
             w[..rest.len()].copy_from_slice(rest);
@@ -116,6 +114,53 @@ pub(crate) mod flag_check {
         // SAFETY: the caller guarantees `data` is readable for `len(m)` bytes.
         let bytes = unsafe { std::slice::from_raw_parts(data as *const u8, len(m)) };
         (m >> 32) as u32 == checksum(bytes)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::checksum;
+
+        /// The `chunks_exact` form `checksum` had before the `as_chunks` rewrite; the value must not change.
+        fn checksum_chunks_exact(data: &[u8]) -> u32 {
+            const K: u64 = 0x9E37_79B9_7F4A_7C15;
+            let mut h = K ^ data.len() as u64;
+            let mut words = data.chunks_exact(8);
+            for w in &mut words {
+                let w = u64::from_le_bytes(w.try_into().expect("8-byte chunk"));
+                h = (h ^ w).wrapping_mul(K).rotate_left(29);
+            }
+            let rest = words.remainder();
+            if !rest.is_empty() {
+                let mut w = [0u8; 8];
+                w[..rest.len()].copy_from_slice(rest);
+                h = (h ^ u64::from_le_bytes(w)).wrapping_mul(K).rotate_left(29);
+            }
+            ((h >> 32) ^ h) as u32
+        }
+
+        #[test]
+        fn checksum_matches_chunks_exact_form() {
+            let buf: Vec<u8> = (0..70_000u32)
+                .map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8)
+                .collect();
+            let lens = (0..=33).chain([63, 64, 65, 1000, 4095, 4096, 4097, 65_535, 70_000]);
+            for len in lens {
+                for off in [0, 1, 7] {
+                    let d = &buf[off..off + len.min(buf.len() - off)];
+                    assert_eq!(
+                        checksum(d),
+                        checksum_chunks_exact(d),
+                        "len {} off {off}",
+                        d.len()
+                    );
+                }
+            }
+            // Fixed values (from an independent model of the hash), so a change to both forms is caught too.
+            assert_eq!(checksum(&[]), 0xe17d_05ac);
+            assert_eq!(checksum(b"lamellar"), 0xa711_31ff);
+            let seq: Vec<u8> = (0..33).collect();
+            assert_eq!(checksum(&seq), 0x2a9b_6019);
+        }
     }
 }
 
