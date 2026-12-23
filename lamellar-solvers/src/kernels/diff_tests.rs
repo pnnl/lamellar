@@ -246,8 +246,23 @@ fn pars() -> Vec<bool> {
     }
 }
 
+/// With `simd-kernels` and a lane variant selected the reductions give other bits by design: these tests then compare
+/// nothing (run them with `LAMELLAR_SOLVERS_SIMD=off`).
+fn simd_selected() -> bool {
+    let on = super::simd().is_some();
+    if on {
+        eprintln!(
+            "skipped: a fixed-lane-order variant is selected (LAMELLAR_SOLVERS_SIMD=off runs this test)"
+        );
+    }
+    on
+}
+
 #[test]
 fn krylov_kernels_bitwise_equal_to_reference() {
+    if simd_selected() {
+        return;
+    }
     let mut g = Gen(0x4b32);
     for n in lengths() {
         for k in counts(n) {
@@ -261,6 +276,9 @@ fn krylov_kernels_bitwise_equal_to_reference() {
 
 #[test]
 fn generic_kernels_bitwise_equal_to_reference() {
+    if simd_selected() {
+        return;
+    }
     let mut g = Gen(0x9e2);
     for n in lengths() {
         for k in counts(n) {
@@ -280,6 +298,9 @@ fn generic_kernels_bitwise_equal_to_reference() {
 /// partial chunk long enough for skewed blocks of 2, 3 and 4 vectors, or too short for any.
 #[test]
 fn skewed_kernels_bitwise_equal_to_reference() {
+    if simd_selected() {
+        return;
+    }
     let mut g = Gen(0x5e3);
     let tails = |d: usize| [0, 1, d - 1, d + 1, 2 * d + 1, 3 * d + 1, VCHUNK - 1];
     let lens = |size: usize| {
@@ -308,6 +329,9 @@ fn skewed_kernels_bitwise_equal_to_reference() {
 #[cfg(feature = "rayon")]
 #[test]
 fn blocked_kernels_thread_count_independent() {
+    if simd_selected() {
+        return;
+    }
     let mut g = Gen(0x77);
     let n = (2 * CB + 1) * VCHUNK + 5;
     let v: Vec<Vec<c64>> = (0..7).map(|_| cvec(&mut g, n, false)).collect();

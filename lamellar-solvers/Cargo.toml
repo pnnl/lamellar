@@ -22,6 +22,11 @@ lamellar = ["dep:lamellar", "dep:bytemuck", "num-complex/bytemuck"]
 # Exact linear algebra over F_p (`modp`): fields, elimination, block Wiedemann, certificates, CRT. The distributed
 # parts also need `lamellar`.
 modp = ["dep:num-bigint", "dep:num-integer", "dep:num-traits", "dep:sha2"]
+# Experimental, off by default: the local reductions (dots and norms of the krylov, linear and time kernels) in a
+# fixed SIMD lane order (AVX2 code with runtime detection, or its safe-Rust model elsewhere). Deterministic (thread
+# count, `par` and machine independent) but NOT the default kernels' bits. `LAMELLAR_SOLVERS_SIMD` selects
+# off | lanes | avx2 (default) | lanes-fma | avx2-fma (fused multiply-add: other bits again).
+simd-kernels = []
 
 [dependencies]
 num-complex = { version = "0.4.6", default-features = false, features = ["std"] }

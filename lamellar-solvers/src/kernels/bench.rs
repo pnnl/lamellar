@@ -11,7 +11,8 @@
 
 use super::reference as old;
 use super::{Host, Kernels};
-use crate::c64;
+use crate::{VCHUNK, c64};
+use rayon::prelude::*;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -33,9 +34,15 @@ fn env_strs(name: &str, default: &str) -> Vec<String> {
         .collect()
 }
 
-/// The benchmark variants: `ref` (before the rewrite) and `a` (the current kernels).
+/// The benchmark variants: `ref` (before the rewrite), `a` (the default kernels) and, with `simd-kernels`, `b-lanes`,
+/// `b-avx2`, `b-fma` (see `call_simd`).
 fn variants() -> Vec<String> {
-    env_strs("K2_VARIANTS", "ref,a")
+    let all = if cfg!(feature = "simd-kernels") {
+        "ref,a,b-lanes,b-avx2,b-fma"
+    } else {
+        "ref,a"
+    };
+    env_strs("K2_VARIANTS", all)
 }
 
 /// Seconds of `f` per call: calibrated to about `target` seconds per sample.
@@ -108,7 +115,7 @@ fn call(
     let (vr, vfr) = (&ins.vr, &ins.vfr);
     let r = variant == "ref";
     if !r && variant != "a" {
-        return None;
+        return call_simd(kernel, variant, ins, w, wf, par);
     }
     match kernel {
         "dots" => {
@@ -218,26 +225,97 @@ fn call(
             if r {
                 return None;
             }
-            let mut acc = [0.0f64; 16];
-            for c in vfr[0].as_chunks::<16>().0 {
-                for (a, &x) in acc.iter_mut().zip(c) {
-                    *a += x;
+            let sum16 = |s: &[f64]| {
+                let mut acc = [0.0f64; 16];
+                for c in s.as_chunks::<16>().0 {
+                    for (a, &x) in acc.iter_mut().zip(c) {
+                        *a += x;
+                    }
                 }
+                acc
+            };
+            if par {
+                // on the pool, by chunks: the per-socket / per-node yardstick
+                let parts: Vec<[f64; 16]> = vfr[0].par_chunks(VCHUNK).map(sum16).collect();
+                black_box(parts);
+            } else {
+                black_box(sum16(vfr[0]));
             }
-            black_box(acc);
         }
         "stream_triad" => {
             if r {
                 return None;
             }
-            for ((x, &y), &z) in tf.iter_mut().zip(vfr[0].iter()).zip(vfr[1].iter()) {
-                *x = y + 1e-9 * z;
+            let triad = |((t, b), c): ((&mut [f64], &[f64]), &[f64])| {
+                for ((x, &y), &z) in t.iter_mut().zip(b).zip(c) {
+                    *x = y + 1e-9 * z;
+                }
+            };
+            if par {
+                tf.par_chunks_mut(VCHUNK)
+                    .zip(vfr[0].par_chunks(VCHUNK))
+                    .zip(vfr[1].par_chunks(VCHUNK))
+                    .for_each(triad);
+            } else {
+                triad(((&mut *tf, vfr[0]), vfr[1]));
             }
             black_box(&tf);
         }
         _ => return None,
     }
     Some(())
+}
+
+/// The fixed-lane-order variants (feature `simd-kernels`): `b-lanes` (safe model, no FMA), `b-avx2` (AVX2 code, no
+/// FMA), `b-fma` (AVX2+FMA code); reductions only.
+#[cfg(feature = "simd-kernels")]
+fn call_simd(
+    kernel: &str,
+    variant: &str,
+    ins: &Ins<'_>,
+    w: &mut [c64],
+    wf: &mut [f64],
+    par: bool,
+) -> Option<()> {
+    use super::lanes::{Sel, accel_available};
+    let sel = match variant {
+        "b-lanes" => Sel {
+            fma: false,
+            accel: false,
+        },
+        "b-avx2" if accel_available(false) => Sel {
+            fma: false,
+            accel: true,
+        },
+        "b-fma" if accel_available(true) => Sel {
+            fma: true,
+            accel: true,
+        },
+        _ => return None,
+    };
+    let s = Some(sel);
+    let (vr, vfr) = (&ins.vr, &ins.vfr);
+    match kernel {
+        "dots" => drop(black_box(super::local_dots_impl(s, vr, w, par, false))),
+        "dots_norm" => drop(black_box(super::local_dots_impl(s, vr, w, par, true))),
+        "norm2" => _ = black_box(super::local_norm2_with(s, w, par)),
+        "re_dot" => _ = black_box(super::local_re_dot_with(s, vr[0], w)),
+        "g_dot_c" => _ = black_box(super::gen_dot_with(s, vr[0], w, par, true)),
+        "g_dot_f" => _ = black_box(super::gen_dot_with(s, vfr[0], wf, par, true)),
+        "g_norm2_f" => _ = black_box(super::gen_norm2_with(s, wf, par)),
+        "g_dots_f" => {
+            let mut out = vec![0.0; vfr.len()];
+            super::gen_dots_with(s, vfr, wf, par, &mut out);
+            black_box(out);
+        }
+        _ => return None,
+    }
+    Some(())
+}
+
+#[cfg(not(feature = "simd-kernels"))]
+fn call_simd(_: &str, _: &str, _: &Ins<'_>, _: &mut [c64], _: &mut [f64], _: bool) -> Option<()> {
+    None
 }
 
 /// Compulsory bytes moved by one call.

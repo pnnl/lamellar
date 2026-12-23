@@ -23,6 +23,10 @@ use rayon::prelude::*;
 mod bench;
 #[cfg(test)]
 mod diff_tests;
+#[cfg(feature = "simd-kernels")]
+pub(crate) mod lanes;
+#[cfg(all(test, feature = "simd-kernels"))]
+mod lanes_tests;
 #[cfg(test)]
 mod reference;
 
@@ -32,6 +36,34 @@ const ZERO: c64 = c64::new(0.0, 0.0);
 const JB: usize = 4;
 /// Chunks swept side by side by a one-vector reduction.
 const CB: usize = 4;
+
+/// The fixed-lane-order variant of the reductions in use (feature `simd-kernels`, see `lanes`); `None`: the default
+/// kernels of this file.
+#[cfg(feature = "simd-kernels")]
+type Simd = Option<lanes::Sel>;
+/// Without the feature there is no variant: always `None`.
+#[cfg(not(feature = "simd-kernels"))]
+type Simd = Option<std::convert::Infallible>;
+
+/// The process-wide [`Simd`] selection.
+#[inline]
+fn simd() -> Simd {
+    #[cfg(feature = "simd-kernels")]
+    {
+        lanes::selected()
+    }
+    #[cfg(not(feature = "simd-kernels"))]
+    {
+        None
+    }
+}
+
+/// Chunk `b` of `0..n`.
+#[cfg(feature = "simd-kernels")]
+#[inline]
+fn chunk_range(b: usize, n: usize) -> std::ops::Range<usize> {
+    b * VCHUNK..((b + 1) * VCHUNK).min(n)
+}
 
 /// Whether to use the rayon pool.
 #[inline]
@@ -311,8 +343,22 @@ where
 
 /// Partial dots of chunk `[lo, hi)`: `h[2j] + i h[2j+1] = sum_i conj(v_j[i]) w[i]`, followed by the chunk's squared
 /// norm of `w` (summed as `.sum()` does) when `norm`.
-fn dots_chunk(v: &[&[c64]], w: &[c64], lo: usize, hi: usize, norm: bool) -> Vec<f64> {
+fn dots_chunk(v: &[&[c64]], w: &[c64], lo: usize, hi: usize, norm: bool, sel: Simd) -> Vec<f64> {
     let wc = &w[lo..hi];
+    #[cfg(feature = "simd-kernels")]
+    if let Some(s) = sel {
+        let mut h = vec![0.0f64; 2 * v.len() + usize::from(norm)];
+        for (j, vj) in v.iter().enumerate() {
+            let d = lanes::dot(&vj[lo..hi], wc, s);
+            h[2 * j] += d.re;
+            h[2 * j + 1] += d.im;
+        }
+        if norm {
+            h[2 * v.len()] = lanes::norm2(wc, s);
+        }
+        return h;
+    }
+    let _ = sel;
     let mut s = vec![ZERO; v.len()];
     dots_blocked(v, wc, lo, &mut s);
     let mut h = vec![0.0f64; 2 * v.len() + usize::from(norm)];
@@ -328,20 +374,20 @@ fn dots_chunk(v: &[&[c64]], w: &[c64], lo: usize, hi: usize, norm: bool) -> Vec<
 
 /// Local parts of `h_j = <V_j, w>` for every vector of `v`, as interleaved (re, im), and with `norm` the local squared
 /// norm of `w` after them (from the same sweep over each chunk).
-fn local_dots_impl(v: &[&[c64]], w: &[c64], par: bool, norm: bool) -> Vec<f64> {
+fn local_dots_impl(sel: Simd, v: &[&[c64]], w: &[c64], par: bool, norm: bool) -> Vec<f64> {
     let n = w.len();
     let nv = 2 * v.len();
     if n <= VCHUNK {
-        let mut h = dots_chunk(v, w, 0, n, false);
+        let mut h = dots_chunk(v, w, 0, n, false, sel);
         if norm {
             // one chunk (in cache): the same sum as `local_norm2`
-            h.push(local_norm2(w, par));
+            h.push(local_norm2_with(sel, w, par));
         }
         return h;
     }
     let nb = n.div_ceil(VCHUNK);
     let parts = gen_map_chunks(nb, par, |b| {
-        dots_chunk(v, w, b * VCHUNK, ((b + 1) * VCHUNK).min(n), norm)
+        dots_chunk(v, w, b * VCHUNK, ((b + 1) * VCHUNK).min(n), norm, sel)
     });
     let mut h = parts.iter().fold(vec![0.0; nv], |mut a, b| {
         a.iter_mut().zip(&b[..nv]).for_each(|(x, y)| *x += y);
@@ -355,7 +401,7 @@ fn local_dots_impl(v: &[&[c64]], w: &[c64], par: bool, norm: bool) -> Vec<f64> {
 
 /// Local parts of `h_j = <V_j, w>` for every vector of `v`, as interleaved (re, im).
 pub(crate) fn local_dots(v: &[&[c64]], w: &[c64], par: bool) -> Vec<f64> {
-    local_dots_impl(v, w, par, false)
+    local_dots_impl(simd(), v, w, par, false)
 }
 
 /// Squared norm of one chunk.
@@ -365,18 +411,47 @@ fn norm2_chunk(c: &[c64]) -> f64 {
 
 /// Local squared norm `sum |w_i|^2`.
 pub(crate) fn local_norm2(w: &[c64], par: bool) -> f64 {
+    local_norm2_with(simd(), w, par)
+}
+
+/// [`local_norm2`] in variant `sel`.
+fn local_norm2_with(sel: Simd, w: &[c64], par: bool) -> f64 {
+    #[cfg(feature = "simd-kernels")]
+    if let Some(s) = sel {
+        let parts = gen_map_chunks(w.len().div_ceil(VCHUNK), par, |b| {
+            lanes::norm2(&w[chunk_range(b, w.len())], s)
+        });
+        return parts.iter().sum();
+    }
+    let _ = sel;
     let parts = chunk_partials(w, w, sum_zero(), par, |x, _| x.norm_sqr());
     parts.iter().sum()
 }
 
 /// Local dots and the local squared norm of `w`, in one sweep (`Reorth::Adaptive`): `2 nv + 1` values.
 pub(crate) fn local_dots_norm(v: &[&[c64]], w: &[c64], par: bool) -> Vec<f64> {
-    local_dots_impl(v, w, par, true)
+    local_dots_impl(simd(), v, w, par, true)
 }
 
 /// Local part of `Re <x, y>`, in chunk order.
 pub(crate) fn local_re_dot(x: &[c64], y: &[c64]) -> f64 {
+    local_re_dot_with(simd(), x, y)
+}
+
+/// [`local_re_dot`] in variant `sel`.
+fn local_re_dot_with(sel: Simd, x: &[c64], y: &[c64]) -> f64 {
     let n = x.len().min(y.len());
+    #[cfg(feature = "simd-kernels")]
+    if let Some(s) = sel {
+        let parts: Vec<f64> = (0..n.div_ceil(VCHUNK))
+            .map(|b| {
+                let r = chunk_range(b, n);
+                lanes::re_dot(&x[r.clone()], &y[r], s)
+            })
+            .collect();
+        return parts.iter().sum();
+    }
+    let _ = sel;
     let parts = chunk_partials(&x[..n], &y[..n], sum_zero(), false, |p, q| {
         (p.conj() * q).re
     });
@@ -539,6 +614,77 @@ fn reduce_parts<T: Copy + std::ops::Add<Output = T>>(n: usize, zero: T, parts: V
     }
 }
 
+/// [`Kernels::local_dot`] (`conj`) or [`Kernels::local_dotu`] of [`Host`] in variant `sel`.
+fn gen_dot_with<S: Scalar>(sel: Simd, x: &[S], y: &[S], par: bool, conj: bool) -> S {
+    let n = x.len();
+    #[cfg(feature = "simd-kernels")]
+    if let Some(s) = sel {
+        let y = &y[..n];
+        let parts = gen_map_chunks(n.div_ceil(VCHUNK), par, |b| {
+            let r = chunk_range(b, n);
+            if conj {
+                lanes::dot(&x[r.clone()], &y[r], s)
+            } else {
+                lanes::dotu(&x[r.clone()], &y[r], s)
+            }
+        });
+        return reduce_parts(n, S::zero(), parts);
+    }
+    let _ = sel;
+    let parts = if conj {
+        chunk_partials(x, y, S::zero(), par, |p, q| p.conj() * q)
+    } else {
+        chunk_partials(x, y, S::zero(), par, |p, q| p * q)
+    };
+    reduce_parts(n, S::zero(), parts)
+}
+
+/// [`Kernels::local_norm2`] of [`Host`] in variant `sel`.
+fn gen_norm2_with<S: Scalar>(sel: Simd, x: &[S], par: bool) -> f64 {
+    let n = x.len();
+    #[cfg(feature = "simd-kernels")]
+    if let Some(s) = sel {
+        let parts = gen_map_chunks(n.div_ceil(VCHUNK), par, |b| {
+            lanes::norm2(&x[chunk_range(b, n)], s)
+        });
+        return reduce_parts(n, 0.0, parts);
+    }
+    let _ = sel;
+    let parts = chunk_partials(x, x, 0.0, par, |p, _| p.abs2());
+    reduce_parts(n, 0.0, parts)
+}
+
+/// [`Kernels::local_dots`] of [`Host`] in variant `sel`.
+fn gen_dots_with<S: Scalar>(sel: Simd, v: &[&[S]], w: &[S], par: bool, out: &mut [S]) {
+    let n = w.len();
+    let k = v.len().min(out.len());
+    let v = &v[..k];
+    let chunk = |lo: usize, hi: usize| -> Vec<S> {
+        let mut s = vec![S::zero(); k];
+        #[cfg(feature = "simd-kernels")]
+        if let Some(sl) = sel {
+            for (sj, vj) in s.iter_mut().zip(v) {
+                *sj = lanes::dot(&vj[lo..hi], &w[lo..hi], sl);
+            }
+            return s;
+        }
+        let _ = sel;
+        dots_blocked(v, &w[lo..hi], lo, &mut s);
+        s
+    };
+    let total = if n <= VCHUNK {
+        chunk(0, n)
+    } else {
+        let nb = n.div_ceil(VCHUNK);
+        let parts = gen_map_chunks(nb, par, |b| chunk(b * VCHUNK, ((b + 1) * VCHUNK).min(n)));
+        parts.into_iter().fold(vec![S::zero(); k], |mut a, b| {
+            a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
+            a
+        })
+    };
+    out[..k].copy_from_slice(&total);
+}
+
 impl<S: Scalar> Kernels<S> for Host {
     fn alloc(&self, len: usize) -> Vec<S> {
         vec![S::zero(); len]
@@ -621,37 +767,16 @@ impl<S: Scalar> Kernels<S> for Host {
         });
     }
     fn local_dot(&self, x: &[S], y: &[S], par: bool) -> S {
-        let parts = chunk_partials(x, y, S::zero(), par, |p, q| p.conj() * q);
-        reduce_parts(x.len(), S::zero(), parts)
+        gen_dot_with(simd(), x, y, par, true)
     }
     fn local_dotu(&self, x: &[S], y: &[S], par: bool) -> S {
-        let parts = chunk_partials(x, y, S::zero(), par, |p, q| p * q);
-        reduce_parts(x.len(), S::zero(), parts)
+        gen_dot_with(simd(), x, y, par, false)
     }
     fn local_norm2(&self, x: &[S], par: bool) -> f64 {
-        let parts = chunk_partials(x, x, 0.0, par, |p, _| p.abs2());
-        reduce_parts(x.len(), 0.0, parts)
+        gen_norm2_with(simd(), x, par)
     }
     fn local_dots(&self, v: &[&[S]], w: &[S], par: bool, out: &mut [S]) {
-        let n = w.len();
-        let k = v.len().min(out.len());
-        let v = &v[..k];
-        let chunk = |lo: usize, hi: usize| -> Vec<S> {
-            let mut s = vec![S::zero(); k];
-            dots_blocked(v, &w[lo..hi], lo, &mut s);
-            s
-        };
-        let total = if n <= VCHUNK {
-            chunk(0, n)
-        } else {
-            let nb = n.div_ceil(VCHUNK);
-            let parts = gen_map_chunks(nb, par, |b| chunk(b * VCHUNK, ((b + 1) * VCHUNK).min(n)));
-            parts.into_iter().fold(vec![S::zero(); k], |mut a, b| {
-                a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
-                a
-            })
-        };
-        out[..k].copy_from_slice(&total);
+        gen_dots_with(simd(), v, w, par, out)
     }
     fn sub_comb(&self, v: &[&[S]], c: &[S], w: &mut [S], par: bool) {
         gen_chunks_mut(w, par, |(b, wc)| {
