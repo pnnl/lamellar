@@ -23,12 +23,19 @@
 //! `|F| <= max(rtol |F_0|, rtol |F(u_guess)|)`: the second term is the floor of the continuation steps, which start
 //! close to their solutions.
 //! The report ([`run`]) records the error `|u_h - u|_∞` at the grid points, the Newton and inner iterations, and
-//! checks that Newton converged; the order in `h` is checked across sizes by the tests.
+//! checks that Newton converged; the order in `h` is checked across sizes by the tests. It also records the discrete
+//! convexity of the result ([`MongeAmpere9::convexity`]): `nonconvex_nodes` and `min_hess_eig`, and a `convex` check
+//! (no non-convex node) for the cases that declare it ([`Exact::convexity_required`]: Eguchi-Hanson).
+//!
+//! **Tabulated oracle cases** ([`EhTable`]): an external Eguchi-Hanson oracle in either form (log coordinates,
+//! `det D²u = e^{y_1 + y_2}`, or moment coordinates, a manufactured `f(x)`), on any box, as node tables of `f` and of
+//! the Dirichlet data. The tables carry the physics; the crate only reads them ([`EhTable::rhs`],
+//! [`EhTable::boundary`]). `pde-dist ma-tab` solves them.
 
 #![forbid(unsafe_code)]
 
 use crate::bc::FnData;
-use crate::disc::monge_ampere::{MaRhs, MongeAmpere9, MongeAmpereWide};
+use crate::disc::monge_ampere::{Convexity, MaRhs, MongeAmpere9, MongeAmpereWide};
 use crate::error::{PdeError, PdeLocalError, pde_error};
 use crate::grid::{Boundary, Grid};
 use crate::mg::GmgOpts;
@@ -43,6 +50,7 @@ use lamellar_solvers::nonlinear::{
 use std::convert::Infallible;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// The exact solutions ([module docs](self)).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -109,6 +117,29 @@ impl Exact {
     }
 }
 
+impl Exact {
+    /// The exact solution is strictly convex and the discrete result must be convex at every node (the `convex`
+    /// check of [`run`]): the Eguchi-Hanson case. The other cases record their convexity only.
+    pub fn convexity_required(&self) -> bool {
+        matches!(self, Exact::EguchiHanson { .. })
+    }
+}
+
+/// Record a [`Convexity`] in a report: the values `nonconvex_nodes` and `min_hess_eig`, and, if `required`, the
+/// check `convex` (`nonconvex_nodes <= 0`).
+pub fn report_convexity(r: &mut CaseReport, c: &Convexity, required: bool) {
+    r.value("nonconvex_nodes", c.nonconvex as f64)
+        .value("min_hess_eig", c.min_eig);
+    if required {
+        r.check(
+            "convex",
+            c.nonconvex as f64,
+            0.0,
+            "the discrete Hessian is positive definite at every node (the case requires a convex solution)",
+        );
+    }
+}
+
 /// `φ(ξ) = K(e^{ξ_1} + e^{ξ_2})`, `K(s) = R + a² log(s / (a² + R))`, `R = √(s² + a⁴)`.
 pub fn eh_potential(a: f64, x: [f64; 2]) -> f64 {
     let s = x[0].exp() + x[1].exp();
@@ -119,7 +150,9 @@ pub fn eh_potential(a: f64, x: [f64; 2]) -> f64 {
 
 /// The Eguchi-Hanson oracle: a text file of `key value...` lines (`#` comments): `a A`, `box LO HI`, `tol TOL` (the
 /// bound on `|u_h - φ|_∞` relative to `|φ|_∞`, optional), and any number of `ref X Y PHI` reference values of the
-/// potential, checked against the closed form to `1e-12` relative.
+/// potential, checked against the closed form to `1e-12` relative. It covers square boxes in log coordinates; a
+/// non-square box or the moment-coordinate form is read as tabulated data with [`EhTable`] (whose fields stay
+/// separate, because these fields are public).
 #[derive(Clone, Debug, PartialEq)]
 pub struct EhOracle {
     /// `a`
@@ -203,6 +236,268 @@ impl EhOracle {
             lo: self.lo,
             hi: self.hi,
         }
+    }
+}
+
+/// The node lattice of a table: `m` nodes per side from `lo` at spacing `h`.
+#[derive(Clone, Debug, PartialEq)]
+struct Lattice {
+    lo: [f64; 2],
+    h: [f64; 2],
+    m: usize,
+}
+
+impl Lattice {
+    /// The node index of a coordinate; `None` off the lattice (beyond rounding) or outside it.
+    fn index(&self, x: [f64; 2]) -> Option<usize> {
+        let t = [
+            (x[0] - self.lo[0]) / self.h[0],
+            (x[1] - self.lo[1]) / self.h[1],
+        ];
+        let r = t.map(f64::round);
+        let ok = |d: usize| (t[d] - r[d]).abs() <= 1e-6 && r[d] >= 0.0 && r[d] < self.m as f64;
+        (ok(0) && ok(1)).then(|| r[0] as usize * self.m + r[1] as usize)
+    }
+}
+
+/// Values on a lattice, looked up by coordinate (NaN off the lattice).
+#[derive(Clone, Debug, PartialEq)]
+struct NodeTable {
+    at: Lattice,
+    v: Arc<Vec<f64>>,
+}
+
+impl NodeTable {
+    fn value(&self, x: [f64; 2]) -> f64 {
+        self.at.index(x).map_or(f64::NAN, |k| self.v[k])
+    }
+}
+
+/// A tabulated Eguchi-Hanson oracle case ([module docs](self)), read from a text file of whitespace-separated
+/// tokens:
+/// - `box A1 B1 A2 B2`: the box `[A1, B1] x [A2, B2]` (any aspect);
+/// - `intervals N`: `N + 1` nodes per side, boundary included (`N` even, in `[4, 4096]`, so the `N - 1` unknowns per
+///   side coarsen for the GMG cycle);
+/// - `atol A`: Newton's absolute tolerance on the 2-norm of the residual (set by the oracle from its residual
+///   tolerance);
+/// - `g` and `f`, each followed by `(N + 1)²` values at the nodes `(i, j)`, row-major with `i` along the first
+///   coordinate: the Dirichlet data (read on the boundary nodes) and `f` (read on the interior nodes);
+/// - optionally `gb K` followed by the Dirichlet data at the `4 K N` boundary points at spacing `h / K` (edge `i = 0`
+///   for `j = 0..KN`, edge `i = KN` likewise, then the edges `j = 0` and `j = KN` for `i = 1..KN-1`): the wide stencil
+///   reads the data where a direction crosses the boundary between nodes (`K = 6` covers `w <= 3`). A boundary read off
+///   the lattice is NaN, so a missing value fails the solve rather than being approximated.
+///
+/// The exact solution is strictly convex in both forms, so [`EhTable::convexity_required`] is true.
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct EhTable {
+    /// `[A1, B1, A2, B2]`
+    pub bbox: [f64; 4],
+    /// `N`
+    pub intervals: u64,
+    /// Newton's absolute tolerance (2-norm)
+    pub atol: f64,
+    /// the Dirichlet data at the nodes (boundary used)
+    pub g: Vec<f64>,
+    /// `f` at the nodes (interior used)
+    pub f: Vec<f64>,
+    /// `(K, values)` of `gb`, if given
+    pub gb: Option<(u32, Vec<f64>)>,
+}
+
+impl EhTable {
+    /// Read and check a table file.
+    pub fn from_file(path: &Path) -> Result<Self, PdeLocalError> {
+        let text = std::fs::read_to_string(path)
+            .map_err(|_| PdeLocalError::Invalid("Eguchi-Hanson table: cannot read the file"))?;
+        Self::parse(&text)
+    }
+
+    /// Parse and check a table's text.
+    pub fn parse(text: &str) -> Result<Self, PdeLocalError> {
+        let bad = |m: &'static str| PdeLocalError::Invalid(m);
+        let toks: Vec<&str> = text.split_whitespace().collect();
+        let mut k = 0usize;
+        let take = |k: &mut usize| -> Result<f64, PdeLocalError> {
+            let t = toks
+                .get(*k)
+                .ok_or(bad("Eguchi-Hanson table: a value is missing"))?;
+            *k += 1;
+            t.parse::<f64>()
+                .map_err(|_| bad("Eguchi-Hanson table: a malformed number"))
+        };
+        let (mut bbox, mut n, mut atol, mut g, mut f, mut gb) =
+            (None, None, None, None, None, None);
+        while k < toks.len() {
+            let key = toks[k];
+            k += 1;
+            match key {
+                "box" => {
+                    let mut b = [0.0; 4];
+                    for v in &mut b {
+                        *v = take(&mut k)?;
+                    }
+                    bbox = Some(b);
+                }
+                "intervals" => {
+                    let v = take(&mut k)?;
+                    if !((4.0..=4096.0).contains(&v)
+                        && v.fract() == 0.0
+                        && (v as u64).is_multiple_of(2))
+                    {
+                        return Err(bad("Eguchi-Hanson table: intervals even, in [4, 4096]"));
+                    }
+                    n = Some(v as usize);
+                }
+                "atol" => atol = Some(take(&mut k)?),
+                "g" | "f" => {
+                    let nn = n.ok_or(bad("Eguchi-Hanson table: intervals before g and f"))?;
+                    let mut v = Vec::with_capacity((nn + 1) * (nn + 1));
+                    for _ in 0..(nn + 1) * (nn + 1) {
+                        v.push(take(&mut k)?);
+                    }
+                    if key == "g" {
+                        g = Some(v);
+                    } else {
+                        f = Some(v);
+                    }
+                }
+                "gb" => {
+                    let nn = n.ok_or(bad("Eguchi-Hanson table: intervals before gb"))?;
+                    let kk = take(&mut k)?;
+                    if !((1.0..=64.0).contains(&kk) && kk.fract() == 0.0) {
+                        return Err(bad("Eguchi-Hanson table: gb K in [1, 64]"));
+                    }
+                    let kk = kk as usize;
+                    let mut v = Vec::with_capacity(4 * kk * nn);
+                    for _ in 0..4 * kk * nn {
+                        v.push(take(&mut k)?);
+                    }
+                    gb = Some((kk as u32, v));
+                }
+                _ => return Err(bad("Eguchi-Hanson table: an unknown key")),
+            }
+        }
+        let (Some(bbox), Some(n), Some(atol), Some(g), Some(f)) = (bbox, n, atol, g, f) else {
+            return Err(bad(
+                "Eguchi-Hanson table: box, intervals, atol, g and f are required",
+            ));
+        };
+        if !(bbox.iter().all(|v| v.is_finite()) && bbox[1] > bbox[0] && bbox[3] > bbox[2]) {
+            return Err(bad("Eguchi-Hanson table: a finite box with B > A"));
+        }
+        if !(atol.is_finite() && atol > 0.0) {
+            return Err(bad("Eguchi-Hanson table: atol > 0"));
+        }
+        Ok(Self {
+            bbox,
+            intervals: n as u64,
+            atol,
+            g,
+            f,
+            gb,
+        })
+    }
+
+    fn lattice(&self) -> Lattice {
+        let n = self.intervals as f64;
+        let b = self.bbox;
+        Lattice {
+            lo: [b[0], b[2]],
+            h: [(b[1] - b[0]) / n, (b[3] - b[2]) / n],
+            m: self.intervals as usize + 1,
+        }
+    }
+
+    /// The grid of the unknowns: `N - 1` per side, vertex-centred, Dirichlet.
+    pub fn grid(&self) -> Result<Grid<2>, PdeLocalError> {
+        let b = self.bbox;
+        Grid::<2>::new(
+            [self.intervals - 1; 2],
+            [b[0], b[2]],
+            [b[1], b[3]],
+            [Boundary::Dirichlet; 2],
+        )
+    }
+
+    /// `f(x)` from the table (looked up by node; NaN off the nodes).
+    pub fn rhs(&self) -> TabRhs {
+        TabRhs(NodeTable {
+            at: self.lattice(),
+            v: Arc::new(self.f.clone()),
+        })
+    }
+
+    /// The Dirichlet data: `gb` if given, else the boundary nodes of `g` (NaN off the lattice).
+    pub fn boundary(&self) -> FnData<Bdata> {
+        let at = self.lattice();
+        let t = match &self.gb {
+            None => NodeTable {
+                at,
+                v: Arc::new(self.g.clone()),
+            },
+            Some((kk, v)) => {
+                let kk = *kk as usize;
+                let m = kk * self.intervals as usize + 1;
+                let mut t = vec![f64::NAN; m * m];
+                let mut it = v.iter();
+                let mut put = |i: usize, j: usize| {
+                    if let Some(x) = it.next() {
+                        t[i * m + j] = *x;
+                    }
+                };
+                for i in [0, m - 1] {
+                    for j in 0..m {
+                        put(i, j);
+                    }
+                }
+                for j in [0, m - 1] {
+                    for i in 1..m - 1 {
+                        put(i, j);
+                    }
+                }
+                NodeTable {
+                    at: Lattice {
+                        lo: at.lo,
+                        h: [at.h[0] / kk as f64, at.h[1] / kk as f64],
+                        m,
+                    },
+                    v: Arc::new(t),
+                }
+            }
+        };
+        FnData(Box::new(move |x, _| t.value(x)))
+    }
+
+    /// The node array (`(N + 1)²`, row-major): the boundary from `g`, the interior from `u` (the gathered unknowns,
+    /// lexicographic).
+    pub fn nodes(&self, u: &[f64]) -> Vec<f64> {
+        let n = self.intervals as usize;
+        let m = n + 1;
+        let mut out = self.g.clone();
+        for i in 1..n {
+            for j in 1..n {
+                if let Some(x) = u.get((i - 1) * (n - 1) + (j - 1)) {
+                    out[i * m + j] = *x;
+                }
+            }
+        }
+        out
+    }
+
+    /// True: the Eguchi-Hanson potential is strictly convex in both forms.
+    pub fn convexity_required(&self) -> bool {
+        true
+    }
+}
+
+/// `f(x)` from a node table ([`EhTable::rhs`]).
+#[derive(Clone, Debug)]
+pub struct TabRhs(NodeTable);
+
+impl MaRhs<2> for TabRhs {
+    fn f(&self, x: [f64; 2], _u: f64, _p: [f64; 2], _t: f64) -> f64 {
+        self.0.value(x)
     }
 }
 
@@ -485,6 +780,18 @@ impl CaseProblem {
         }
     }
 
+    /// **Collective**: the discrete convexity of `u_h` (this PE's block `u`).
+    pub fn convexity<C: Comm + ?Sized>(
+        &mut self,
+        comm: &mut C,
+        u: &[f64],
+    ) -> Result<Convexity, PdeError<Infallible>> {
+        match self {
+            CaseProblem::Nine(p) => p.convexity(comm, u),
+            CaseProblem::Wide(p) => p.convexity(comm, u),
+        }
+    }
+
     fn precond(&mut self) -> Result<CasePrecond, PdeError<Infallible>> {
         match self {
             CaseProblem::Nine(p) => Ok(CasePrecond::Mg(
@@ -637,6 +944,7 @@ pub fn run<C: Comm + ?Sized>(
     comm.allreduce_u64(&mut m, ReduceOp::Max)
         .map_err(PdeError::Comm)?;
     let (emax, umax) = (f64::from_bits(m[0]), f64::from_bits(m[1]));
+    let conv = p.convexity(comm, &v)?;
     let mut r = CaseReport::new("monge_ampere");
     let g = spec.grid()?;
     r.value("n", spec.n as f64)
@@ -656,6 +964,7 @@ pub fn run<C: Comm + ?Sized>(
         .value("err_max", emax)
         .value("err_rel", emax / umax)
         .value("oracle", if oracle.is_some() { 1.0 } else { 0.0 });
+    report_convexity(&mut r, &conv, ex.convexity_required());
     if let Some(o) = &oracle
         && let Some(tol) = o.tol
     {

@@ -43,3 +43,6 @@ ci/two-node.sh <pde-dist> <backend> <shared dir>         # inside a 2-node alloc
 `dist-tests` also builds `pde_bench` (case 1, one JSON record per run), `cn_bench` (the Crank-Nicolson matvec chain:
 timing and result digests), `poisson_smoke` (CG + Jacobi) and `wave_bench` (collectives per leapfrog step). `pde-dist restart DIR write` / `resume` is the
 redistributing restart (write at one PE count, resume at others).
+`pde-dist ma-tab IN OUT [nine|wide1|wide2|wide3] [bfo|laplace]` solves `det D²u = f(x)` on a box from tabulated node
+data (an external oracle's `f` and Dirichlet data), distributed and serially, and writes the node values for an external
+checker; the start is the Benamou-Froese-Oberman Poisson iteration by default (module docs of `dist-tests/src/ma_tab.rs`).
