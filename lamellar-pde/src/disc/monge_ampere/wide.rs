@@ -327,6 +327,38 @@ impl<R: MaRhs<2>, B: BoundaryData<f64, 2>> MongeAmpereWide<R, B> {
         self.jac.local_block()
     }
 
+    /// **Collective**: the discrete convexity of `u = u_0 + v`, as
+    /// [`MongeAmpere9::convexity`](super::MongeAmpere9::convexity): the Hessian from the second differences along
+    /// `(1, 0)`, `(0, 1)` and `(1, ±1)` (`u_xy = (D_(1,1) - D_(1,-1)) / 2`; these steps always land on nodes, so this
+    /// is the 9-point Hessian), one halo exchange and two all-reduces.
+    pub fn convexity<C: lamellar_solvers::comm::Comm + ?Sized>(
+        &mut self,
+        comm: &mut C,
+        v: &[f64],
+    ) -> Result<super::Convexity, PdeError<Infallible>> {
+        let find = |a: [i8; 2]| {
+            self.dirs
+                .iter()
+                .position(|d| *d == a || *d == [-a[0], -a[1]])
+        };
+        let (Some(ix), Some(iy), Some(id), Some(ia)) =
+            (find([1, 0]), find([0, 1]), find([1, 1]), find([1, -1]))
+        else {
+            return Err(PdeLocalError::Invalid(
+                "MongeAmpereWide: the unit and diagonal directions are missing",
+            )
+            .into());
+        };
+        let (mut cnt, mut lmin) = (0u64, f64::INFINITY);
+        self.with_diffs(v, |_, _, _, _, ds| {
+            let b = 0.5 * (ds[id].val - ds[ia].val);
+            let (ok, l) = super::hessian_class(ds[ix].val, b, ds[iy].val);
+            cnt += u64::from(!ok);
+            lmin = lmin.min(l);
+        });
+        super::convexity_reduce(comm, cnt, lmin, self.lay.global_len())
+    }
+
     /// Every directional difference at every local point: `out(k, i, x, u_c, p, D)` with `D` the differences in
     /// the order of the directions. **Collective** (one halo exchange of width `w`).
     fn with_diffs(

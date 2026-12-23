@@ -19,6 +19,13 @@
 //!
 //! **Initial guess** ([`MongeAmpere9::initial_guess`]): the Poisson solve `Δ_h u = 2 √f(x, 0, 0, t)` with the same
 //! Dirichlet data, exact for `u = a |x|² / 2` (`D²u = a I`, `det = a²`, `Δu = 2a`).
+//! [`MongeAmpere9::initial_guess_with`] can continue it with the Poisson iteration of Benamou, Froese and Oberman
+//! ([`GuessStart::Bfo`]), whose fixed points are the 9-point solutions with `Δ_h u > 0`.
+//!
+//! **Convexity** ([`MongeAmpere9::convexity`]): the number of points where the discrete Hessian
+//! `[[u_xx, u_xy], [u_xy, u_yy]]` (the differences of the residual) is not positive definite, and its smallest
+//! eigenvalue over the grid. The Newton iteration does not need a convex iterate (the Jacobian's Hessian is projected),
+//! so convexity of the result is checked afterwards.
 //!
 //! The scheme is consistent of order 2 and exact on quadratics; it is not monotone (for degenerate or singular data
 //! use the wide stencil). Every operation is pointwise or one halo exchange (width 1, corners), so distributed
@@ -153,6 +160,112 @@ fn diffs(rd: &dyn Fn([isize; 2]) -> f64, i: [isize; 2], hx: f64, hy: f64) -> [f6
         (at(1, 1) - at(1, -1) - at(-1, 1) + at(-1, -1)) / (4.0 * hx * hy),
         (n - 2.0 * u + s) / (hy * hy),
     ]
+}
+
+/// The start of [`MongeAmpere9::initial_guess_with`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum GuessStart {
+    /// one Poisson solve `Δ_h u = 2 √f(x, 0, 0, t)` (the same bits as [`MongeAmpere9::initial_guess`])
+    Laplace,
+    /// that solve, then the Poisson iteration of Benamou, Froese and Oberman (2010):
+    /// `Δ_h u_{k+1} = √((u_xx - u_yy)² + 4 u_xy² + 4 f(x, u_k, ∇u_k, t))` at `u_k` (9-point differences), until the
+    /// largest change of `u` is below `tol` or `max_solves` Poisson solves (the first included) are done.
+    ///
+    /// Its fixed points solve the 9-point equations with `Δ_h u > 0`. The Laplace start is not convex where `D²u` is
+    /// strongly anisotropic: on the Eguchi-Hanson oracle's case A2 (log coordinates, condition number up to 48) it
+    /// has 1676 non-convex points of 3969 at N = 64, and a Newton iteration that keeps its iterates convex fails from
+    /// it, while the BFO start is convex there and Newton converges in 2 steps at every N. This crate's Newton does
+    /// not need a convex iterate (the Jacobian's Hessian is projected) and converges from either start (3-8 steps from
+    /// Laplace); the BFO start trades Poisson solves (7-81 on that oracle) for Newton steps. Like a warm start from a
+    /// neighbouring solution (4 against about 7 cold Gauss-Newton steps in the toric Calabi-Yau solves that motivate
+    /// these cases), it is worth it when Newton steps are the expensive part.
+    Bfo {
+        /// the change of `u` (max norm) at which the iteration stops
+        tol: f64,
+        /// the most Poisson solves
+        max_solves: u32,
+    },
+}
+
+impl GuessStart {
+    /// [`GuessStart::Bfo`] with `tol = 1e-6`, at most 2000 solves (the oracle's settings).
+    pub const BFO: GuessStart = GuessStart::Bfo {
+        tol: 1e-6,
+        max_solves: 2000,
+    };
+}
+
+/// What [`MongeAmpere9::initial_guess_with`] did.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct GuessStats {
+    /// Poisson solves (1 for [`GuessStart::Laplace`])
+    pub solves: u64,
+    /// PCG iterations of all solves
+    pub pcg_iters: u64,
+    /// the change of `u` (max norm) at the last BFO solve (infinite for [`GuessStart::Laplace`])
+    pub last_change: f64,
+}
+
+/// The discrete convexity of a grid function ([`MongeAmpere9::convexity`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct Convexity {
+    /// points where `u_xx > 0`, `u_yy > 0` and `u_xx u_yy - u_xy² > 0` fail (or are NaN)
+    pub nonconvex: u64,
+    /// all points
+    pub points: u64,
+    /// the smallest eigenvalue of the discrete Hessian over the grid (`-inf` if one is NaN)
+    pub min_eig: f64,
+}
+
+impl Convexity {
+    /// No non-convex point.
+    pub fn is_convex(&self) -> bool {
+        self.nonconvex == 0
+    }
+}
+
+/// `(convex, smallest eigenvalue)` of the discrete Hessian `[[a, b], [b, c]]`.
+pub(crate) fn hessian_class(a: f64, b: f64, c: f64) -> (bool, f64) {
+    let convex = a > 0.0 && c > 0.0 && a * c - b * b > 0.0;
+    let l = 0.5 * (a + c) - (0.25 * (a - c) * (a - c) + b * b).sqrt();
+    (convex, if l.is_nan() { f64::NEG_INFINITY } else { l })
+}
+
+/// An order-preserving map of f64 (not NaN) to u64, so a `Max` all-reduce of it is the f64 maximum.
+fn ord_bits(x: f64) -> u64 {
+    let b = x.to_bits();
+    if b >> 63 == 1 { !b } else { b | (1 << 63) }
+}
+
+fn from_ord_bits(u: u64) -> f64 {
+    if u >> 63 == 1 {
+        f64::from_bits(u & !(1 << 63))
+    } else {
+        f64::from_bits(!u)
+    }
+}
+
+/// **Collective**: the global [`Convexity`] from the local count and smallest eigenvalue.
+pub(crate) fn convexity_reduce<C: Comm + ?Sized>(
+    comm: &mut C,
+    nonconvex: u64,
+    min_eig: f64,
+    points: u64,
+) -> Result<Convexity, PdeError<Infallible>> {
+    let mut c = [nonconvex];
+    comm.allreduce_u64(&mut c, lamellar_solvers::comm::ReduceOp::Sum)
+        .map_err(PdeError::Comm)?;
+    let mut m = [ord_bits(-min_eig)];
+    comm.allreduce_u64(&mut m, lamellar_solvers::comm::ReduceOp::Max)
+        .map_err(PdeError::Comm)?;
+    Ok(Convexity {
+        nonconvex: c[0],
+        points,
+        min_eig: -from_ord_bits(m[0]),
+    })
 }
 
 /// The analytic background `u_0`.
@@ -489,6 +602,190 @@ impl<R: MaRhs<2>, B: BoundaryData<f64, 2>> MongeAmpere9<R, B> {
             u0: &self.u0,
         };
         poisson_guess(&src, team, comm, v, gmg, lin)
+    }
+
+    /// **Collective**: the initial guess with a choice of start ([`GuessStart`]). [`GuessStart::Laplace`] is
+    /// [`Self::initial_guess`] (the same bits); [`GuessStart::Bfo`] continues it with the Poisson iteration of
+    /// Benamou, Froese and Oberman (one halo exchange and one PCG solve with the GMG cycle per step; the operator and
+    /// cycle of `-Δ_h` are built once). `v` is the start minus the background, as for [`Self::initial_guess`].
+    pub fn initial_guess_with<C: Comm + ?Sized>(
+        &mut self,
+        comm: &mut C,
+        v: &mut [f64],
+        gmg: &GmgOpts,
+        lin: &LinearOpts,
+        start: GuessStart,
+    ) -> Result<GuessStats, PdeError<Infallible>> {
+        let (tol, max_solves) = match start {
+            GuessStart::Laplace => (0.0, 1),
+            GuessStart::Bfo { tol, max_solves } => {
+                if !(tol.is_finite() && tol > 0.0 && max_solves >= 1) {
+                    return Err(PdeLocalError::Invalid(
+                        "MongeAmpere9: the BFO start needs tol > 0 and max_solves >= 1",
+                    )
+                    .into());
+                }
+                (tol, max_solves)
+            }
+        };
+        let first = self.initial_guess(comm, v, gmg, lin)?;
+        let mut st = GuessStats {
+            solves: 1,
+            pcg_iters: first,
+            last_change: f64::INFINITY,
+        };
+        if matches!(start, GuessStart::Laplace) || max_solves == 1 {
+            return Ok(st);
+        }
+        let (mut a, mut m, bg) = self.poisson_system(gmg)?;
+        let g = self.lay.grid();
+        let (hx, hy) = (g.h(0), g.h(1));
+        let ext = self.lay.local_box().extent();
+        let n = v.len();
+        // w: the total u of the last solve
+        let mut w: Vec<f64> = v.iter().zip(&self.u0).map(|(v, u0)| v + u0).collect();
+        let mut next = w.clone();
+        let mut b = vec![0.0; n];
+        while st.solves < max_solves as u64 {
+            let d = self.with_total(v, |rd| {
+                let mut out = Vec::with_capacity(ext[0] * ext[1]);
+                for_each_index([0; 2], ext, |i| {
+                    out.push(diffs(rd, [i[0] as isize, i[1] as isize], hx, hy));
+                });
+                out
+            });
+            let t = self.t;
+            for (k, d) in d.iter().enumerate() {
+                let f = self.rhs.f(self.xs[k], d[0], [d[1], d[2]], t);
+                let s = ((d[3] - d[5]) * (d[3] - d[5]) + 4.0 * d[4] * d[4] + 4.0 * f)
+                    .max(0.0)
+                    .sqrt();
+                b[k] = bg[k] - s;
+            }
+            let o = cg(&mut a, &mut m, comm, &b, &mut next, lin).map_err(pde_error)?;
+            st.pcg_iters += o.stats.counts.iters;
+            st.solves += 1;
+            let local = w
+                .iter()
+                .zip(&next)
+                .map(|(x, y)| (x - y).abs())
+                .fold(
+                    0.0f64,
+                    |m, d| if d.is_nan() { f64::INFINITY } else { m.max(d) },
+                );
+            let mut mx = [ord_bits(local)];
+            comm.allreduce_u64(&mut mx, lamellar_solvers::comm::ReduceOp::Max)
+                .map_err(PdeError::Comm)?;
+            st.last_change = from_ord_bits(mx[0]);
+            w.copy_from_slice(&next);
+            for ((v, w), u0) in v.iter_mut().zip(&w).zip(&self.u0) {
+                *v = w - u0;
+            }
+            if st.last_change < tol {
+                break;
+            }
+        }
+        Ok(st)
+    }
+
+    /// The operator `-Δ_h` (homogeneous), its GMG cycle, and the Dirichlet part `b_g` of the right-hand side
+    /// (`-Δ_h u = b_g - s` for `Δ_h u = s`). **Collective** when distributed.
+    #[allow(clippy::type_complexity)]
+    fn poisson_system(
+        &self,
+        gmg: &GmgOpts,
+    ) -> Result<
+        (
+            Shifted<f64, StencilOperator<f64, Laplacian<2>, Homogeneous, 2>>,
+            Multigrid<f64, Infallible>,
+            Vec<f64>,
+        ),
+        PdeError<Infallible>,
+    > {
+        let g = self.lay.grid().clone();
+        let (bc, t) = (&self.bc, self.t);
+        let data = FnData(move |x: [f64; 2], _t: f64| bc.value(x, t));
+        let opts = gmg.clone().with_spd(true);
+        let build_lap = |g: &Grid<2>| Laplacian::fd2(g);
+        let mut bg = vec![0.0; self.lay.local_len()];
+        #[cfg(feature = "lamellar")]
+        let team = self.team.clone();
+        #[cfg(not(feature = "lamellar"))]
+        let team: Option<Infallible> = None;
+        let (lap, h) = match team {
+            #[cfg(feature = "lamellar")]
+            Some(team) => {
+                let dec = self.lay.decomp().clone();
+                let mut dl = StencilOperator::new(
+                    &team,
+                    g.clone(),
+                    dec.clone(),
+                    build_lap(&g),
+                    data,
+                    opts.halo.clone(),
+                )?;
+                let Ok(()) = dl.affine(t, &mut bg);
+                drop(dl);
+                let lap = StencilOperator::new(
+                    &team,
+                    g.clone(),
+                    dec.clone(),
+                    build_lap(&g),
+                    Homogeneous,
+                    opts.halo.clone(),
+                )?;
+                let h = crate::mg::hierarchy(&team, &g, &dec, &opts, |g, d| {
+                    let op = StencilOperator::new(
+                        &team,
+                        g.clone(),
+                        d.clone(),
+                        build_lap(g),
+                        Homogeneous,
+                        opts.halo.clone(),
+                    )?;
+                    Ok(Box::new(Shifted::new(op, -1.0, 0.0)) as LevelOp)
+                })?;
+                (lap, h)
+            }
+            #[cfg(not(feature = "lamellar"))]
+            Some(t) => match t {},
+            None => {
+                let mut dl = StencilOperator::serial(g.clone(), build_lap(&g), data)?;
+                let Ok(()) = dl.affine(t, &mut bg);
+                drop(dl);
+                let lap = StencilOperator::serial(g.clone(), build_lap(&g), Homogeneous)?;
+                let h = crate::mg::serial_hierarchy(&g, &opts, |g, _| {
+                    let op = StencilOperator::serial(g.clone(), build_lap(g), Homogeneous)?;
+                    Ok(Box::new(Shifted::new(op, -1.0, 0.0)) as LevelOp)
+                })?;
+                (lap, h)
+            }
+        };
+        let m = Multigrid::new(h, MgOpts::default().with_hpd(true)).map_err(pde_error)?;
+        Ok((Shifted::new(lap, -1.0, 0.0), m, bg))
+    }
+
+    /// **Collective**: the discrete convexity of `u = u_0 + v` ([module docs](self)): the 9-point Hessian at every
+    /// unknown (one halo exchange) and two all-reduces.
+    pub fn convexity<C: Comm + ?Sized>(
+        &mut self,
+        comm: &mut C,
+        v: &[f64],
+    ) -> Result<Convexity, PdeError<Infallible>> {
+        let g = self.lay.grid();
+        let (hx, hy) = (g.h(0), g.h(1));
+        let ext = self.lay.local_box().extent();
+        let (cnt, lmin) = self.with_total(v, |rd| {
+            let (mut cnt, mut lmin) = (0u64, f64::INFINITY);
+            for_each_index([0; 2], ext, |i| {
+                let d = diffs(rd, [i[0] as isize, i[1] as isize], hx, hy);
+                let (ok, l) = hessian_class(d[3], d[4], d[5]);
+                cnt += u64::from(!ok);
+                lmin = lmin.min(l);
+            });
+            (cnt, lmin)
+        });
+        convexity_reduce(comm, cnt, lmin, self.lay.global_len())
     }
 }
 
