@@ -878,7 +878,8 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
 }
 
 /// The communicator options of the harness: the default, or (an experiment of the S1-PERF-GRAM1 study) the tree for
-/// buffers up to `SOLVERS_COMM_TREE_MAX` words with `SOLVERS_COMM_TREE_SYNC=barrier` (default) or `flag`.
+/// buffers up to `SOLVERS_COMM_TREE_MAX` words with `SOLVERS_COMM_TREE_SYNC=barrier` (default) or `flag`, and the
+/// all-gather / reduce-scatter switch at `SOLVERS_COMM_ALLGATHER_MAX` words.
 fn comm_opts_from_env() -> CommOpts {
     let max: usize = std::env::var("SOLVERS_COMM_TREE_MAX")
         .ok()
@@ -891,12 +892,20 @@ fn comm_opts_from_env() -> CommOpts {
         },
         _ => TreeSync::Barrier,
     };
-    CommOpts::default().with_tree_max(max).with_tree_sync(sync)
+    let agm: usize = std::env::var("SOLVERS_COMM_ALLGATHER_MAX")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(lamellar_solvers::comm::ALLGATHER_MAX);
+    CommOpts::default()
+        .with_tree_max(max)
+        .with_tree_sync(sync)
+        .with_allgather_max(agm)
 }
 
 /// S1-PERF-GRAM1 micro-benchmark: `allreduce-bench [WORDS,..] [ITERS]`. For each communicator (the default
-/// all-gather / reduce-scatter, the tree with barriers, the tree with epoch flags, each tree with `tree_max` = the
-/// largest size) and each size, `ITERS` timed f64 all-reduces after 10 untimed ones; one `ARBENCH` line each (mean
+/// all-gather / reduce-scatter switch at 4096 words; `rs`: reduce-scatter at every size; `ag16`: the switch at 16
+/// words; the tree with barriers and with epoch flags, each with `tree_max` = the largest size; `flag64-rs`: the flag
+/// tree up to 64 words and the reduce-scatter above) and each size, `ITERS` timed f64 all-reduces after 10 untimed ones; one `ARBENCH` line each (mean
 /// microseconds per call over the PEs and the max over the PEs of the per-PE mean; with the comm profile on, the
 /// mean split into waiting for the other PEs and the rest). Also the team barrier alone.
 fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
@@ -930,18 +939,26 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
             "ARBENCH variant=barrier np={np} words=0 iters={iters} us_mean={mean:.2} us_max={max:.2}"
         );
     }
-    let variants: [(&str, Option<CommOpts>); 3] = [
+    let flag = TreeSync::EpochFlag {
+        timeout_s: 300.0,
+        stress: false,
+    };
+    let variants: [(&str, Option<CommOpts>); 6] = [
         ("gather", None),
+        ("rs", Some(CommOpts::default().with_allgather_max(0))),
+        ("ag16", Some(CommOpts::default().with_allgather_max(16))),
         ("tree-bar", Some(CommOpts::tree().with_tree_max(tmax))),
         (
             "tree-flag",
+            Some(CommOpts::tree().with_tree_max(tmax).with_tree_sync(flag)),
+        ),
+        (
+            "flag64-rs",
             Some(
                 CommOpts::tree()
-                    .with_tree_max(tmax)
-                    .with_tree_sync(TreeSync::EpochFlag {
-                        timeout_s: 300.0,
-                        stress: false,
-                    }),
+                    .with_tree_max(64)
+                    .with_tree_sync(flag)
+                    .with_allgather_max(0),
             ),
         ),
     ];

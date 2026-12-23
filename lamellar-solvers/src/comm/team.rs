@@ -51,6 +51,9 @@ pub struct CommOpts {
     pub tree_max: usize,
     /// the tree's synchronization
     pub tree_sync: TreeSync,
+    /// Rounds of at most this many words go by the all-gather, longer ones by the reduce-scatter and all-gather
+    /// (the same bits either way). Default [`ALLGATHER_MAX`].
+    pub allgather_max: usize,
 }
 
 impl Default for CommOpts {
@@ -58,6 +61,7 @@ impl Default for CommOpts {
         Self {
             tree_max: 0,
             tree_sync: TreeSync::Barrier,
+            allgather_max: ALLGATHER_MAX,
         }
     }
 }
@@ -68,13 +72,19 @@ impl CommOpts {
     pub fn tree() -> Self {
         Self {
             tree_max: TREE_MAX,
-            tree_sync: TreeSync::Barrier,
+            ..Self::default()
         }
     }
     /// Set [`Self::tree_max`].
     #[must_use]
     pub fn with_tree_max(mut self, v: usize) -> Self {
         self.tree_max = v;
+        self
+    }
+    /// Set [`Self::allgather_max`].
+    #[must_use]
+    pub fn with_allgather_max(mut self, v: usize) -> Self {
+        self.allgather_max = v;
         self
     }
     /// Set [`Self::tree_sync`].
@@ -157,6 +167,8 @@ pub struct TeamComm {
     tree: Option<Tree>,
     /// [`profile`] on: seconds of the current all-reduce spent waiting for the other PEs
     sync_s: f64,
+    /// [`CommOpts::allgather_max`]
+    allgather_max: usize,
 }
 
 impl TeamComm {
@@ -210,6 +222,7 @@ impl TeamComm {
             stats: CommStats::default(),
             tree,
             sync_s: 0.0,
+            allgather_max: opts.allgather_max,
         })
     }
 
@@ -278,7 +291,7 @@ impl TeamComm {
             loc[slot..slot + n].copy_from_slice(ch);
         }
         self.sync_barrier();
-        if n <= ALLGATHER_MAX {
+        if n <= self.allgather_max {
             let parts = self.gather_from_all(slot, n);
             fold_into(ch, &parts, op)
         } else {
@@ -606,6 +619,7 @@ impl Comm for TeamComm {
                 let opts = CommOpts {
                     tree_max: self.tree.as_ref().map_or(0, |t| t.max),
                     tree_sync: self.tree.as_ref().map_or(TreeSync::Barrier, |t| t.sync),
+                    allgather_max: self.allgather_max,
                 };
                 Ok(Some(Box::new(TeamComm::with_opts(&t, opts)?)))
             }
