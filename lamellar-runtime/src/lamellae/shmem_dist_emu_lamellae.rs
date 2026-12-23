@@ -60,16 +60,16 @@ impl LamellaeInit for ShmemDistEmuBuilder {
         let shmem = Arc::new(Lamellae::ShmemDistEmu(shmem));
         let shmem_clone = shmem.clone();
         let cq_clone = cq.clone();
-        scheduler.submit_task(async move {
+        scheduler.submit_long_task(async move {
             cq_clone.recv_data(shmem_clone.clone()).await;
         });
 
         let cq_clone = cq.clone();
-        scheduler.submit_task(async move {
+        scheduler.submit_long_task(async move {
             cq_clone.alloc_task().await;
         });
         let cq_clone = cq.clone();
-        scheduler.submit_task(async move {
+        scheduler.submit_long_task(async move {
             cq_clone.panic_task().await;
         });
         shmem

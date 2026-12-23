@@ -72,6 +72,18 @@
 //!     - `LAMELLAR_LAYOUT_WARNING` - set to 0 to silence the layout warnings, printed once per node: that a PE runs more
 //!       threads than the cores of its share, or (instead, when it applies) that the launcher bound a PE to cores another PE of
 //!       the node shares or to fewer cores than its threads. Default: on
+//! - `LAMELLAR_IDLE_SPIN_US` - default (`lamellar`) executor: how long, in microseconds, a worker thread that finds no task
+//!   keeps spinning before it parks (sleeps) until a task is queued. Default: 200. `0` parks as soon as a worker finds no
+//!   task; `never` (or `off`, `-1`) keeps every worker spinning, the behaviour of earlier releases.
+//!     - One worker thread never parks: it keeps running the backend's receive and progress tasks, so the PE serves other
+//!       PEs' requests while its main thread computes, as before. The main thread never parks either (it spins in
+//!       blocking calls as before). With `LAMELLAR_THREADS=4` up to two of a PE's four cores are given back to the OS
+//!       while the PE is idle or waiting, so that a busy system daemon runs there and not on the core of a thread every
+//!       other PE waits for (a barrier straggler)
+//!     - Polling tasks (the backend's receive loop, the batchers) do not count as work: a worker that only runs them is idle
+//!     - A queued task wakes one parked worker; a parked worker also wakes on its own after `LAMELLAR_IDLE_PARK_MAX_US`
+//! - `LAMELLAR_IDLE_PARK_MAX_US` - the longest a parked worker sleeps before it looks for work (and polls the backend) once
+//!   more and parks again, in microseconds, at least 50. Default: 2000
 //! - `LAMELLAR_HEAP_SIZE` - Specify the initial size of the Runtime "RDMAable" memory pool, in bytes or with a `K`/`M`/`G`/`T` suffix (`512M`, `4G`). Defaults to 4GB
 //!     - Internally, Lamellar utilizes memory pools of RDMAable memory for Runtime data structures (e.g. [Darcs][crate::Darc],
 //!       [OneSidedMemoryRegion][crate::memregion::OneSidedMemoryRegion],etc), aggregation buffers, and message queues.
@@ -658,6 +670,48 @@ pub fn env_flag(name: &str) -> bool {
     }
 }
 
+/// Default of `LAMELLAR_IDLE_SPIN_US`: how long an idle worker thread of the default executor spins before it parks.
+pub(crate) const DEFAULT_IDLE_SPIN_US: u64 = 200;
+/// Default of `LAMELLAR_IDLE_PARK_MAX_US`: the longest a parked worker thread sleeps before it looks for work again.
+pub(crate) const DEFAULT_IDLE_PARK_MAX_US: u64 = 2000;
+
+/// `LAMELLAR_IDLE_SPIN_US` (IDLE-PARK1): `None` means "never park" (the behaviour before 0.9.x idle parking: idle worker
+/// threads spin for good); `Some(d)` parks an idle worker after `d` without work (`0`: as soon as it finds none).
+fn parse_idle_spin(value: Option<&str>) -> Result<Option<std::time::Duration>, String> {
+    let v = value.map(|v| v.trim().to_ascii_lowercase());
+    match v.as_deref() {
+        None | Some("") => Ok(Some(std::time::Duration::from_micros(
+            DEFAULT_IDLE_SPIN_US,
+        ))),
+        Some("never" | "off" | "spin" | "-1") => Ok(None),
+        Some(s) => s
+            .parse::<u64>()
+            .map(|us| Some(std::time::Duration::from_micros(us)))
+            .map_err(|_| {
+                format!(
+                    "LAMELLAR_IDLE_SPIN_US must be a number of microseconds or `never`, got {value:?}"
+                )
+            }),
+    }
+}
+
+/// `LAMELLAR_IDLE_PARK_MAX_US`: at least 50 us, so a parked worker cannot turn into a busy loop of timed sleeps.
+fn parse_idle_park_max(value: Option<u64>) -> std::time::Duration {
+    std::time::Duration::from_micros(value.unwrap_or(DEFAULT_IDLE_PARK_MAX_US).max(50))
+}
+
+/// The idle policy of the default (`lamellar`) executor's worker threads, `(spin, park_max)`: an idle worker spins for
+/// `spin` and then parks until work is queued or `park_max` has passed; `spin == None` never parks. Read once; panics on
+/// a value of `LAMELLAR_IDLE_SPIN_US` that is neither a number nor `never`, so a typo is not taken for the default.
+pub(crate) fn idle_policy() -> (Option<std::time::Duration>, std::time::Duration) {
+    static POLICY: OnceLock<(Option<std::time::Duration>, std::time::Duration)> = OnceLock::new();
+    *POLICY.get_or_init(|| {
+        let spin =
+            parse_idle_spin(config().idle_spin_us.as_deref()).unwrap_or_else(|e| panic!("{e}"));
+        (spin, parse_idle_park_max(config().idle_park_max_us))
+    })
+}
+
 fn deserialize_bool_or_int_to_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -820,6 +874,15 @@ pub struct Config {
     pub rdma_staging_pool: Option<usize>,
     #[serde(default = "default_ucc_oob_init_buffer_size")]
     pub ucc_oob_init_buffer_size: usize,
+
+    /// Default executor: microseconds an idle worker thread spins before it parks, or `never`. Read through
+    /// [`idle_policy`]. Default: 200
+    #[serde(default)]
+    pub idle_spin_us: Option<String>,
+    /// Default executor: the longest, in microseconds, a parked worker thread sleeps before it looks for work again
+    /// (at least 50). Read through [`idle_policy`]. Default: 2000
+    #[serde(default)]
+    pub idle_park_max_us: Option<u64>,
 }
 
 #[doc(hidden)]
@@ -835,10 +898,39 @@ pub fn config() -> &'static Config {
 #[cfg(test)]
 mod tests {
     use super::{
-        AUTO_THREADS_BY_DEFAULT, ThreadsRequest, available_backends, default_backend,
-        parse_collective_wait, parse_flag, parse_size, parse_threads, select_default_backend,
+        AUTO_THREADS_BY_DEFAULT, DEFAULT_IDLE_PARK_MAX_US, DEFAULT_IDLE_SPIN_US, ThreadsRequest,
+        available_backends, default_backend, parse_collective_wait, parse_flag,
+        parse_idle_park_max, parse_idle_spin, parse_size, parse_threads, select_default_backend,
         threads_request_from,
     };
+    use std::time::Duration;
+
+    #[test]
+    fn idle_spin_values() {
+        let def = Some(Duration::from_micros(DEFAULT_IDLE_SPIN_US));
+        assert_eq!(parse_idle_spin(None), Ok(def));
+        assert_eq!(parse_idle_spin(Some(" ")), Ok(def));
+        assert_eq!(parse_idle_spin(Some("0")), Ok(Some(Duration::ZERO)));
+        assert_eq!(
+            parse_idle_spin(Some("50")),
+            Ok(Some(Duration::from_micros(50)))
+        );
+        for never in ["never", "NEVER", " off ", "spin", "-1"] {
+            assert_eq!(parse_idle_spin(Some(never)), Ok(None), "{never:?}");
+        }
+        for bad in ["1.5", "-2", "100us", "on"] {
+            assert!(parse_idle_spin(Some(bad)).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            parse_idle_park_max(None),
+            Duration::from_micros(DEFAULT_IDLE_PARK_MAX_US)
+        );
+        assert_eq!(parse_idle_park_max(Some(0)), Duration::from_micros(50));
+        assert_eq!(
+            parse_idle_park_max(Some(10_000)),
+            Duration::from_micros(10_000)
+        );
+    }
 
     #[test]
     fn default_backend_puts_deprecated_last() {

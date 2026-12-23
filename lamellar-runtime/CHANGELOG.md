@@ -79,6 +79,13 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
 
 ### Changed
 
+- **Idle worker threads park after a bounded spin (default executor).** A worker thread that has run no task for
+  `LAMELLAR_IDLE_SPIN_US` (default 200 µs) sleeps until a task is queued, or for at most `LAMELLAR_IDLE_PARK_MAX_US`
+  (default 2 ms) before it looks again. One worker per PE never parks and keeps polling the network, so a computing PE
+  still serves the others; the main thread is unchanged. The backends' polling tasks no longer count as work. Before,
+  every thread of every PE spun, so with all cores of a node in use a busy system daemon preempted a PE thread, and a
+  preempted thread on a barrier's critical path stalled every PE for 120-250 ms. `LAMELLAR_IDLE_SPIN_US=never` restores
+  the old behaviour (IDLE-PARK1).
 - **`LAMELLAR_UCC_OOB` defaults to `ring`.** The UCC bootstrap allgather is now a ring instead of a gather through the
   team's first PE. It was the fastest mode from 4 to 32 nodes, and world build at 32 nodes took 7.8 s, against 8.0 s
   for `root` and 10.3 s for `pmi`. Ring mode doubles the registered bootstrap buffer, to about 16 MiB per PE at 512
