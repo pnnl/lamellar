@@ -167,6 +167,43 @@ pub(crate) enum CommAllocInner {
 }
 
 impl CommAllocInner {
+    /// PERF-ATOM2: this process's address of byte `offset_bytes` of world PE `pe`'s part of this allocation, when that
+    /// memory is mapped here: a same-node peer's part through the backend's on-node shared memory (`enable-on-node-shmem`,
+    /// unless disabled at run time), or any PE's part on the shmem backend. `None` otherwise, and for the backends
+    /// without such a mapping. The address is the peer's own memory, not a copy, so CPU atomics on it are coherent with
+    /// the peer's own CPU atomics.
+    #[allow(unused_variables)] // `pe` and `offset_bytes` are only read by the backends that map peers' memory
+    pub(crate) fn same_node_addr(&self, pe: usize, offset_bytes: usize) -> Option<usize> {
+        match self {
+            CommAllocInner::ShmemAlloc(inner_alloc) => (offset_bytes < inner_alloc.num_bytes())
+                .then(|| inner_alloc.pe_base_offset(pe) + offset_bytes),
+            #[cfg(all(feature = "enable-ucx", feature = "enable-on-node-shmem"))]
+            CommAllocInner::UcxAlloc(inner_alloc) => {
+                inner_alloc.same_node_addr(pe, offset_bytes).map(|a| a.0)
+            }
+            #[cfg(all(feature = "enable-ucx-basic", feature = "enable-on-node-shmem"))]
+            CommAllocInner::UcxBasicAlloc(inner_alloc) => {
+                inner_alloc.same_node_addr(pe, offset_bytes).map(|a| a.0)
+            }
+            #[cfg(all(feature = "enable-libfabric", feature = "enable-on-node-shmem"))]
+            CommAllocInner::LibfabricAlloc(inner_alloc) => {
+                inner_alloc.same_node_addr(pe, offset_bytes).map(|a| a.0)
+            }
+            #[cfg(all(feature = "enable-libfabric-basic", feature = "enable-on-node-shmem"))]
+            CommAllocInner::LibfabricBasicAlloc(inner_alloc) => {
+                inner_alloc.same_node_addr(pe, offset_bytes).map(|a| a.0)
+            }
+            #[cfg(all(
+                feature = "enable-libfabric-safe-basic",
+                feature = "enable-on-node-shmem"
+            ))]
+            CommAllocInner::LibfabricSafeBasicAlloc(inner_alloc) => {
+                inner_alloc.same_node_addr(pe, offset_bytes).map(|a| a.0)
+            }
+            _ => None,
+        }
+    }
+
     /// Address of world PE `pe`'s copy of local address `addr` of this allocation, for
     /// backends where every alloc PE can load every other's memory directly.
     // `pe` and `addr` are only read by the backends that can load a peer's memory directly
