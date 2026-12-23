@@ -260,12 +260,13 @@ mod tests {
     /// the re-check or the worker is woken (never left asleep until the timeout with an item queued).
     #[test]
     fn no_lost_wakeup() {
-        let p = Arc::new(IdleParking::new(
-            2,
-            Some(Duration::ZERO),
-            Duration::from_secs(5),
-        ));
         for _ in 0..2000 {
+            // a fresh lot per round: a slot keeps the first thread that registers (in the pool, its one worker)
+            let p = Arc::new(IdleParking::new(
+                2,
+                Some(Duration::ZERO),
+                Duration::from_secs(5),
+            ));
             let item = Arc::new(AtomicBool::new(false));
             let worker = {
                 let (p, item) = (p.clone(), item.clone());
