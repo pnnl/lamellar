@@ -623,10 +623,7 @@ pub(crate) fn shmem_external() -> bool {
 }
 
 /// `LAMELLAR_UCX_LOW_MEMORY`, or the flag set with `LamellarWorldBuilder::with_ucx_low_memory` (UCX-THREAD-MEM1).
-#[cfg_attr(
-    not(any(feature = "enable-ucx", feature = "enable-ucx-basic")),
-    allow(dead_code)
-)]
+#[cfg_attr(not(feature = "enable-ucx"), allow(dead_code))]
 pub(crate) fn ucx_low_memory() -> bool {
     OVERRIDES
         .get()
