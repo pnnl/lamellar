@@ -474,6 +474,9 @@ where
         }
     };
     let mut xstate = Some(x0);
+    // the global Jacobi maximum for the current delta (its bits, the value): one all-reduce per delta, not per
+    // iteration
+    let mut dcache: Option<(u64, f64)> = None;
     // a resumed run was at a boundary: its callback ran there already
     let mut skip_ckpt = resumed;
     loop {
@@ -610,15 +613,23 @@ where
             Some(t) => run.tp(t, na, &r, &mut w)?,
             None if has_da => {
                 let delta = st.delta;
-                let dmax = da
-                    .iter()
-                    .zip(&db)
-                    .map(|(a, b)| (a.re() + delta * b.re()).abs())
-                    .fold(0.0f64, f64::max);
-                let mut dm = [dmax];
-                let _ph = crate::comm::profile::enter("precond");
-                super::pencil::max_nonneg(&mut *run.comm, &mut dm).map_err(SolverError::widen)?;
-                let floor = UNIT_ROUNDOFF * dm[0];
+                let dm0 = match dcache {
+                    Some((d, m)) if d == delta.to_bits() => m,
+                    _ => {
+                        let dmax = da
+                            .iter()
+                            .zip(&db)
+                            .map(|(a, b)| (a.re() + delta * b.re()).abs())
+                            .fold(0.0f64, f64::max);
+                        let mut dm = [dmax];
+                        let _ph = crate::comm::profile::enter("precond");
+                        super::pencil::max_nonneg(&mut *run.comm, &mut dm)
+                            .map_err(SolverError::widen)?;
+                        dcache = Some((delta.to_bits(), dm[0]));
+                        dm[0]
+                    }
+                };
+                let floor = UNIT_ROUNDOFF * dm0;
                 let (dar, dbr, rr) = (&da, &db, &r);
                 block::for_rows(&mut w, na, run.par, |i, row| {
                     let d = dar[i].re() + delta * dbr[i].re();
@@ -666,10 +677,18 @@ where
         let mut s = st.x.concat(n, &q, run.par);
         // the measured B-orthonormality of S (N5): above 1e-12, SVQB on all of S (the Rayleigh-Ritz depends on the
         // span only) and P is dropped for this step (its coefficients need the X | Q split)
+        // S^H B S and S^H A S in one all-reduce (the same bits as two); the A-Gram is dropped if the check
+        // re-orthogonalises S
+        let mut h_pre: Option<Vec<S>>;
         let split = {
             let _ph = crate::comm::profile::enter("lobpcg.rr_check");
             let c0 = s.c;
-            let mut gs = gram_full(run, &s.v, &s.bv, c0)?;
+            let cols: Vec<usize> = (0..c0).collect();
+            let mut gs = block::gram(n, &s.v, c0, &cols, &s.bv, c0, &cols, run.par);
+            let ns = gs.len();
+            gs.extend(block::gram(n, &s.v, c0, &cols, &s.av, c0, &cols, run.par));
+            run.allreduce_s(&mut gs)?;
+            h_pre = Some(gs.split_off(ns));
             herm(&mut gs, c0);
             let mut dev = 0.0f64;
             for i in 0..c0 {
@@ -680,6 +699,7 @@ where
             }
             if dev > 1e-12 {
                 run.counts.reorth += 1;
+                h_pre = None;
                 svqb(run, &mut s, lo.svqb_drop)?;
                 svqb(run, &mut s, lo.svqb_drop)?;
                 if s.c < b {
@@ -694,7 +714,10 @@ where
         };
         let cs = s.c;
         let ph_rr = crate::comm::profile::enter("lobpcg.rr");
-        let mut h = gram_full(run, &s.v, &s.av, cs)?;
+        let mut h = match h_pre.take() {
+            Some(h) => h,
+            None => gram_full(run, &s.v, &s.av, cs)?,
+        };
         herm(&mut h, cs);
         let (lam, z) = eigh_rep::<S, _>(
             &h,

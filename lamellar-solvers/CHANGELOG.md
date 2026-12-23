@@ -26,6 +26,10 @@ preview. Its API may still change, and it is not published on crates.io until th
   4.6 s and 139 -> 7.6 s on libfabric. `TeamComm::new` exchanges host-name hashes once (one all-reduce of `4 P`
   words) and, on more than one host, allocates `2 (g + 1) 8192` words per PE for `g` PEs per host (2.2 MB at
   g = 16). `legacy()` and `tree()` keep it off.
+- **LOBPCG makes 11 all-reduces per iteration instead of 13, with the same bits.** The built-in Jacobi
+  preconditioner's global maximum is computed once per shift `delta` instead of every iteration, and the
+  orthonormality check before the Rayleigh-Ritz and the Rayleigh-Ritz projection share one all-reduce of
+  `[S^H B S ; S^H A S]` (the A-Gram is recomputed when the check re-orthogonalises).
 - `comm::profile` (experimental): per-phase all-reduce counters, off unless `LAMELLAR_SOLVERS_COMM_PROFILE=1`.
 
 ### Checkpoint fix
