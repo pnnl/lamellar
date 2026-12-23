@@ -1,0 +1,50 @@
+[package]
+name = "lamellar-pde"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+description = "Structured-grid PDEs on Lamellar and lamellar-solvers: box-decomposed grids, one-sided halo exchange, stencil operators, discretizations and verified cases"
+readme = "README.md"
+repository = "https://github.com/pnnl/lamellar"
+license-file = "LICENSE"
+keywords = ["hpc", "pde", "stencil", "distributed", "pgas"]
+categories = ["science", "mathematics"]
+
+[features]
+default = ["rayon"]
+# Local kernels on the caller's current rayon pool (every `par` option). Results are the same either way.
+rayon = ["dep:rayon", "lamellar-solvers/rayon"]
+# Distributed grids: `halo::GridHalo` and the distributed `StencilOperator`. The application selects Lamellar's
+# backend and launcher features; this crate never does.
+lamellar = ["dep:lamellar", "lamellar-solvers/lamellar"]
+
+[dependencies]
+lamellar-solvers = { path = "../lamellar-solvers", default-features = false }
+num-complex = { version = "0.4.6", default-features = false, features = ["std"] }
+rayon = { version = "1.12.0", optional = true }
+# The published 0.9.1 API only. In this repository the path is used; when published, the version.
+lamellar = { version = "0.9.1", path = "../lamellar-runtime", default-features = false, optional = true }
+
+[workspace]
+resolver = "3"
+# `dist-tests` is the distributed test, benchmark and example harness: it plays the application and selects
+# Lamellar's backends. It is not built by a plain `cargo build` / `cargo test` here.
+members = [".", "dist-tests"]
+default-members = ["."]
+
+[profile.release-dev]
+inherits = "release"
+lto = false
+codegen-units = 256
+
+[profile.dev.build-override]
+opt-level = 3
+
+# The same patches as lamellar-runtime/Cargo.toml (they apply only in the workspace that declares them).
+[patch.crates-io]
+rofisys = { path = "../communication_frameworks/rofi-sys" }
+lamellar-libfabric-sys = { path = "../communication_frameworks/libfabric-sys" }
+lamellar-ucx-sys = { path = "../communication_frameworks/lamellar-ucx-sys" }
+lamellar-libfabric-src = { path = "../communication_frameworks/libfabric-src" }
+lamellar-libfabric = { path = "../communication_frameworks/libfabric" }

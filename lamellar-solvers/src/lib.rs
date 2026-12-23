@@ -12,7 +12,7 @@
 //!
 //! and the infrastructure they share:
 //!
-//! - [`linalg::tridiag`]: a symmetric tridiagonal eigensolver (implicit QL with Wilkinson shifts).
+//! - [`linalg::tridiag`]: a symmetric tridiagonal eigensolver (implicit QL / QR with Wilkinson shifts).
 //! - [`comm`]: the [`comm::Comm`] trait (sums over the PEs of a team: `f64`, and on the same transport `u64` sum /
 //!   max / or with [`comm::Comm::allreduce_u64`]; barrier), [`comm::SerialComm`], and with the `lamellar` feature
 //!   `comm::TeamComm`, a fixed-order all-reduce that gives the same bits on every PE and on every Lamellar backend at
@@ -28,6 +28,26 @@
 //!   `f64`, ...) with the caller's identity entries.
 //! - [`sparse`]: CSR matrices, and their distributed form.
 //! - [`error`] ([`SolverError`]) and [`outcome`] ([`Outcome`], [`Start`]): the shared error and return types.
+//!
+//! and, generic over the [`Scalar`] `f64` / [`c64`]:
+//!
+//! - [`linear`]: linear operators ([`linear::LinearOperator`], [`linear::OpProps`], [`linear::Shifted`],
+//!   [`linear::AsHermitian`] / [`linear::AsLinear`]), preconditioners ([`linear::Identity`], [`linear::Jacobi`])
+//!   and the solvers CG / PCG, COCG and GMRES(m) ([`linear::LinearSolver`]).
+//! - [`nonlinear`]: inexact Newton-Krylov (Eisenstat-Walker forcing, backtracking and nonmonotone line searches,
+//!   JFNK) and parameter continuation.
+//! - [`time`]: fixed-step integrators (the θ-method, Crank-Nicolson, RK4; leapfrog and Newmark for `u'' = -K u + f`), and
+//!   [`time::compare`] (Crank-Nicolson against the Lanczos propagator on one operator).
+//! - [`seed`]: a counter-based generator (SplitMix64 of `(seed, stream, index)`).
+//!
+//! and dense linear algebra, generic over the [`Scalar`] `f64` / [`c64`]:
+//!
+//! - [`tsqr`]: distributed tall-skinny QR ([`tsqr::tsqr`], [`tsqr::tsqr_inplace`], [`tsqr::tsqr_r`]) and SVD
+//!   ([`tsqr::tall_svd`]) of a matrix distributed by rows, with numerical rank and null space.
+//! - [`dense`]: small row-major matrices ([`dense::Mat`], [`dense::MatRef`], [`dense::MatMut`]) and local kernels:
+//!   Householder QR, one-sided Jacobi SVD, Hermitian eigenvalues and vectors.
+//! - [`entropy`]: von Neumann entropy, relative entropy (with a defined `+inf`), Bregman divergence, the
+//!   sector-block split, and entanglement spectra.
 //!
 //! # Quick start (serial)
 //!
@@ -92,7 +112,9 @@
 //!   [`Start { cursor, counts }`](Start).
 //! - **Options.** `XOpts::new(..)` or `Default`, `with_*` builders (`#[must_use]`), `validate()`; not `Copy`. Solver
 //!   functions borrow them (`&opts`), constructors take them by value. Every `par` option uses rayon on the
-//!   caller's current pool; it is a no-op without the `rayon` feature, and never changes results.
+//!   caller's current pool; it is a no-op without the `rayon` feature, and never changes results. Every `par` is
+//!   off by default (with 16 PEs of 4 Lamellar threads each on a node, rayon on top oversubscribes the cores); enable
+//!   it inside `pool.install` with a pool sized to the cores left.
 //! - **Operators.** [`krylov::HermitianOperator`] and `modp::wiedemann::ModpOperator` require `apply` (one
 //!   column) and provide `apply_block` (a block of `b` columns, row-major `local_len x b`: element `(i, j)` at
 //!   `i * b + j`). The default `apply_block` is the column loop over `apply`, and an override must give bitwise the
@@ -149,17 +171,26 @@
 
 pub mod checkpoint;
 pub mod comm;
+pub mod dense;
 #[cfg(feature = "lamellar")]
 pub mod dist;
+pub mod eigen;
+pub mod entropy;
 pub mod error;
 mod kernels;
 pub mod krylov;
 pub mod layout;
 pub mod linalg;
+pub mod linear;
 #[cfg(feature = "modp")]
 pub mod modp;
+pub mod nonlinear;
 pub mod outcome;
+pub mod scalar;
+pub mod seed;
 pub mod sparse;
+pub mod time;
+pub mod tsqr;
 
 /// The complex scalar of the vectors: `num_complex::Complex<f64>` (the same type that faer re-exports as `c64`).
 #[allow(non_camel_case_types)]
@@ -178,6 +209,7 @@ pub use krylov::{KrylovError, KrylovFailure};
 #[cfg(feature = "modp")]
 pub use modp::{ModpError, ModpFailure};
 pub use outcome::{Outcome, Start};
+pub use scalar::Scalar;
 
 #[cfg(feature = "lamellar")]
 pub use lamellar;

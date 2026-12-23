@@ -336,12 +336,12 @@ pub struct WiedemannOpts {
     /// The left projection.
     pub projection: Projection,
     /// Use rayon in the local kernels and the D&C products. A no-op without the `rayon` feature; never changes
-    /// results.
+    /// results. Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
 }
 
 impl WiedemannOpts {
-    /// Defaults: `b_u = b_v = 8`, seed 0, full length, divide-and-conquer BM, dense projection, `par = true`.
+    /// Defaults: `b_u = b_v = 8`, seed 0, full length, divide-and-conquer BM, dense projection, `par = false`.
     pub fn new(target: Target) -> Self {
         Self {
             target,
@@ -353,7 +353,7 @@ impl WiedemannOpts {
             bm: BmMethod::default(),
             bm_memory: 0,
             projection: Projection::DenseSeeded,
-            par: true,
+            par: false,
         }
     }
 

@@ -19,8 +19,11 @@
 //!   (`lo`, `len`), the same options that determine the step sequence (`m`, `tol`, evolution, reorthogonalization,
 //!   estimate, `breakdown_rtol`, `out_rtol`, `bisect_iters`), the same `VCHUNK`, the same output times (length and a
 //!   64-bit hash of their bit patterns), a known format and correct CRC-32C checksums and lengths of every file.
-//!   Re-layout to another PE count is not supported in 0.1 (the per-PE header records `lo` and `len`, so it can be
-//!   added later; it would also give up bitwise continuation).
+//! - **Redistribution.** [`Checkpointer::load_blocks_remap`] / [`Checkpointer::load_remap`] resume a checkpoint
+//!   written by another PE count or decomposition: every manifest records each PE's region (by default its
+//!   [`Contiguous`] block; a grid layout records boxes through [`Checkpointer::with_regions`]), and each new PE
+//!   copies the runs of the old blocks that its region needs ([`RegionMap::plan`]). The values are copied exactly;
+//!   the continued run then differs from an uninterrupted one only through the PE-count-dependent reductions (tier 2).
 //!
 //! # Slots
 //!
@@ -36,7 +39,8 @@
 //! LATEST              one line "step-NNNNNN": the pointer, always written last (LATEST.tmp, fsync, rename, fsync dir)
 //! step-NNNNNN/
 //!   manifest          text, "key = value" lines: format, ident, np, n_global, vchunk, the options, times_len and
-//!                     times_hash, the cursor and the deterministic statistics (floats as hex bit patterns), the
+//!                     times_hash, region_kind, region_words and regions (every PE's region words, hex, in rank
+//!                     order), the cursor and the deterministic statistics (floats as hex bit patterns), the
 //!                     timings (decimal), app_len and app_crc32c; the last line is the CRC-32C of the lines before it
 //!   app.bin           the application blob (root), opaque to the library
 //!   pe00000.bin ...   one per PE: magic "LSCKPE01", then u64 LE: np, me, lo, len, n_global, element tag (1 = c64,
@@ -57,7 +61,9 @@
 
 #![forbid(unsafe_code)]
 
-use crate::comm::{Comm, CommError, any_failed, any_of, broadcast_u64, check_agreement};
+use crate::comm::{
+    Comm, CommError, allgather_u64, any_failed, any_of, broadcast_u64, check_agreement,
+};
 use crate::krylov::{
     Cursor, ErrorEstimate, Evolution, KrylovCounts, KrylovOpts, KrylovStats, Reorth, StepEnd,
 };
@@ -192,6 +198,19 @@ pub enum Resume {
         app_state: Vec<u8>,
         /// the checkpoint number
         step: u64,
+    },
+    /// Resumed from a checkpoint of another PE count or decomposition ([`Checkpointer::load_remap`]): `psi` holds
+    /// this PE's block, copied exactly; the continued run agrees with an uninterrupted one to tier 2 (the
+    /// reductions depend on the PE count).
+    Remapped {
+        /// as for [`Resume::Resumed`]
+        start: Start<Cursor, KrylovCounts>,
+        /// the application blob (on the root; empty on the other PEs)
+        app_state: Vec<u8>,
+        /// the checkpoint number
+        step: u64,
+        /// the PE count of the writing run
+        from_np: usize,
     },
 }
 
@@ -491,6 +510,9 @@ const RESERVED: &[&str] = &[
     "app_len",
     "app_crc32c",
     "crc32c",
+    "region_kind",
+    "region_words",
+    "regions",
 ];
 
 fn hex(x: f64) -> String {
@@ -572,6 +594,7 @@ fn check_entries<'a>(
 
 fn manifest_text(
     id: &Identity,
+    regions: &Regions,
     step: u64,
     tag: u64,
     state: &[(String, String)],
@@ -593,6 +616,17 @@ fn manifest_text(
     for (k, v) in &id.entries {
         kv(k, v);
     }
+    kv("region_kind", &regions.kind);
+    kv("region_words", &regions.k.to_string());
+    kv(
+        "regions",
+        &regions
+            .words
+            .iter()
+            .map(|w| format!("{w:x}"))
+            .collect::<Vec<_>>()
+            .join(","),
+    );
     kv("step", &step.to_string());
     for (k, v) in state {
         kv(k, v);
@@ -702,6 +736,38 @@ impl Entries {
             return Err(CkptError::OptsMismatch);
         }
         for (k, v) in &id.entries {
+            if self.get(k).ok() != Some(v.as_str()) {
+                return Err(if k.starts_with("times_") {
+                    CkptError::TimesMismatch
+                } else {
+                    CkptError::OptsMismatch
+                });
+            }
+        }
+        if self.u64("block_tag")? != tag {
+            return Err(CkptError::Format("block element type"));
+        }
+        Ok(())
+    }
+
+    /// [`Self::check`] for a redistributing load: the PE count and the `skip` entries may differ.
+    fn check_remap(&self, id: &Identity, tag: u64, skip: &[String]) -> Result<(), CkptError> {
+        if self.get("format")? != FORMAT {
+            return Err(CkptError::Format("unknown checkpoint format"));
+        }
+        if self.hex64("ident")? != id.ident {
+            return Err(CkptError::OtherProblem);
+        }
+        if self.u64("n_global")? != id.n_global {
+            return Err(CkptError::LayoutMismatch);
+        }
+        if self.u64("vchunk")? != VCHUNK as u64 {
+            return Err(CkptError::OptsMismatch);
+        }
+        for (k, v) in &id.entries {
+            if skip.iter().any(|s| s == k) {
+                continue;
+            }
             if self.get(k).ok() != Some(v.as_str()) {
                 return Err(if k.starts_with("times_") {
                     CkptError::TimesMismatch
@@ -859,6 +925,18 @@ pub enum BlockResume {
         /// the checkpoint number
         step: u64,
     },
+    /// Resumed from a checkpoint of another PE count or decomposition ([`Checkpointer::load_blocks_remap`]): the
+    /// output slice holds this PE's block, copied exactly out of the old blocks.
+    Remapped {
+        /// the caller's state entries, as written
+        state: Vec<(String, String)>,
+        /// the application blob (on the root; empty on the other PEs)
+        app_state: Vec<u8>,
+        /// the checkpoint number
+        step: u64,
+        /// the PE count of the writing run
+        from_np: usize,
+    },
 }
 
 /// Writes and loads checkpoints of one run. See the [module documentation](self).
@@ -874,13 +952,149 @@ pub struct Checkpointer {
     last_write: Instant,
     /// seconds spent in the last write (this PE)
     last_write_s: f64,
+    /// every PE's region (written to the manifest for a redistributing load)
+    regions: Regions,
+}
+
+/// Every PE's region of a checkpoint: `k` words per PE in rank order, of a [`RegionMap`] kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Regions {
+    kind: String,
+    k: usize,
+    words: Vec<u64>,
+}
+
+impl Regions {
+    /// **Collective**: gather `map`'s regions (the word count is agreed first).
+    fn gather<C: Comm + ?Sized, M: RegionMap + ?Sized>(
+        comm: &mut C,
+        map: &M,
+    ) -> Result<Self, CkptError> {
+        let mine = map.region();
+        let kind = map.kind();
+        let bad = kind.is_empty()
+            || kind.contains(['\n', '\r', ' ', ','])
+            || mine.is_empty()
+            || mine.len() > 64;
+        agree(
+            comm,
+            if bad {
+                Err(CkptError::InvalidArgument("a region kind or word count"))
+            } else {
+                Ok(())
+            },
+        )?;
+        let k = broadcast_u64(comm, 0, mine.len() as u64)? as usize;
+        let differs = any_failed(comm, mine.len() != k)?;
+        if differs {
+            return Err(CkptError::InvalidArgument(
+                "PEs passed regions of different word counts",
+            ));
+        }
+        let words = allgather_u64(comm, &mine)?;
+        Ok(Self { kind, k, words })
+    }
+}
+
+/// The regions of a block-distributed vector, for a redistributing load ([`Checkpointer::load_blocks_remap`]): each
+/// PE's region as words (written to every checkpoint's manifest), and the copy plan of this PE's block out of the
+/// old blocks. [`Contiguous`] (a contiguous partition of a globally numbered vector) is the library's; a grid layout
+/// gives boxes.
+pub trait RegionMap {
+    /// The kind of region (one word, recorded; a redistributing load needs the same kind), e.g. `contiguous`.
+    fn kind(&self) -> String;
+    /// This PE's region as words (the same number on every PE, at most 64).
+    fn region(&self) -> Vec<u64>;
+    /// Identity entries that describe the decomposition (they may differ between the writing and the reading
+    /// layout; every other identity entry must match). Default none.
+    fn decomposition_keys(&self) -> Vec<String> {
+        Vec::new()
+    }
+    /// The pieces of this PE's block in the old blocks, given every old PE's region (in rank order). They must
+    /// cover this PE's block exactly once (checked by the load). Local.
+    fn plan(&self, old: &[&[u64]]) -> Result<Vec<Piece>, &'static str>;
+}
+
+/// A run of `len` consecutive elements: old PE `old_pe`'s block from `old_offset` to this PE's block from
+/// `new_offset`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Piece {
+    /// the old PE whose block holds the run
+    pub old_pe: usize,
+    /// the run's first element in the old block
+    pub old_offset: u64,
+    /// the run's first element in this PE's block
+    pub new_offset: u64,
+    /// the number of elements
+    pub len: u64,
+}
+
+impl Piece {
+    /// A piece.
+    pub fn new(old_pe: usize, old_offset: u64, new_offset: u64, len: u64) -> Self {
+        Self {
+            old_pe,
+            old_offset,
+            new_offset,
+            len,
+        }
+    }
+}
+
+/// A contiguous block `lo .. lo + len` of a globally numbered vector (region words `[lo, len]`, kind
+/// `contiguous`): the default region of every checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Contiguous {
+    /// the first global index
+    pub lo: u64,
+    /// the length
+    pub len: u64,
+}
+
+impl Contiguous {
+    /// This PE's block of an operator.
+    pub fn of<O: crate::layout::DistOperator + ?Sized>(op: &O) -> Self {
+        let r = op.local_range();
+        Self {
+            lo: r.start,
+            len: r.end.saturating_sub(r.start),
+        }
+    }
+}
+
+impl RegionMap for Contiguous {
+    fn kind(&self) -> String {
+        "contiguous".into()
+    }
+    fn region(&self) -> Vec<u64> {
+        vec![self.lo, self.len]
+    }
+    fn plan(&self, old: &[&[u64]]) -> Result<Vec<Piece>, &'static str> {
+        let (lo, hi) = (self.lo, self.lo + self.len);
+        let mut out = Vec::new();
+        for (q, r) in old.iter().enumerate() {
+            let [olo, olen] = r[..] else {
+                return Err("contiguous regions have 2 words");
+            };
+            let (a, b) = (lo.max(olo), hi.min(olo + olen));
+            if a < b {
+                out.push(Piece::new(q, a - olo, a - lo, b - a));
+            }
+        }
+        Ok(out)
+    }
 }
 
 impl Checkpointer {
     /// **Collective** (every PE calls it or none). For a Krylov run: `lo` is the global index of this PE's first
     /// element and `len` its local length; `n_global` the global length; `opts` and `times` those of the run (they are
     /// recorded and checked on resume). Creates the directory on the root, checks that every PE sees it and passes the
-    /// same identity.
+    /// same identity. Only the offsets identify the layout: for an operator whose numbering depends on more (a grid's
+    /// decomposition) use [`Self::for_operator`], which adds the operator's identity entries, or, for a grid,
+    /// [`Self::for_region_map`], which also records its regions so that a resume may change the decomposition.
+    ///
+    /// In 0.2 `new` will take the operator (`&dyn DistOperator`) instead of `lo`, `len` and `n_global`.
     #[allow(clippy::too_many_arguments)]
     pub fn new<C: Comm + ?Sized>(
         comm: &mut C,
@@ -897,7 +1111,10 @@ impl Checkpointer {
 
     /// **Collective** (every PE calls it or none). [`Self::new`] with the layout taken from the operator
     /// ([`DistOperator`](crate::layout::DistOperator): `lo = local_range().start`, `len = local_len()`,
-    /// `n_global = global_len()`).
+    /// `n_global = global_len()`) and the operator's
+    /// [`identity_entries`](crate::layout::DistOperator::identity_entries) added to the identity (a grid operator's
+    /// dimensions and decomposition: a resume under another decomposition of the same grid is refused with
+    /// [`CkptError::OptsMismatch`] even where the block offsets coincide).
     pub fn for_operator<C: Comm + ?Sized, O: crate::layout::DistOperator + ?Sized>(
         comm: &mut C,
         cfg: CheckpointConfig,
@@ -906,7 +1123,36 @@ impl Checkpointer {
         times: &[f64],
     ) -> Result<Self, CkptError> {
         let lo = op.local_range().start;
-        Self::new(comm, cfg, lo, op.local_len(), op.global_len(), opts, times)
+        let extra = op.identity_entries();
+        Self::new_with_entries(
+            comm,
+            cfg,
+            lo,
+            op.local_len(),
+            op.global_len(),
+            opts,
+            times,
+            extra,
+        )
+    }
+
+    /// **Collective** (every PE calls it or none). [`Self::new`] with the caller's `extra` identity entries (a
+    /// grid's dimensions and decomposition, a case specification), which a resumed checkpoint must match as well.
+    /// The keys must not collide with the library's (`m`, `tol`, ..., `times_*`); prefix them (`grid_`, `case_`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_entries<C: Comm + ?Sized>(
+        comm: &mut C,
+        cfg: CheckpointConfig,
+        lo: u64,
+        len: usize,
+        n_global: u64,
+        opts: &KrylovOpts,
+        times: &[f64],
+        extra: Vec<(String, String)>,
+    ) -> Result<Self, CkptError> {
+        let mut entries = opts_lines(opts, times);
+        entries.extend(extra);
+        Self::with_identity(comm, cfg, lo, len, n_global, entries)
     }
 
     /// **Collective** (every PE calls it or none). The element-generic form for [`Self::write_blocks`]: `lo`, `len`
@@ -920,6 +1166,46 @@ impl Checkpointer {
         len: usize,
         n_global: u64,
         identity: Vec<(String, String)>,
+    ) -> Result<Self, CkptError> {
+        let map = Contiguous {
+            lo,
+            len: len as u64,
+        };
+        Self::open(comm, cfg, lo, len, n_global, identity, &map)
+    }
+
+    /// **Collective** (every PE calls it or none). [`Self::for_operator`] with `op`'s own regions recorded
+    /// (as [`Self::with_regions`] would), in one construction: a grid layout's checkpoints then load on another PE
+    /// count or decomposition ([`Self::load_remap`], [`Self::load_blocks_remap`]). The default for grid operators
+    /// (pass the operator's layout). The regions are gathered once instead of the default [`Contiguous`] blocks'
+    /// gather followed by `with_regions`'.
+    pub fn for_region_map<C, O>(
+        comm: &mut C,
+        cfg: CheckpointConfig,
+        op: &O,
+        opts: &KrylovOpts,
+        times: &[f64],
+    ) -> Result<Self, CkptError>
+    where
+        C: Comm + ?Sized,
+        O: crate::layout::DistOperator + RegionMap + ?Sized,
+    {
+        let mut entries = opts_lines(opts, times);
+        entries.extend(op.identity_entries());
+        let lo = op.local_range().start;
+        Self::open(comm, cfg, lo, op.local_len(), op.global_len(), entries, op)
+    }
+
+    /// The constructors' common part: the identity checks, the directory, and `map`'s regions.
+    #[allow(clippy::too_many_arguments)]
+    fn open<C: Comm + ?Sized, M: RegionMap + ?Sized>(
+        comm: &mut C,
+        cfg: CheckpointConfig,
+        lo: u64,
+        len: usize,
+        n_global: u64,
+        identity: Vec<(String, String)>,
+        map: &M,
     ) -> Result<Self, CkptError> {
         let (me, np) = (comm.rank(), comm.size());
         let id = Identity {
@@ -989,6 +1275,8 @@ impl Checkpointer {
             let _ = fs::remove_file(&probe);
         }
         r?;
+        // the regions: contiguous blocks by default (replaced by `with_regions`), or the caller's map
+        let regions = Regions::gather(comm, map)?;
         Ok(Self {
             cfg,
             id,
@@ -999,7 +1287,20 @@ impl Checkpointer {
             due_calls: 0,
             last_write: Instant::now(),
             last_write_s: 0.0,
+            regions,
         })
+    }
+
+    /// **Collective** (every PE calls it or none): record `map`'s regions in the checkpoints written from now on
+    /// (instead of the default [`Contiguous`] blocks), so that [`Self::load_blocks_remap`] with a map of the same
+    /// kind can redistribute them. One agreement and one all-reduce.
+    pub fn with_regions<C: Comm + ?Sized>(
+        mut self,
+        comm: &mut C,
+        map: &dyn RegionMap,
+    ) -> Result<Self, CkptError> {
+        self.regions = Regions::gather(comm, map)?;
+        Ok(self)
     }
 
     /// The configuration.
@@ -1127,7 +1428,7 @@ impl Checkpointer {
         let mut r = self.write_block(&tmp, block, sync);
         if root && r.is_ok() {
             let app = app_state.unwrap_or(&[]);
-            let text = manifest_text(&self.id, n, T::TAG, state, app);
+            let text = manifest_text(&self.id, &self.regions, n, T::TAG, state, app);
             r = write_file(&tmp.join("app.bin"), app, sync)
                 .and_then(|_| write_file(&tmp.join("manifest"), text.as_bytes(), sync))
                 .and_then(|_| sync_dir(&tmp, sync))
@@ -1260,6 +1561,49 @@ impl Checkpointer {
         Ok(())
     }
 
+    /// **Collective**: the latest checkpoint number (`Ok(n)`), or the early answer `Fresh` / `NoValid` (`Err`).
+    fn find_latest<C: Comm + ?Sized>(
+        &self,
+        comm: &mut C,
+    ) -> Result<Result<u64, BlockResume>, CkptError> {
+        let dir = self.cfg.dir.clone();
+        // root reads LATEST; 0 = fresh, 1 = no valid, 2 = found (code, step)
+        let r = if self.me == 0 {
+            match fs::read_to_string(dir.join("LATEST")) {
+                Ok(s) => match parse_step(s.trim()) {
+                    Some(n) if s.trim().starts_with("step-") => Ok((2u64, n)),
+                    _ => Err(CkptError::Format("LATEST")),
+                },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let left = list(&dir).iter().any(|n| parse_step(n).is_some());
+                    Ok((if left { 1 } else { 0 }, 0))
+                }
+                Err(e) => Err(e.into()),
+            }
+        } else {
+            Ok((0, 0))
+        };
+        let (code, n) = agree(comm, r)?;
+        let code = broadcast_u64(comm, 0, code)?;
+        let n = broadcast_u64(comm, 0, n)?;
+        match code {
+            0 => return Ok(Err(BlockResume::Fresh)),
+            1 => {
+                let leftovers = if self.me == 0 {
+                    list(&dir)
+                        .into_iter()
+                        .filter(|n| parse_step(n).is_some())
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                return Ok(Err(BlockResume::NoValid { leftovers }));
+            }
+            _ => {}
+        }
+        Ok(Ok(n))
+    }
+
     /// **Collective** (every PE calls it or none): load the latest checkpoint of a Krylov run into `psi` if there is
     /// one (`psi.len()` must be this PE's `len`). Every PE gets the same variant: `Fresh`, `NoValid`, `Resumed`, or an
     /// error.
@@ -1284,6 +1628,7 @@ impl Checkpointer {
                     step,
                 })
             }
+            BlockResume::Remapped { .. } => Err(CkptError::Format("unexpected remapped load")),
         }
     }
 
@@ -1305,40 +1650,10 @@ impl Checkpointer {
                 ))
             },
         )?;
-        // root reads LATEST; 0 = fresh, 1 = no valid, 2 = found (code, step)
-        let r = if self.me == 0 {
-            match fs::read_to_string(dir.join("LATEST")) {
-                Ok(s) => match parse_step(s.trim()) {
-                    Some(n) if s.trim().starts_with("step-") => Ok((2u64, n)),
-                    _ => Err(CkptError::Format("LATEST")),
-                },
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    let left = list(&dir).iter().any(|n| parse_step(n).is_some());
-                    Ok((if left { 1 } else { 0 }, 0))
-                }
-                Err(e) => Err(e.into()),
-            }
-        } else {
-            Ok((0, 0))
+        let n = match self.find_latest(comm)? {
+            Ok(n) => n,
+            Err(early) => return Ok(early),
         };
-        let (code, n) = agree(comm, r)?;
-        let code = broadcast_u64(comm, 0, code)?;
-        let n = broadcast_u64(comm, 0, n)?;
-        match code {
-            0 => return Ok(BlockResume::Fresh),
-            1 => {
-                let leftovers = if self.me == 0 {
-                    list(&dir)
-                        .into_iter()
-                        .filter(|n| parse_step(n).is_some())
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                return Ok(BlockResume::NoValid { leftovers });
-            }
-            _ => {}
-        }
         let d = dir.join(step_name(n));
         // every PE: the manifest (identity, checksum), then its own block
         let r = (|| -> Result<ManifestRead, CkptError> {
@@ -1375,6 +1690,299 @@ impl Checkpointer {
         })
     }
 
+    /// **Collective** (every PE calls it or none): [`Self::load`] that also resumes a checkpoint written by another
+    /// PE count or decomposition, redistributed by `map` (the [`Contiguous`] blocks of the operator for a globally
+    /// numbered vector; for that, the checkpoint must have been written with the same kind of regions). Under the
+    /// same PE count and regions it is [`Self::load`] (bitwise path, `Resumed`); otherwise `Remapped`.
+    pub fn load_remap<C: Comm + ?Sized>(
+        &mut self,
+        comm: &mut C,
+        map: &dyn RegionMap,
+        psi: &mut [c64],
+    ) -> Result<Resume, CkptError> {
+        let r = self.load_blocks_remap(comm, map, psi)?;
+        let parse = |state: Vec<(String, String)>| Entries { kv: state }.cursor_counts();
+        Ok(match r {
+            BlockResume::Fresh => Resume::Fresh,
+            BlockResume::NoValid { leftovers } => Resume::NoValid { leftovers },
+            BlockResume::Resumed {
+                state,
+                app_state,
+                step,
+            } => {
+                let (cursor, counts) = parse(state)?;
+                Resume::Resumed {
+                    start: Start::new(cursor, counts),
+                    app_state,
+                    step,
+                }
+            }
+            BlockResume::Remapped {
+                state,
+                app_state,
+                step,
+                from_np,
+            } => {
+                let (cursor, counts) = parse(state)?;
+                Resume::Remapped {
+                    start: Start::new(cursor, counts),
+                    app_state,
+                    step,
+                    from_np,
+                }
+            }
+        })
+    }
+
+    /// **Collective** (every PE calls it or none): [`Self::load_blocks`], redistributing a checkpoint of another PE
+    /// count or decomposition through `map` (design: each PE reads the runs of the old blocks that its region
+    /// needs, through a bounded buffer).
+    ///
+    /// - The identity must match except the PE count and `map`'s
+    ///   [`decomposition_keys`](RegionMap::decomposition_keys); the recorded region kind must be `map`'s
+    ///   ([`CkptError::LayoutMismatch`] otherwise).
+    /// - Same PE count, regions and decomposition entries: the [`Self::load_blocks`] path (`Resumed`, every check of
+    ///   it). Otherwise `Remapped`: the values are copied exactly; every old block file is checksummed in full by
+    ///   one new PE (old PE `q` by new PE `q mod P`) and every piece read is bounds-checked against the old block's
+    ///   header; `map`'s plan must cover this PE's block exactly once.
+    pub fn load_blocks_remap<T: BlockElem, C: Comm + ?Sized>(
+        &mut self,
+        comm: &mut C,
+        map: &dyn RegionMap,
+        out: &mut [T],
+    ) -> Result<BlockResume, CkptError> {
+        agree(
+            comm,
+            if out.len() == self.len {
+                Ok(())
+            } else {
+                Err(CkptError::InvalidArgument(
+                    "block length differs from the checkpointer's",
+                ))
+            },
+        )?;
+        let n = match self.find_latest(comm)? {
+            Ok(n) => n,
+            Err(early) => return Ok(early),
+        };
+        let d = self.cfg.dir.join(step_name(n));
+        let np = comm.size();
+        let skip = map.decomposition_keys();
+        type Head = (
+            Vec<(String, String)>,
+            u64,
+            u32,
+            usize,
+            usize,
+            Vec<u64>,
+            bool,
+        );
+        let r = (|| -> Result<Head, CkptError> {
+            let text = fs::read_to_string(d.join("manifest"))?;
+            let man = Entries::parse_manifest(&text)?;
+            man.check_remap(&self.id, T::TAG, &skip)?;
+            if man.u64("step")? != n {
+                return Err(CkptError::Format("step number"));
+            }
+            let old_np = man.u64("np")? as usize;
+            if man.get("region_kind")? != map.kind() {
+                return Err(CkptError::LayoutMismatch);
+            }
+            let k = man.u64("region_words")? as usize;
+            let words = man
+                .get("regions")?
+                .split(',')
+                .map(|h| u64::from_str_radix(h, 16))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|_| CkptError::Format("manifest regions"))?;
+            if old_np == 0 || k == 0 || words.len() != old_np * k {
+                return Err(CkptError::Format("manifest regions"));
+            }
+            let app_len = man.u64("app_len")?;
+            let app_crc = u32::from_str_radix(man.get("app_crc32c")?, 16)
+                .map_err(|_| CkptError::Format("manifest hex"))?;
+            let same_entries = skip.iter().all(|key| {
+                let mine = self
+                    .id
+                    .entries
+                    .iter()
+                    .find(|(a, _)| a == key)
+                    .map(|(_, v)| v.as_str());
+                man.get(key).ok() == mine
+            });
+            let same = old_np == np
+                && same_entries
+                && man.get("region_kind")? == self.regions.kind
+                && k == self.regions.k
+                && words == self.regions.words;
+            Ok((
+                man.state(&self.id),
+                app_len,
+                app_crc,
+                old_np,
+                k,
+                words,
+                same,
+            ))
+        })();
+        let (state, app_len, app_crc, old_np, k, words, same) = agree(comm, r)?;
+        if same {
+            agree(comm, self.read_block(&d, out))?;
+        } else {
+            let r = (|| -> Result<(), CkptError> {
+                let old: Vec<&[u64]> = words.chunks_exact(k).collect();
+                let mut plan = map.plan(&old).map_err(CkptError::InvalidArgument)?;
+                plan.sort_by_key(|p| p.new_offset);
+                let mut at = 0u64;
+                for p in &plan {
+                    if p.new_offset != at || p.old_pe >= old_np || p.len == 0 {
+                        return Err(CkptError::InvalidArgument(
+                            "the region plan does not cover this PE's block exactly once",
+                        ));
+                    }
+                    at += p.len;
+                }
+                if at != out.len() as u64 {
+                    return Err(CkptError::InvalidArgument(
+                        "the region plan does not cover this PE's block exactly once",
+                    ));
+                }
+                plan.sort_by_key(|p| (p.old_pe, p.old_offset));
+                self.read_pieces(&d, old_np, &plan, out)?;
+                for q in (comm.rank()..old_np).step_by(np.max(1)) {
+                    self.verify_block::<T>(&d, q, old_np)?;
+                }
+                Ok(())
+            })();
+            agree(comm, r)?;
+        }
+        let r = if self.me == 0 {
+            (|| -> Result<Vec<u8>, CkptError> {
+                let app = fs::read(d.join("app.bin"))?;
+                if app.len() as u64 != app_len || Crc32c::of(&app) != app_crc {
+                    return Err(CkptError::Checksum);
+                }
+                Ok(app)
+            })()
+        } else {
+            Ok(Vec::new())
+        };
+        let app_state = agree(comm, r)?;
+        self.next = n + 1;
+        Ok(if same {
+            BlockResume::Resumed {
+                state,
+                app_state,
+                step: n,
+            }
+        } else {
+            BlockResume::Remapped {
+                state,
+                app_state,
+                step: n,
+                from_np: old_np,
+            }
+        })
+    }
+
+    /// The header of old block `q` (of `old_np`): its length, after the format checks.
+    fn old_header<T: BlockElem>(
+        &self,
+        r: &mut impl Read,
+        crc: Option<&mut Crc32c>,
+        q: usize,
+        old_np: usize,
+        flen: u64,
+    ) -> Result<u64, CkptError> {
+        let mut head = [0u8; PE_HEADER as usize];
+        r.read_exact(&mut head)?;
+        if let Some(c) = crc {
+            c.update(&head);
+        }
+        if &head[..8] != PE_MAGIC {
+            return Err(CkptError::Format("PE block magic"));
+        }
+        let word = |i: usize| u64::from_le_bytes(le8(&head[8 + 8 * i..]));
+        if word(5) != T::TAG {
+            return Err(CkptError::Format("PE block element type"));
+        }
+        if (word(0), word(1), word(4)) != (old_np as u64, q as u64, self.id.n_global) {
+            return Err(CkptError::LayoutMismatch);
+        }
+        let len = word(3);
+        if flen != PE_HEADER + T::SIZE as u64 * len + 4 {
+            return Err(CkptError::Checksum);
+        }
+        Ok(len)
+    }
+
+    /// Copy the planned runs (sorted by old PE) out of the old blocks.
+    fn read_pieces<T: BlockElem>(
+        &self,
+        d: &Path,
+        old_np: usize,
+        plan: &[Piece],
+        out: &mut [T],
+    ) -> Result<(), CkptError> {
+        use std::io::{Seek, SeekFrom};
+        let mut buf = vec![0u8; T::SIZE * 4096];
+        let mut i = 0;
+        while i < plan.len() {
+            let q = plan[i].old_pe;
+            let f = File::open(d.join(pe_name(q)))?;
+            let flen = f.metadata()?.len();
+            let mut r = BufReader::with_capacity(IO_BUF.min(1 << 20), f);
+            let len_q = self.old_header::<T>(&mut r, None, q, old_np, flen)?;
+            while i < plan.len() && plan[i].old_pe == q {
+                let p = plan[i];
+                if p.old_offset.checked_add(p.len).is_none_or(|e| e > len_q) {
+                    return Err(CkptError::InvalidArgument(
+                        "a region piece outside the old block",
+                    ));
+                }
+                r.seek(SeekFrom::Start(PE_HEADER + p.old_offset * T::SIZE as u64))?;
+                let dst = &mut out[p.new_offset as usize..(p.new_offset + p.len) as usize];
+                for chunk in dst.chunks_mut(4096) {
+                    let b = &mut buf[..T::SIZE * chunk.len()];
+                    r.read_exact(b)?;
+                    for (z, e) in chunk.iter_mut().zip(b.chunks_exact(T::SIZE)) {
+                        *z = T::get(e);
+                    }
+                }
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Checksum old block `q` in full.
+    fn verify_block<T: BlockElem>(
+        &self,
+        d: &Path,
+        q: usize,
+        old_np: usize,
+    ) -> Result<(), CkptError> {
+        let f = File::open(d.join(pe_name(q)))?;
+        let flen = f.metadata()?.len();
+        let mut r = BufReader::with_capacity(IO_BUF, f);
+        let mut crc = Crc32c::new();
+        let len = self.old_header::<T>(&mut r, Some(&mut crc), q, old_np, flen)?;
+        let mut left = T::SIZE as u64 * len;
+        let mut buf = vec![0u8; 1 << 16];
+        while left > 0 {
+            let m = left.min(buf.len() as u64) as usize;
+            r.read_exact(&mut buf[..m])?;
+            crc.update(&buf[..m]);
+            left -= m as u64;
+        }
+        let mut tail = [0u8; 4];
+        r.read_exact(&mut tail)?;
+        if u32::from_le_bytes(tail) != crc.value() {
+            return Err(CkptError::Checksum);
+        }
+        Ok(())
+    }
+
     /// Bytes one Krylov checkpoint needs on disk over all PEs (blocks of `c64`, a manifest estimate, plus `app_len`
     /// bytes of blob), for the application's space check. [`Slots::Two`] needs up to twice this during a write.
     pub fn bytes_per_checkpoint(&self, app_len: u64, steps_so_far: usize) -> u64 {
@@ -1406,6 +2014,124 @@ mod tests {
         assert_eq!(parse_step("step-"), None);
         assert_eq!(parse_step("step-12x"), None);
         assert_eq!(parse_step("LATEST"), None);
+    }
+
+    /// An operator whose numbering depends on a decomposition (as a grid's does), with the same offsets.
+    struct Blocked(&'static str);
+    impl crate::layout::DistOperator for Blocked {
+        fn global_len(&self) -> u64 {
+            8
+        }
+        fn local_range(&self) -> std::ops::Range<u64> {
+            0..8
+        }
+        fn identity_entries(&self) -> Vec<(String, String)> {
+            vec![("grid_pes".into(), self.0.into())]
+        }
+    }
+
+    /// `for_operator` records the operator's identity entries: a checkpoint of one decomposition is refused
+    /// (`OptsMismatch`) under another with the same offsets, and resumed under the same one.
+    #[test]
+    fn for_operator_records_the_decomposition() {
+        use crate::comm::SerialComm;
+        let dir = std::env::temp_dir().join(format!("lsckpt-ident-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let opts = KrylovOpts::new(20, 1e-10);
+        let open = |pes: &'static str| {
+            let cfg = CheckpointConfig::new(&dir, 7).with_sync(false);
+            Checkpointer::for_operator(&mut SerialComm, cfg, &Blocked(pes), &opts, &[1.0]).unwrap()
+        };
+        let block: Vec<c64> = (0..8).map(|i| c64::new(i as f64, 0.0)).collect();
+        open("2,1,1")
+            .write_blocks(&mut SerialComm, &block, &[], None)
+            .unwrap();
+        let mut out = vec![c64::new(0.0, 0.0); 8];
+        let r = open("1,2,1").load_blocks(&mut SerialComm, &mut out);
+        assert!(matches!(r, Err(CkptError::OptsMismatch)), "{r:?}");
+        let r = open("2,1,1").load_blocks(&mut SerialComm, &mut out);
+        assert!(matches!(r, Ok(BlockResume::Resumed { .. })), "{r:?}");
+        assert_eq!(out, block);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A region map that numbers the 8 elements forward (`[0]`) or backward (`[1]`), as two decompositions would.
+    struct Order(u64);
+    impl RegionMap for Order {
+        fn kind(&self) -> String {
+            "order".into()
+        }
+        fn region(&self) -> Vec<u64> {
+            vec![self.0]
+        }
+        fn plan(&self, old: &[&[u64]]) -> Result<Vec<Piece>, &'static str> {
+            if old[0][0] == self.0 {
+                return Ok(vec![Piece::new(0, 0, 0, 8)]);
+            }
+            Ok((0..8).map(|i| Piece::new(0, 7 - i, i, 1)).collect())
+        }
+    }
+
+    /// A redistributing load: the same regions take the bitwise path (`Resumed`); other regions copy the planned
+    /// pieces (`Remapped`), and a plan that does not cover the block, or another region kind, is refused.
+    #[test]
+    fn remapped_load_follows_the_plan() {
+        use crate::comm::SerialComm;
+        let dir = std::env::temp_dir().join(format!("lsckpt-remap-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let open = || {
+            let cfg = CheckpointConfig::new(&dir, 9).with_sync(false);
+            Checkpointer::with_identity(&mut SerialComm, cfg, 0, 8, 8, vec![]).unwrap()
+        };
+        let block: Vec<f64> = (0..8).map(|i| i as f64).collect();
+        let mut w = open().with_regions(&mut SerialComm, &Order(0)).unwrap();
+        let st = vec![("k".to_string(), "v".to_string())];
+        w.write_blocks(&mut SerialComm, &block, &st, Some(b"blob"))
+            .unwrap();
+        let mut out = vec![0.0f64; 8];
+        let r = open()
+            .with_regions(&mut SerialComm, &Order(0))
+            .unwrap()
+            .load_blocks_remap(&mut SerialComm, &Order(0), &mut out)
+            .unwrap();
+        assert!(matches!(r, BlockResume::Resumed { .. }), "{r:?}");
+        assert_eq!(out, block);
+        let r = open()
+            .load_blocks_remap(&mut SerialComm, &Order(1), &mut out)
+            .unwrap();
+        match r {
+            BlockResume::Remapped {
+                state,
+                app_state,
+                from_np,
+                ..
+            } => {
+                assert_eq!(state, st);
+                assert_eq!(app_state, b"blob");
+                assert_eq!(from_np, 1);
+            }
+            r => panic!("{r:?}"),
+        }
+        let rev: Vec<f64> = block.iter().rev().copied().collect();
+        assert_eq!(out, rev);
+        // a plan with a hole, and another kind
+        struct Hole;
+        impl RegionMap for Hole {
+            fn kind(&self) -> String {
+                "order".into()
+            }
+            fn region(&self) -> Vec<u64> {
+                vec![2]
+            }
+            fn plan(&self, _: &[&[u64]]) -> Result<Vec<Piece>, &'static str> {
+                Ok(vec![Piece::new(0, 0, 0, 7)])
+            }
+        }
+        let r = open().load_blocks_remap(&mut SerialComm, &Hole, &mut out);
+        assert!(matches!(r, Err(CkptError::InvalidArgument(_))), "{r:?}");
+        let r = open().load_blocks_remap(&mut SerialComm, &Contiguous { lo: 0, len: 8 }, &mut out);
+        assert!(matches!(r, Err(CkptError::LayoutMismatch)), "{r:?}");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

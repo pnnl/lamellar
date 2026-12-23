@@ -69,7 +69,7 @@ pub struct StructuredOpts {
     pub dense_min_density_ppm: u64,
     /// Keep original row/column indices (for certificates; one u32 per row and column per round).
     pub track_indices: bool,
-    /// Use rayon. A no-op without the `rayon` feature; never changes results.
+    /// Use rayon. A no-op without the `rayon` feature; never changes results. Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
 }
 
@@ -84,14 +84,14 @@ impl Default for StructuredOpts {
             dense_max: 150_000_000,
             dense_min_density_ppm: 200_000,
             track_indices: false,
-            par: true,
+            par: false,
         }
     }
 }
 
 impl StructuredOpts {
     /// The defaults ([`Default`]): dedup, `LightColumn`, 64 rounds, fill limit `4e8`, dense finish below `1e6`
-    /// entries (or `1.5e8` at density 20 %), no index tracking, `par = true`.
+    /// entries (or `1.5e8` at density 20 %), no index tracking, `par = false`.
     pub fn new() -> Self {
         Self::default()
     }

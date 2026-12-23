@@ -145,7 +145,7 @@ pub trait DenseRank<F: PrimeField> {
 pub struct OwnDense {
     /// rows per parallel task in the update
     pub panel: usize,
-    /// use rayon (feature `rayon`)
+    /// use rayon (feature `rayon`; never changes results). Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
 }
 
@@ -153,7 +153,7 @@ impl Default for OwnDense {
     fn default() -> Self {
         Self {
             panel: 64,
-            par: true,
+            par: false,
         }
     }
 }

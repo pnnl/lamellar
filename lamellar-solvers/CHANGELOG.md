@@ -1,5 +1,63 @@
 # Changelog
 
+## Unreleased
+
+### S4: TSQR, tall SVD, small dense kernels, entropy
+
+- `tsqr`: deterministic distributed TSQR over `Comm`. Householder leaves, a canonical binary tree (per PE, then over
+  the PE roots in PE order) and transport A (an all-gather of the packed triangles; every PE merges from the gathered
+  buffer, so R is bitwise identical on every PE). Short or empty leaves and PEs merge by a dense QR of their real rows
+  only, so the thin Q of a rank-deficient matrix stays orthonormal. `tsqr` (consumes A; the factors form or apply Q
+  any number of times), `tsqr_inplace` (writes Q over A, no second block, no factors kept) and `tsqr_r` (R only, from
+  a borrowed block); `TsqrFactors` with `form_q`, `form_q_into`, `apply_q`, `apply_qh`, `rows`, `q_cols`;
+  `DistTallMat` and `TallRef` with the collective `from_local_rows`; `tall_svd` (`TallSvd` with optional U and V,
+  `global_rows`, `cols`, `rank`, `null_space`, `u()`, `into_u()`). `TsqrOpts` and `TallSvdOpts` (`with_compute_u`)
+  validate; `gather_max_words` gives `Unsupported` on every PE. `From<DenseError>` for `TsqrError`.
+- `dense`: `Mat`, `MatRef`, `MatMut`; Householder `qr` / `qr_r`; one-sided Jacobi `svd` (power-of-two scaling,
+  complex phase removal); Hermitian `eigh` and the values-only `eigvalsh` (same bits); `gram_smaller`. Zero and
+  subnormal inputs give exact zeros; long reductions use fixed two-level partial sums (deterministic).
+- `entropy`: `von_neumann`, `entropy_of_spectrum`, `relative_entropy` (`RelEntOpts`) with the Bregman divergence,
+  `block_split`, `state_spectrum` (`SpectrumMethod`).
+- `scalar`: the sealed `Scalar` trait (`f64`, `c64`).
+
+API decisions (22 Dec; breaking only relative to the pre-release S4 snapshots):
+
+- **`TsqrOpts::par` is off by default.** On by default, every PE started an all-core rayon pool and oversubscribed the
+  node at 16 PEs per node. Turn it on (`with_par(true)`) inside `pool.install` with a pool sized for the PE.
+  `TsqrFactors` keeps the setting, so `form_q` and `apply_q` follow it. Results do not depend on it.
+- **`DistTallMat::local_mut` returns `MatMut`** (was `&mut [S]`; `local_mut().as_mut_slice()` is the old slice).
+  New `Mat::as_mut`; `MatRef::as_slice` is public (`Some` for a contiguous view). New `DistTallMat::into_mat`.
+- **Wide input (m < n) is trimmed to p = min(m, n) everywhere** (the economy shapes of LAPACK and numpy): R is
+  `p x n` (`tsqr`, `tsqr_r`, `tsqr_inplace`, `TallSvd::r`); Q has p columns (`form_q`, `form_q_into`, `apply_q`
+  takes `p x k`, `apply_qh` returns `p x k`, `tsqr_inplace` sets `a.cols = p`); `tall_svd` gives p singular values,
+  U `local_rows x p` and V `n x p`. `null_space` still spans the whole null space (the complement of V is kept
+  privately). For m >= n every path and every bit is unchanged.
+- **`TallSvd::u()` / `into_u()`** view or move this PE's rows of U without a copy.
+- **`tsqr::RANK_RTOL = 1e-11`** names the relative cutoff of the reference analysis. It is not a default: pass
+  `RankTol::Relative(RANK_RTOL)`.
+
+Fixes (found in review and by the oracle and S1 runs before any release):
+
+- `RankTol::Roundoff` uses machine epsilon, `max(m, n) eps sigma_1` (numpy's `matrix_rank` rule; it used `u = eps / 2`).
+- `TallSvd::rank` and `null_space` validate the tolerance (`RankTol::validate`) and return `Result`: a NaN, negative or
+  infinite `Relative` / `Absolute` tolerance is `InvalidOpts` (NaN gave rank 0, negative rank n).
+- `entropy::block_split` rejects non-finite blocks with `NonFinite` (a NaN gave `S_a = 0` and `Ok`).
+- `dense::svd` treats negligible Jacobi columns as zero (`|a_j| < u max_k |a_k|`, cf. de Rijk; Demmel and Veselic):
+  rank-deficient square input (exact zero rows) no longer overflows into infinite U and V; singular values below
+  `u sigma_1` are returned as exactly 0. It also returns `NonFinite { what: "svd output" }` if any output is not
+  finite (a finite input with `|A|_2 > f64::MAX`).
+- The tridiagonal eigensolver (`linalg::tridiag::ImplicitQl`, which `krylov` uses, and the values-only path of
+  `dense::eigvalsh`) follows LAPACK `xSTEQR`. It splits into unreduced blocks, scales a block whose norm is outside
+  `[SSFMIN, SSFMAX]` by a power of two, runs QL or QR per block from its smaller end (graded blocks converge from the
+  small end), deflates by the relative test `e^2 <= u^2 |d_m| |d_m+1| + safmin`, and solves 2x2 blocks directly. The
+  sweep budget is `max_iter_per_eigenvalue * n` in all (default `30 n`), not 30 per eigenvalue. `dense::eigh` no longer
+  returns `NoConvergence` on the Rayleigh-Ritz and search-direction Gram matrices of a block eigensolver with tens of
+  eigenvalues at rounding level (32 recorded cases, d = 49 to 180), whose
+  first eigenvalue needs up to 55 sweeps. Every other result moves by a few ulp of `|T|`.
+- `dense::eigh` and `eigvalsh` fall back to cyclic Jacobi (crate-internal, `d <= 300`, relative threshold of Demmel and
+  Veselic) if the tridiagonal iteration still does not converge. Both take the same path, so their eigenvalues have
+  the same bits.
+
 ## 0.1.0 (unreleased)
 
 First release.
@@ -8,7 +66,7 @@ First release.
   (optionally guarded at `0.9 tau` and `0.75 tau`), bisection step control with a progress check, dense output,
   `Reorth::Full2` and `Reorth::Adaptive`, resumable runs (`evolve_resumable`, `Cursor`, `StepEnd`), statistics split
   into deterministic counters and timings, collective error agreement.
-- `linalg::tridiag`: `ImplicitQl` (implicit QL with Wilkinson shifts, power-of-two prescaling, stable ordering) behind
+- `linalg::tridiag`: `ImplicitQl` (implicit QL / QR with Wilkinson shifts, power-of-two block scaling, stable ordering) behind
   `SymTridiagEigen`.
 - `comm`: `Comm`, `SerialComm`, `TeamComm` (feature `lamellar`): the crate's own fixed-order all-reduce by gets, a left
   fold in PE order, with all-gather up to 4096 words and reduce-scatter plus all-gather above; `f64` sum and `u64`
@@ -19,6 +77,8 @@ First release.
 - `checkpoint`: two-slot and one-slot protocols, CRC-32C and lengths on every file, times and options hashes,
   `VCHUNK` in the manifest, `LATEST` written last, directory fsync, stale temporary cleanup, shared-directory check,
   collective refusal; `write_blocks` / `load_blocks` for other element types.
+  `for_region_map` (an operator that is its own `RegionMap`, such as a grid layout: its identity and regions in one
+  construction).
 - `modp` (feature `modp`): block Wiedemann with `BmMethod::Iterative` and `BmMethod::DivideAndConquer` (PM-basis with
   schoolbook, Karatsuba and three-prime NTT polynomial-matrix products; bitwise equal to the iterative generator),
   `MatrixGenerator::popov` (column Popov form), `matrix_id_dist` (the distributed `MatrixId`, equal to `matrix_id`
@@ -65,3 +125,11 @@ earlier snapshot:
   `from_canonical_slice` added. `kernel_certificate` returns `KernelResult { rank, rank_cert, kernel_cert }` (was a tuple).
 - `#[must_use]` on `Outcome`, `Partition`, `Start::new`, `SequenceCursor::new`, `check_apply_block` and the option
   types.
+- **Time monitor.** `TimeCounts::norm0` and `max_norm_drift` are renamed `monitor0` and `max_monitor_drift`, and the
+  new `TimeCounts::monitor: Option<Monitor>` says what they track (`Monitor::Norm` for the first-order schemes,
+  `Monitor::Energy` for `run_second_order`). The time state keys become `tcnt_monitor`, `tcnt_monitor0` and
+  `tcnt_max_monitor_drift`; `parse_state` still reads the old `tcnt_norm0` / `tcnt_max_norm_drift`.
+- **`par` off by default.** Every option with a `par` field or builder (`KrylovOpts`, `LinearOpts`, `TimeOpts`,
+  `NewtonOpts`, `Jacobi`, `SpmvOpts`, `WiedemannOpts`, `RankOperatorOpts`, the elimination options, and lamellar-pde's
+  `StencilOperator`) now defaults to `false`: rayon on top of a node full of Lamellar PEs oversubscribes the cores.
+  Enable it inside `pool.install`. Results do not change (they never depend on `par`).

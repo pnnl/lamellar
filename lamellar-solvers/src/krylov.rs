@@ -252,7 +252,7 @@ pub struct KrylovOpts {
     /// Error target per step, absolute, in the 2-norm of the global vector (> 0).
     pub tol: f64,
     /// Run the local vector kernels on the caller's current rayon pool. A no-op without the `rayon` feature; never
-    /// changes results.
+    /// changes results. Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
     /// Which exponential.
     pub evolution: Evolution,
@@ -273,13 +273,13 @@ pub struct KrylovOpts {
 }
 
 impl KrylovOpts {
-    /// `Unitary`, `Full2`, `Leading`, `par = true`, `breakdown_rtol = 1e-13`, `out_rtol = 1e-12`, `bisect_iters = 60`,
+    /// `Unitary`, `Full2`, `Leading`, `par = false`, `breakdown_rtol = 1e-13`, `out_rtol = 1e-12`, `bisect_iters = 60`,
     /// `check_agreement = false`.
     pub fn new(m: usize, tol: f64) -> Self {
         Self {
             m,
             tol,
-            par: true,
+            par: false,
             evolution: Evolution::Unitary,
             reorth: Reorth::Full2,
             estimate: ErrorEstimate::Leading,
@@ -394,7 +394,8 @@ pub struct KrylovCounts {
     pub steps: Vec<f64>,
     /// `|psi(0)|` as seen by the first step
     pub norm0: Option<f64>,
-    /// [`Evolution::Unitary`]: maximum over the steps of `| |psi| - norm0 |`
+    /// [`Evolution::Unitary`]: maximum over the steps of `| |psi| - norm0 |`, absolute (the relative drift is
+    /// `max_norm_drift / norm0`)
     pub max_norm_drift: f64,
 }
 
