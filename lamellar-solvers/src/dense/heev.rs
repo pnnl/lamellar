@@ -1,13 +1,18 @@
 //! Hermitian eigenvalues and eigenvectors: Householder reduction of the lower triangle to a real symmetric
 //! tridiagonal (`xHETD2`-style; for `c64` the off-diagonals are real because every `beta` is), then the crate's
-//! implicit QL. [`eigvalsh`] runs the QL without accumulating vectors (`O(d^2)` after the `(4/3) d^3` reduction) and
-//! gives the same bits as the eigenvalues of [`eigh`].
+//! implicit QL / QR (`linalg::tridiag`, LAPACK `xSTEQR`). [`eigvalsh`] runs the same iteration without accumulating
+//! vectors (`O(d^2)` after the `(4/3) d^3` reduction) and gives the same bits as the eigenvalues of [`eigh`].
+//!
+//! If the iteration does not converge within its budget (`30 d` sweeps) and `d <= 300`, both fall back to cyclic
+//! Jacobi on the (scaled) Hermitian matrix ([`super::jacobi`]); again both take the same path and give the same
+//! eigenvalue bits. Otherwise the `Tridiag` error is returned.
 //!
 //! The input is scaled by a power of two first (exact; none for an all-zero input, which returns exactly zero
 //! eigenvalues and the identity), and the eigenvalues are scaled back.
 
+use super::jacobi::{JACOBI_MAX_D, jacobi_eigh};
 use super::{DenseError, Mat, MatRef, householder::larfg, mul_pow2, pow2_exp, scal_pow2};
-use crate::linalg::tridiag::{ImplicitQl, SymTridiagEigen, TridiagError, negligible};
+use crate::linalg::tridiag::{self, ImplicitQl, SymTridiagEigen, TridiagError};
 use crate::scalar::Scalar;
 
 /// The reduction: the scaled full Hermitian copy reduced in place, the tridiagonal and the reflectors.
@@ -22,7 +27,9 @@ struct Reduced<S> {
     k: Option<i32>,
 }
 
-fn reduce<S: Scalar>(h: MatRef<'_, S>) -> Result<Reduced<S>, DenseError> {
+/// The full Hermitian matrix (row-major) from the lower triangle and the real diagonal, scaled by `2^-k`; checks the
+/// shape and finiteness.
+fn scaled_full<S: Scalar>(h: MatRef<'_, S>) -> Result<(Vec<S>, Option<i32>), DenseError> {
     let d = h.rows();
     if h.cols() != d {
         return Err(DenseError::Shape {
@@ -49,7 +56,6 @@ fn reduce<S: Scalar>(h: MatRef<'_, S>) -> Result<Reduced<S>, DenseError> {
         Some(k) => scal_pow2(x, -k),
         None => x,
     };
-    // the full Hermitian matrix from the lower triangle and the real diagonal
     let mut a = vec![S::zero(); d * d];
     for i in 0..d {
         for j in 0..i {
@@ -59,6 +65,12 @@ fn reduce<S: Scalar>(h: MatRef<'_, S>) -> Result<Reduced<S>, DenseError> {
         }
         a[i * d + i] = S::from_real(sc(h.get(i, i)).re());
     }
+    Ok((a, k))
+}
+
+fn reduce<S: Scalar>(h: MatRef<'_, S>) -> Result<Reduced<S>, DenseError> {
+    let d = h.rows();
+    let (mut a, k) = scaled_full(h)?;
     let mut off = Vec::with_capacity(d.saturating_sub(1));
     let mut taus = Vec::with_capacity(d.saturating_sub(1));
     let mut x: Vec<S> = Vec::with_capacity(d);
@@ -138,11 +150,14 @@ pub fn eigvalsh<S: Scalar>(h: MatRef<'_, S>) -> Result<Vec<f64>, DenseError> {
     if red.d == 0 {
         return Ok(Vec::new());
     }
-    let mut vals = ql_values(
+    let mut vals = match tridiag::eigvals(
         &red.diag,
         &red.off,
         ImplicitQl::default().max_iter_per_eigenvalue,
-    )?;
+    ) {
+        Ok(v) => v,
+        Err(err) => fallback(h, err, false)?.0,
+    };
     for v in vals.iter_mut() {
         *v = unscale(*v, red.k);
     }
@@ -159,7 +174,13 @@ pub fn eigh<S: Scalar>(h: MatRef<'_, S>) -> Result<(Vec<f64>, Mat<S>), DenseErro
     }
     let mut vals = vec![0.0; d];
     let mut zc = vec![0.0; d * d];
-    ImplicitQl::default().eigen(&red.diag, &red.off, &mut vals, &mut zc)?;
+    if let Err(err) = ImplicitQl::default().eigen(&red.diag, &red.off, &mut vals, &mut zc) {
+        let (mut vals, z) = fallback(h, err, true)?;
+        for v in vals.iter_mut() {
+            *v = unscale(*v, red.k);
+        }
+        return Ok((vals, Mat::from_row_major(d, d, z.unwrap_or_default())?));
+    }
     for v in vals.iter_mut() {
         *v = unscale(*v, red.k);
     }
@@ -196,90 +217,112 @@ pub fn eigh<S: Scalar>(h: MatRef<'_, S>) -> Result<(Vec<f64>, Mat<S>), DenseErro
     Ok((vals, Mat::from_row_major(d, d, z)?))
 }
 
-/// The eigenvalues of a symmetric tridiagonal matrix by the same implicit QL as [`ImplicitQl`] (the same operations
-/// on the diagonal and off-diagonal, so the same bits), without the eigenvector accumulation.
-fn ql_values(diag: &[f64], off: &[f64], max_iter: u32) -> Result<Vec<f64>, TridiagError> {
-    let n = diag.len();
-    if n == 0 || off.len() + 1 != n {
-        return Err(TridiagError::BadShape);
+/// The Jacobi fallback after a tridiagonal `err`: the scaled eigenvalues (ascending) and, if `want_vectors`, the
+/// row-major eigenvectors; `err` itself when `d > JACOBI_MAX_D`, the error is not `NoConvergence`, or Jacobi does not
+/// converge either.
+#[allow(clippy::type_complexity)]
+fn fallback<S: Scalar>(
+    h: MatRef<'_, S>,
+    err: TridiagError,
+    want_vectors: bool,
+) -> Result<(Vec<f64>, Option<Vec<S>>), DenseError> {
+    let d = h.rows();
+    if !matches!(err, TridiagError::NoConvergence { .. }) || d > JACOBI_MAX_D {
+        return Err(err.into());
     }
-    if diag.iter().chain(off).any(|x| !x.is_finite()) {
-        return Err(TridiagError::NonFinite);
-    }
-    if n == 1 {
-        return Ok(vec![diag[0]]);
-    }
-    let amax = diag.iter().chain(off).fold(0.0f64, |m, x| m.max(x.abs()));
-    let sc = tridiag_scale_for(amax);
-    let mut d: Vec<f64> = diag.iter().map(|x| x * sc).collect();
-    let mut e: Vec<f64> = off.iter().map(|x| x * sc).collect();
-    e.push(0.0);
-    // the same deflation test and running norm floor as ImplicitQl (EISPACK tql2's tst1)
-    let mut tst1 = 0.0f64;
-    for l in 0..n {
-        tst1 = tst1.max(d[l].abs() + e[l].abs());
-        let mut iter = 0u32;
-        loop {
-            let mut m = l;
-            while m + 1 < n {
-                if negligible(e[m], d[m], d[m + 1], tst1) {
-                    break;
-                }
-                m += 1;
-            }
-            if m == l {
-                break;
-            }
-            if iter >= max_iter {
-                return Err(TridiagError::NoConvergence { index: l });
-            }
-            iter += 1;
-            let mut g = (d[l + 1] - d[l]) / (2.0 * e[l]);
-            let mut r = g.hypot(1.0);
-            g = d[m] - d[l] + e[l] / (g + if g >= 0.0 { r } else { -r });
-            let (mut s, mut c, mut p) = (1.0f64, 1.0f64, 0.0f64);
-            let mut underflow = false;
-            let mut i = m;
-            while i > l {
-                i -= 1;
-                let f = s * e[i];
-                let b = c * e[i];
-                r = f.hypot(g);
-                e[i + 1] = r;
-                if r == 0.0 {
-                    d[i + 1] -= p;
-                    e[m] = 0.0;
-                    underflow = true;
-                    break;
-                }
-                s = f / r;
-                c = g / r;
-                g = d[i + 1] - p;
-                r = (d[i] - g) * s + 2.0 * c * b;
-                p = s * r;
-                d[i + 1] = g + p;
-                g = c * r - b;
-            }
-            if underflow {
-                continue;
-            }
-            d[l] -= p;
-            e[l] = g;
-            e[m] = 0.0;
-        }
-    }
-    let mut idx: Vec<usize> = (0..n).collect();
-    idx.sort_by(|&a, &b| d[a].total_cmp(&d[b]));
-    Ok(idx.iter().map(|&i| d[i] / sc).collect())
+    let (mut a, _) = scaled_full(h)?;
+    jacobi_eigh(&mut a, d, want_vectors).ok_or_else(|| err.into())
 }
 
-/// The scaling rule of `linalg::tridiag` (kept identical so that both paths give the same bits).
-fn tridiag_scale_for(amax: f64) -> f64 {
-    const BIG: f64 = 1.0e150;
-    const SMALL: f64 = 1.0e-150;
-    if amax == 0.0 || (SMALL..=BIG).contains(&amax) {
-        return 1.0;
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use crate::c64;
+
+    /// The recorded Rayleigh-Ritz and search-direction Gram matrices (`tests/data`).
+    pub(crate) const DUMPS: [(&str, &str); 5] = [
+        (
+            "cluster60",
+            include_str!("../../tests/data/eigh-cluster60.hex"),
+        ),
+        ("ritz120", include_str!("../../tests/data/eigh-ritz120.hex")),
+        ("ritz103", include_str!("../../tests/data/eigh-ritz103.hex")),
+        ("pgram60", include_str!("../../tests/data/eigh-pgram60.hex")),
+        ("pgram49", include_str!("../../tests/data/eigh-pgram49.hex")),
+    ];
+
+    fn load_hex(text: &str) -> Mat<f64> {
+        let rows: Vec<&str> = text.lines().filter(|l| !l.starts_with('#')).collect();
+        let n = rows.len();
+        let mut a = vec![0.0f64; n * n];
+        for (i, row) in rows.iter().enumerate() {
+            for (j, h) in row.split_whitespace().enumerate() {
+                let x = f64::from_bits(u64::from_str_radix(h, 16).unwrap());
+                a[i * n + j] = x;
+                a[j * n + i] = x;
+            }
+        }
+        Mat::from_row_major(n, n, a).unwrap()
     }
-    let k = amax.log2().floor().clamp(-1000.0, 1000.0) as i32;
-    2.0f64.powi(-k)
+
+    /// The recorded Ritz and Gram matrices converge in the QL / QR itself, well inside the `30 n` budget,
+    /// although their first eigenvalue needs more than the old 30 sweeps; `SOLVERS_EIGH_STATS=1` prints the counters.
+    #[test]
+    fn ritz_dumps_converge_without_fallback() {
+        for (name, text) in DUMPS {
+            let h = load_hex(text);
+            let red = reduce(h.as_ref()).unwrap();
+            let n = red.d;
+            let mut d = red.diag.clone();
+            let mut e = red.off.clone();
+            e.push(0.0);
+            let st = tridiag::steqr(&mut d, &mut e, None, 30 * n as u64)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            if std::env::var_os("SOLVERS_EIGH_STATS").is_some() {
+                println!("steqr {name}: n {n} {st:?}");
+            }
+            assert!(st.sweeps <= 3 * n as u64, "{name}: {st:?}");
+            // the same bits with vectors
+            let mut d2 = red.diag.clone();
+            let mut e2 = red.off.clone();
+            e2.push(0.0);
+            let mut z = vec![0.0; n * n];
+            for i in 0..n {
+                z[i + n * i] = 1.0;
+            }
+            let st2 = tridiag::steqr(&mut d2, &mut e2, Some(&mut z), 30 * n as u64).unwrap();
+            assert_eq!(st, st2);
+            assert!(d.iter().zip(&d2).all(|(a, b)| a.to_bits() == b.to_bits()));
+        }
+    }
+
+    #[test]
+    fn jacobi_fallback() {
+        let h = load_hex(DUMPS[4].1);
+        let d = h.rows();
+        let err = TridiagError::NoConvergence { index: 0 };
+        let (v1, z) = fallback(h.as_ref(), err.clone(), true).unwrap();
+        let (v2, none) = fallback(h.as_ref(), err.clone(), false).unwrap();
+        assert!(none.is_none() && z.as_ref().map(|z| z.len()) == Some(d * d));
+        assert!(v1.iter().zip(&v2).all(|(a, b)| a.to_bits() == b.to_bits()));
+        let (vq, _) = eigh(h.as_ref()).unwrap();
+        let k = red_k(&h);
+        let norm = vq.iter().fold(0.0f64, |m, x| m.max(x.abs()));
+        for (a, b) in vq.iter().zip(&v1) {
+            assert!((a - unscale(*b, k)).abs() <= 10.0 * d as f64 * f64::EPSILON * norm);
+        }
+        // only NoConvergence falls back, and only up to JACOBI_MAX_D
+        assert!(fallback(h.as_ref(), TridiagError::NonFinite, false).is_err());
+        let big: Mat<c64> = Mat::zeros(JACOBI_MAX_D + 1, JACOBI_MAX_D + 1);
+        assert!(matches!(
+            fallback(big.as_ref(), err, false),
+            Err(DenseError::Tridiag(TridiagError::NoConvergence {
+                index: 0
+            }))
+        ));
+    }
+
+    fn red_k(h: &Mat<f64>) -> Option<i32> {
+        reduce(h.as_ref()).unwrap().k
+    }
 }

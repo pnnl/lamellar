@@ -12,7 +12,7 @@
 //!
 //! and the infrastructure they share:
 //!
-//! - [`linalg::tridiag`]: a symmetric tridiagonal eigensolver (implicit QL with Wilkinson shifts).
+//! - [`linalg::tridiag`]: a symmetric tridiagonal eigensolver (implicit QL / QR with Wilkinson shifts).
 //! - [`comm`]: the [`comm::Comm`] trait (sums over the PEs of a team: `f64`, and on the same transport `u64` sum /
 //!   max / or with [`comm::Comm::allreduce_u64`]; barrier), [`comm::SerialComm`], and with the `lamellar` feature
 //!   `comm::TeamComm`, a fixed-order all-reduce that gives the same bits on every PE and on every Lamellar backend at

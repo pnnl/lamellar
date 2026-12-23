@@ -7,7 +7,8 @@
 //!   negative).
 //! - [`svd`]: one-sided (Hestenes) Jacobi SVD.
 //! - [`eigvalsh`] / [`eigh`]: Hermitian eigenvalues (and vectors) by Householder tridiagonalisation and the crate's
-//!   implicit QL ([`crate::linalg::tridiag`]); [`eigvalsh`] takes a values-only path.
+//!   implicit QL / QR ([`crate::linalg::tridiag`]); [`eigvalsh`] takes a values-only path. Cyclic Jacobi is the
+//!   fallback for `d <= 300` if the iteration does not converge.
 //! - [`gram_smaller`] and [`hermitian_defect`]: helpers.
 //!
 //! Every kernel is local (no communication) and deterministic: the same input gives the same bits, whatever the
@@ -24,6 +25,7 @@
 pub(crate) mod gemm;
 pub(crate) mod heev;
 pub(crate) mod householder;
+pub(crate) mod jacobi;
 pub(crate) mod svd;
 
 pub use heev::{eigh, eigvalsh};

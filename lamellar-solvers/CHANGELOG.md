@@ -46,12 +46,17 @@ Fixes (found in review and by the oracle and S1 runs before any release):
   rank-deficient square input (exact zero rows) no longer overflows into infinite U and V; singular values below
   `u sigma_1` are returned as exactly 0. It also returns `NonFinite { what: "svd output" }` if any output is not
   finite (a finite input with `|A|_2 > f64::MAX`).
-- The implicit QL (`linalg::tridiag::ImplicitQl`, which `krylov` uses, and the values-only path of
-  `dense::eigvalsh`) deflates with the EISPACK `tql2` norm-wise floor as well as the relative test:
-  `|e_m| <= eps (|d_m| + |d_m+1|)` or `|e_m| <= eps tst1`, `tst1 = max_{j <= l} (|d_j| + |e_j|)`. `dense::eigh` no
-  longer returns `NoConvergence` on matrices with a cluster of tiny eigenvalues (a Ritz matrix with 40 eigenvalues
-  near 1e-16 against a norm of 4e-3; rank-deficient Gram matrices). Results change only where the floor deflates
-  first, by at most `eps |T|` per deflation.
+- The tridiagonal eigensolver (`linalg::tridiag::ImplicitQl`, which `krylov` uses, and the values-only path of
+  `dense::eigvalsh`) follows LAPACK `xSTEQR`. It splits into unreduced blocks, scales a block whose norm is outside
+  `[SSFMIN, SSFMAX]` by a power of two, runs QL or QR per block from its smaller end (graded blocks converge from the
+  small end), deflates by the relative test `e^2 <= u^2 |d_m| |d_m+1| + safmin`, and solves 2x2 blocks directly. The
+  sweep budget is `max_iter_per_eigenvalue * n` in all (default `30 n`), not 30 per eigenvalue. `dense::eigh` no longer
+  returns `NoConvergence` on the Rayleigh-Ritz and search-direction Gram matrices of a block eigensolver with tens of
+  eigenvalues at rounding level (32 recorded cases, d = 49 to 180), whose
+  first eigenvalue needs up to 55 sweeps. Every other result moves by a few ulp of `|T|`.
+- `dense::eigh` and `eigvalsh` fall back to cyclic Jacobi (crate-internal, `d <= 300`, relative threshold of Demmel and
+  Veselic) if the tridiagonal iteration still does not converge. Both take the same path, so their eigenvalues have
+  the same bits.
 
 ## 0.1.0 (unreleased)
 
@@ -61,7 +66,7 @@ First release.
   (optionally guarded at `0.9 tau` and `0.75 tau`), bisection step control with a progress check, dense output,
   `Reorth::Full2` and `Reorth::Adaptive`, resumable runs (`evolve_resumable`, `Cursor`, `StepEnd`), statistics split
   into deterministic counters and timings, collective error agreement.
-- `linalg::tridiag`: `ImplicitQl` (implicit QL with Wilkinson shifts, power-of-two prescaling, stable ordering) behind
+- `linalg::tridiag`: `ImplicitQl` (implicit QL / QR with Wilkinson shifts, power-of-two block scaling, stable ordering) behind
   `SymTridiagEigen`.
 - `comm`: `Comm`, `SerialComm`, `TeamComm` (feature `lamellar`): the crate's own fixed-order all-reduce by gets, a left
   fold in PE order, with all-gather up to 4096 words and reduce-scatter plus all-gather above; `f64` sum and `u64`
