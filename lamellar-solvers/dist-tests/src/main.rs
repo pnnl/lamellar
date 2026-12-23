@@ -906,8 +906,9 @@ fn comm_opts_from_env() -> CommOpts {
 /// all-gather / reduce-scatter switch at 4096 words; `rs`: reduce-scatter at every size; `ag16`: the switch at 16
 /// words; the tree with barriers and with epoch flags, each with `tree_max` = the largest size; `flag64-rs`: the flag
 /// tree up to 64 words and the reduce-scatter above) and each size, `ITERS` timed f64 all-reduces after 10 untimed ones; one `ARBENCH` line each (mean
-/// microseconds per call over the PEs and the max over the PEs of the per-PE mean; with the comm profile on, the
-/// mean split into waiting for the other PEs and the rest). Also the team barrier alone.
+/// microseconds per call over the PEs and the max over the PEs of the per-PE mean; the per-PE median and 90th
+/// percentile of the calls, mean and max over the PEs; the longest call; with the comm profile on, the mean split
+/// into waiting for the other PEs and the rest). Also the team barrier alone.
 fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
     use lamellar_solvers::comm::profile;
     let sizes: Vec<usize> = rest
@@ -924,19 +925,33 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
         cx.comm.allreduce_u64(&mut m, ReduceOp::Max).map_err(e2s)?;
         Ok((s[0] / np as f64, f64::from_bits(m[0])))
     };
+    // per-call microseconds of this PE: (median, 90th percentile, max)
+    let pct = |t: &mut Vec<f64>| -> (f64, f64, f64) {
+        t.sort_by(f64::total_cmp);
+        let at = |q: f64| t[((t.len() - 1) as f64 * q).round() as usize];
+        (at(0.5), at(0.9), at(1.0))
+    };
     // the barrier alone
     for _ in 0..10 {
         cx.team.barrier();
     }
+    let mut tc = Vec::with_capacity(iters);
     let t0 = Instant::now();
     for _ in 0..iters {
+        let t1 = Instant::now();
         cx.team.barrier();
+        tc.push(t1.elapsed().as_secs_f64() * 1e6);
     }
     let per = t0.elapsed().as_secs_f64() / iters as f64 * 1e6;
+    let (p50, p90, pmax) = pct(&mut tc);
     let (mean, max) = stats(cx, per)?;
+    let (p50m, p50x) = stats(cx, p50)?;
+    let (p90m, _) = stats(cx, p90)?;
+    let (_, pmaxx) = stats(cx, pmax)?;
     if me == 0 {
         println!(
-            "ARBENCH variant=barrier np={np} words=0 iters={iters} us_mean={mean:.2} us_max={max:.2}"
+            "ARBENCH variant=barrier np={np} words=0 iters={iters} us_mean={mean:.2} us_max={max:.2} \
+             p50_mean={p50m:.2} p50_max={p50x:.2} p90_mean={p90m:.2} call_max={pmaxx:.0}"
         );
     }
     let flag = TreeSync::EpochFlag {
@@ -982,11 +997,15 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
             }
             let it = if n > 4096 { iters.div_ceil(2) } else { iters };
             profile::reset();
+            let mut tc = Vec::with_capacity(it);
             let t0 = Instant::now();
             for _ in 0..it {
+                let t1 = Instant::now();
                 run(&mut x)?;
+                tc.push(t1.elapsed().as_secs_f64() * 1e6);
             }
             let per = t0.elapsed().as_secs_f64() / it as f64 * 1e6;
+            let (p50, p90, pmax) = pct(&mut tc);
             let pr = profile::take();
             let (sync, restt) = pr.phases.iter().fold((0.0, 0.0), |(a, b), (_, p)| {
                 (a + p.t_ar_barrier, b + p.t_ar_fetch)
@@ -995,10 +1014,14 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
             let (mean, max) = stats(cx, per)?;
             let (smean, _) = stats(cx, sync / it as f64 * 1e6)?;
             let (rmean, _) = stats(cx, restt / it as f64 * 1e6)?;
+            let (p50m, p50x) = stats(cx, p50)?;
+            let (p90m, _) = stats(cx, p90)?;
+            let (_, pmaxx) = stats(cx, pmax)?;
             if me == 0 {
                 println!(
                     "ARBENCH variant={name} np={np} words={n} iters={it} us_mean={mean:.2} us_max={max:.2} \
-                     sync_us={smean:.2} rest_us={rmean:.2} digest={digest_x:016x}"
+                     sync_us={smean:.2} rest_us={rmean:.2} p50_mean={p50m:.2} p50_max={p50x:.2} \
+                     p90_mean={p90m:.2} call_max={pmaxx:.0} digest={digest_x:016x}"
                 );
             }
         }
