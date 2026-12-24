@@ -3,8 +3,8 @@
 //!
 //! # Determinism (what the callers rely on)
 //!
-//! `matrixmultiply` 0.3.11 (pinned) without its `threading` feature runs single-threaded per call. Its blocking
-//! constants (`kc = 256`, `mc = 64`, `nc = 1024` for f64) are compile-time constants, independent of the shapes. The
+//! `matrixmultiply` 0.3 without its `threading` feature runs single-threaded per call. Its blocking constants
+//! (`kc = 256`, `mc = 64`, `nc = 1024` for f64 in 0.3.11) are compile-time constants, independent of the shapes. The
 //! k dimension is cut into `kc` chunks; chunk 0 is written with the caller's `beta`, the later ones are added with
 //! `beta = 1`. Edge tiles run the same microkernel into a buffer and are copied with `c = beta c + buf`. With
 //! `alpha` in `{1, -1}` and `beta` in `{0, 1}` the full-tile path (`fma(alpha, ab, beta c)`) and the edge path
@@ -16,6 +16,14 @@
 //! Complex products are four real products of the split real and imaginary parts (strided views of the `c64` words),
 //! in a fixed order, so `conj(A) B` needs no conjugated copy. (`matrixmultiply`'s own `zgemm` has no conjugation
 //! option and is not used.)
+//!
+//! # Kernel fingerprint
+//!
+//! The bits therefore depend on the `matrixmultiply` release (its blocking constants and microkernels) and on the
+//! kernel it selects for the machine. [`kernel_id`] records both: on first use it runs a small fixed product through
+//! [`gemm`] and hashes the result bits, so a checkpoint written with another kernel has another identity and is
+//! refused on resume, whatever version of `matrixmultiply` the build resolved. Bits are promised per machine type:
+//! two machines whose CPUs select different kernels (AVX2/FMA or not) have different identifiers.
 
 #![allow(unsafe_code)]
 // A shared engine: its callers (optim, the eigensolvers) land in separate commits.
@@ -23,8 +31,67 @@
 
 use crate::scalar::Scalar;
 
-/// The kernel identifier (for checkpoint identities and results metadata): results are bitwise only on the same kernel.
-pub(crate) const KERNEL_ID: &str = "matrixmultiply-0.3.11-noavx512";
+/// Shape of the fingerprint's f64 product: `m` and `n` are not multiples of the f64 microkernel tile (8 x 4 for
+/// AVX2/FMA), so it has full and edge tiles; `k` is above `kc` (256), so it has two k chunks, the second added with
+/// `beta = 1`, and a long accumulation in the microkernel's FMA order.
+const FP_F64: (usize, usize, usize) = (13, 300, 7);
+/// Shape of the fingerprint's c64 product (`conj(A) B`): the four real products on stride-2 views of the words.
+const FP_C64: (usize, usize, usize) = (5, 300, 6);
+
+/// FNV-1a 64 over the little-endian bytes of the f64 bit patterns.
+fn fnv1a64(h: &mut u64, words: &[f64]) {
+    for w in words {
+        for byte in w.to_bits().to_le_bytes() {
+            *h ^= u64::from(byte);
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+/// Deterministic operand values: inexact in binary (sevenths), so any change of the rounding or of the order of the
+/// accumulation changes the result bits.
+fn fp_value(i: usize, salt: usize) -> f64 {
+    ((i * 37 + salt * 11) % 101) as f64 / 7.0 - 7.0
+}
+
+/// The fingerprint of the GEMM engine on this machine: the hash of the bits of fixed products through [`gemm`] (the
+/// path every caller uses). It covers the f64 products (`alpha = 1, beta = 0`, then `alpha = -1, beta = 1` onto the
+/// result) and the complex split with conjugation, whose products are the same f64 kernel on strided views; the
+/// complex case is included because it is cheap and also covers the strided store of `C`.
+fn fingerprint() -> u64 {
+    let mut h = 0xcbf2_9ce4_8422_2325_u64;
+    let (m, k, n) = FP_F64;
+    let a: Vec<f64> = (0..m * k).map(|i| fp_value(i, 0)).collect();
+    let b: Vec<f64> = (0..k * n).map(|i| fp_value(i, 1)).collect();
+    let b2: Vec<f64> = (0..k * n).map(|i| fp_value(i, 2)).collect();
+    let mut c = vec![0.0f64; m * n];
+    let (la, lb, lc) = (Lay::rm(0, k), Lay::rm(0, n), Lay::rm(0, n));
+    gemm(m, k, n, 1.0, &a, la, Conj::No, &b, lb, 0.0, &mut c, lc);
+    gemm(m, k, n, -1.0, &a, la, Conj::No, &b2, lb, 1.0, &mut c, lc);
+    fnv1a64(&mut h, &c);
+    let (m, k, n) = FP_C64;
+    let a: Vec<crate::c64> = (0..m * k)
+        .map(|i| crate::c64::new(fp_value(i, 3), fp_value(i, 4)))
+        .collect();
+    let b: Vec<crate::c64> = (0..k * n)
+        .map(|i| crate::c64::new(fp_value(i, 5), fp_value(i, 6)))
+        .collect();
+    let mut c = vec![crate::c64::new(0.0, 0.0); m * n];
+    let (la, lb, lc) = (Lay::rm(0, k), Lay::rm(0, n), Lay::rm(0, n));
+    gemm(m, k, n, 1.0, &a, la, Conj::Yes, &b, lb, 0.0, &mut c, lc);
+    fnv1a64(&mut h, as_words(&c));
+    h
+}
+
+/// The kernel identifier (for checkpoint identities and results metadata): `matrixmultiply-0.3-noavx512-` and the
+/// 16 hex digits of the engine's fingerprint on this machine, computed once per process (a few microseconds) and
+/// cached. Results are bitwise only on the same kernel, and the identifier changes whenever the kernel's bits do: a
+/// new `matrixmultiply` release with other blocking or microkernels, other compile-time blocking constants, or a
+/// machine that selects another kernel (bits are promised per machine type).
+pub(crate) fn kernel_id() -> &'static str {
+    static ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    ID.get_or_init(|| format!("matrixmultiply-0.3-noavx512-{:016x}", fingerprint()))
+}
 
 /// A strided matrix operand: element `(i, j)` at `off + i * rs + j * cs` (in elements of the slice).
 #[derive(Clone, Copy, Debug)]
@@ -375,6 +442,31 @@ mod tests {
                 .zip(&c0[70 * n..79 * n])
                 .all(|(x, y)| x.re.to_bits() == y.re.to_bits() && x.im.to_bits() == y.im.to_bits())
         );
+    }
+
+    #[test]
+    fn kernel_id_is_stable_and_well_formed() {
+        let id = kernel_id();
+        let hex = id
+            .strip_prefix("matrixmultiply-0.3-noavx512-")
+            .expect("prefix");
+        assert_eq!(hex.len(), 16);
+        assert!(
+            hex.bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
+        // cached: the same string, and a recomputation gives the same bits
+        assert!(std::ptr::eq(id, kernel_id()));
+        assert_eq!(hex, format!("{:016x}", fingerprint()));
+        // from another thread too
+        let t = std::thread::spawn(|| format!("{:016x}", fingerprint()))
+            .join()
+            .unwrap();
+        assert_eq!(hex, t);
+        // the id the eigensolver checkpoints record
+        let eig = crate::eigen::EigOpts::new(1, crate::eigen::ResidualTol::Absolute(1e-8))
+            .identity_entries();
+        assert!(eig.iter().any(|(k, v)| k == "eig_gemm" && v == id));
     }
 
     #[test]

@@ -22,9 +22,10 @@
 //! factor and piece for the Grams of factors split over several PEs), each slot filled by exactly one PE (`-0.0`
 //! normalised), so the all-reduce is exact in any order and every PE folds the slots in slot order. Inside a slot the
 //! kernels have fixed orders. Conditions: the same machine type (the GEMM microkernel is selected by ISA), the same
-//! piece decomposition, `matrixmultiply` 0.3.11, and a deterministic objective whose own reductions are
-//! placement-independent ([`ObjProps::deterministic`]). Then results are bitwise independent of the PE count, the
-//! owner map, the backend, the rayon thread count and `par`, and a full-history resume continues bitwise.
+//! piece decomposition, the same GEMM kernel (its fingerprint is in the checkpoint identity), and a deterministic
+//! objective whose own reductions are placement-independent ([`ObjProps::deterministic`]). Then results are bitwise
+//! independent of the PE count, the owner map, the backend, the rayon thread count and `par`, and a full-history
+//! resume continues bitwise.
 
 #![forbid(unsafe_code)]
 

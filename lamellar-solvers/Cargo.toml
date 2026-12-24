@@ -26,10 +26,13 @@ modp = ["dep:num-bigint", "dep:num-integer", "dep:num-traits", "dep:sha2"]
 [dependencies]
 num-complex = { version = "0.4.6", default-features = false, features = ["std"] }
 rayon = { version = "1.12.0", optional = true }
-# The GEMM microkernel of `optim` (MIT/Apache-2.0). Pinned: its blocking constants and kernel selection are part of
-# the determinism contract (bits are promised per machine type). No `threading` (we tile in parallel ourselves) and
-# no `avx512` (one AVX2/FMA kernel on every x86-64 machine that has it).
-matrixmultiply = { version = "=0.3.11", default-features = false, features = ["std"] }
+# The GEMM microkernel of `optim` and the eigensolvers (MIT/Apache-2.0). Its blocking constants and kernel selection
+# are part of the determinism contract (bits are promised per machine type); the contract is enforced by a kernel
+# fingerprint in every checkpoint identity (`dense::gemm::kernel_id`), so a resume on another kernel is refused. The
+# exact pinned dependency set of the bit-identical validation is at the repository tag
+# `solvers/pinned-dependencies-bit-identical`. No `threading` (we tile in parallel ourselves) and no `avx512` (one
+# AVX2/FMA kernel on every x86-64 machine that has it).
+matrixmultiply = { version = "0.3.11", default-features = false, features = ["std"] }
 bytemuck = { version = "1.16", default-features = false, optional = true }
 # The published 0.9.1 API only (no unreleased runtime items). In this repository the path is used; when published,
 # the version.
