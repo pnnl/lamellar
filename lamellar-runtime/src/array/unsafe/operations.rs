@@ -9,7 +9,7 @@ use crate::array::scalar_impls::{
     ScalarSingleIdxMultiValAmReturn, ScalarValBuf,
 };
 use crate::array::r#unsafe::UnsafeArray;
-use crate::array::{AmDist, Dist, Distribution, LamellarArray, LamellarByteArray, ScalarType};
+use crate::array::{AmDist, Dist, LamellarArray, LamellarByteArray, ScalarType};
 use crate::env_var::{IndexType, config};
 use crate::lamellae::AtomicOp;
 use crate::memregion::OneSidedMemoryRegion;
@@ -337,54 +337,6 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
     }
 }
 
-// LI-07-PERF1: which indices of an array are stored on the calling PE, as an O(1) test per index (see
-// `UnsafeArray::local_index_test`). `offset` returns the index's offset into `local_data()`, or `None` if it is not
-// stored on this PE (remote or out of bounds), the same answer as `pe_and_offset_for_global_index` filtered to this PE.
-enum LocalIndexTest {
-    Block {
-        lo: usize,
-        n: usize,
-        off0: usize,
-    },
-    /// `shift` is `log2(num_pes)` when `num_pes` is a power of two (a shift and a mask instead of a division)
-    Cyclic {
-        lo: usize,
-        len: usize,
-        num_pes: usize,
-        shift: Option<u32>,
-        off0: usize,
-    },
-}
-
-impl LocalIndexTest {
-    #[inline]
-    fn offset(&self, idx: usize) -> Option<usize> {
-        match *self {
-            LocalIndexTest::Block { lo, n, off0 } => {
-                let d = idx.wrapping_sub(lo);
-                (d < n).then_some(off0 + d)
-            }
-            LocalIndexTest::Cyclic {
-                lo,
-                len,
-                num_pes,
-                shift,
-                off0,
-            } => {
-                if idx >= len || idx < lo {
-                    return None;
-                }
-                let d = idx - lo;
-                let (q, r) = match shift {
-                    Some(s) => (d >> s, d & (num_pes - 1)),
-                    None => (d / num_pes, d % num_pes),
-                };
-                (r == 0).then_some(off0 + q)
-            }
-        }
-    }
-}
-
 // Splits the index chunks at chunk `c`, index `o` in it: `indices` keeps the part before (the leading local run of a
 // batch), and the part from there on is returned.
 fn split_tail<'a>(
@@ -473,11 +425,12 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
     // back through a result region. Those two array kinds read their local elements without atomics or locks in the op
     // AM too, so the copy reads the same elements the same way; it only reads them at the call rather than when the AM
     // runs, which the handle's contract (the load happens some time before the handle completes) allows.
-    // LI-07-PERF1: an O(1) per-distribution test finds the leading run of local indices (it stops at the first index
-    // that is not local: remote or out of bounds). The rest of the batch takes the op-AM path exactly as before; its
-    // index tasks are submitted first, the run is copied while they pack, and the rest's result positions are shifted
-    // past the run. A batch whose first index is not local takes the unchanged AM path (one test more than before
-    // LI-07); an all-local batch returns a ready handle as before.
+    // LI-07-PERF1 / LI07-COMBINE1: this PE's local index set (`LocalIndexSet`: a range for Block, a residue for Cyclic)
+    // finds the leading run of local indices, checked in vectorizable blocks; it ends at the first index that is not
+    // local (remote or out of bounds). The rest of the batch takes the op-AM path exactly as before, with its result
+    // positions shifted past the run. When the run is at least one check block long, the rest's index tasks are
+    // submitted first and the run is copied while they pack. A batch whose first index is not local takes the
+    // unchanged AM path; an all-local batch returns a ready handle.
     // The other kinds (atomic and lock arrays) keep the AM path, which takes their atomics or locks.
     // Not used for the single-element `load`: its handle conversion expects one request in the batch handle.
     pub(crate) fn initiate_batch_load_local_fast<'a>(
@@ -491,11 +444,11 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                 byte_array,
                 LamellarByteArray::UnsafeArray(_) | LamellarByteArray::ReadOnlyArray(_)
             )
-            && let Some(test) = self.local_index_test()
         {
-            match self.local_run_end(&mut indices, &test) {
+            let set = LocalIndexSet::new(&self.inner);
+            match self.local_run_end(&mut indices, &set) {
                 None => {
-                    let vals = self.copy_local_run(&indices, &test, i_len);
+                    let vals = self.copy_local_run(&indices, &set, i_len);
                     return ArrayFetchBatchOpHandle::new_prefilled(
                         byte_array,
                         VecDeque::new(),
@@ -506,16 +459,31 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                 Some((k, c, o)) if k > 0 => {
                     let tail = split_tail(&mut indices, c, o);
                     let operand = self.load_operand_bytes();
-                    let wait = self.one_val_bytes_multi_indices_start::<OneSidedMemoryRegion<u8>>(
-                        byte_array.clone(),
-                        &operand,
-                        tail,
-                        ArrayOpCmd::Load,
-                        BatchReturnType::Vals,
-                        self.batch_index_size(),
-                    );
-                    let vals = self.copy_local_run(&indices, &test, i_len);
-                    let mut reqs = wait();
+                    let (vals, mut reqs) = if k < LOCAL_CHECK_BLOCK {
+                        // a short run: copying it costs less than the split's bookkeeping
+                        let vals = self.copy_local_run(&indices, &set, i_len);
+                        let reqs = self.one_val_bytes_multi_indices::<OneSidedMemoryRegion<u8>>(
+                            byte_array.clone(),
+                            &operand,
+                            tail,
+                            ArrayOpCmd::Load,
+                            BatchReturnType::Vals,
+                            self.batch_index_size(),
+                        );
+                        (vals, reqs)
+                    } else {
+                        let wait = self
+                            .one_val_bytes_multi_indices_start::<OneSidedMemoryRegion<u8>>(
+                                byte_array.clone(),
+                                &operand,
+                                tail,
+                                ArrayOpCmd::Load,
+                                BatchReturnType::Vals,
+                                self.batch_index_size(),
+                            );
+                        let vals = self.copy_local_run(&indices, &set, i_len);
+                        (vals, wait())
+                    };
                     // the tail's result positions count from its first index, which is position `k` of the batch
                     for (_, pos) in reqs.iter_mut() {
                         for p in pos.iter_mut() {
@@ -531,43 +499,14 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         self.initiate_batch_load_inner(indices, i_len, byte_array)
     }
 
-    // The O(1) test for "global index (of this, possibly sub-, array) is stored on this PE" and its offset into
-    // `local_data()`, built from the general `pe_and_offset_for_global_index` at the first local index; `None` when
-    // this PE holds no element of the array. Block: the local indices are the contiguous range `[lo, lo + n)` and the
-    // offset grows by one per index. Cyclic: they are `lo, lo + num_pes, ...` below the length (`lo < num_pes`), and
-    // the offset grows by one per step. Debug builds check every answer against the general function.
-    fn local_index_test(&self) -> Option<LocalIndexTest> {
-        let my_pe = self.inner.data.my_pe;
-        let n = self.num_elems_local();
-        if n == 0 {
-            return None;
-        }
-        let lo = self.first_global_index_for_pe(my_pe)?;
-        let (pe, off0) = self.pe_and_offset_for_global_index(lo)?;
-        if pe != my_pe {
-            return None;
-        }
-        let num_pes = self.inner.data.num_pes;
-        Some(match self.inner.distribution {
-            Distribution::Block => LocalIndexTest::Block { lo, n, off0 },
-            Distribution::Cyclic => LocalIndexTest::Cyclic {
-                lo,
-                len: self.inner.size,
-                num_pes,
-                shift: num_pes.is_power_of_two().then(|| num_pes.trailing_zeros()),
-                off0,
-            },
-        })
-    }
-
     // Where the leading run of local indices ends: `None` if every index is local, else (run length, chunk, index in
     // chunk) of the first index that is not. Index chunks given as an array's local data are copied into a `Vec`
     // first (the AM path copies them the same way, with `to_vec`, before it reads them), so the AM path sees the same
-    // indices.
+    // indices. Debug builds check the set against `pe_and_offset_for_global_index` on every index of the batch.
     fn local_run_end(
         &self,
         indices: &mut [OpInputEnum<'_, usize>],
-        test: &LocalIndexTest,
+        set: &LocalIndexSet,
     ) -> Option<(usize, usize, usize)> {
         let mut k = 0;
         for (c, chunk) in indices.iter_mut().enumerate() {
@@ -579,7 +518,15 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
                 *chunk = OpInputEnum::Vec(owned.to_vec());
             }
             let idxs = chunk_indices(chunk);
-            if let Some(o) = idxs.iter().position(|&idx| test.offset(idx).is_none()) {
+            #[cfg(debug_assertions)]
+            for &i in idxs {
+                let want = match self.pe_and_offset_for_global_index(i) {
+                    Some((pe, o)) if pe == self.inner.data.my_pe => Some(o),
+                    _ => None,
+                };
+                debug_assert_eq!(set.local_offset(i), want, "LocalIndexSet {set:?} index {i}");
+            }
+            if let Some(o) = set.first_non_local(idxs) {
                 return Some((k + o, c, o));
             }
             k += idxs.len();
@@ -592,26 +539,16 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
     fn copy_local_run(
         &self,
         indices: &[OpInputEnum<'_, usize>],
-        test: &LocalIndexTest,
+        set: &LocalIndexSet,
         i_len: usize,
     ) -> Vec<MaybeUninit<T>> {
         // SAFETY: the same unsynchronized read of this PE's local elements that the op AM for an UnsafeArray or a
         // ReadOnlyArray does (`local_data().local_load`): for an UnsafeArray the caller of the unsafe `batch_load`
         // guarantees no conflicting writes, and a ReadOnlyArray is never written. The slice is dropped before return.
         let local = unsafe { self.local_data() };
-        let my_pe = self.inner.data.my_pe;
         let mut vals: Vec<MaybeUninit<T>> = Vec::with_capacity(i_len);
         for chunk in indices {
-            vals.extend(chunk_indices(chunk).iter().map(|&idx| {
-                let off = test.offset(idx);
-                debug_assert_eq!(
-                    off,
-                    self.pe_and_offset_for_global_index(idx)
-                        .and_then(|(pe, off)| (pe == my_pe).then_some(off)),
-                    "LI-07 local index test disagrees at index {idx}"
-                );
-                MaybeUninit::new(local[off.expect("found local by local_run_end")])
-            }));
+            set.copy_local(chunk_indices(chunk), local, &mut vals);
         }
         vals
     }
@@ -3084,4 +3021,361 @@ impl<T: ElementCompareEqOps + 'static> UnsafeCompareExchangeOps<T> for UnsafeArr
 impl<T: ElementComparePartialEqOps + 'static> UnsafeCompareExchangeEpsilonOps<T>
     for UnsafeArray<T>
 {
+}
+
+/// The (sub-)array indices stored on this PE, in a form that is cheap to test (LI-07-PERF1), and the offset of each
+/// in this PE's local data. It gives the same answer as `pe_and_offset_for_global_index` (the PE is this PE, and the
+/// same offset) for every index:
+/// - Block: the indices on a PE are the contiguous range `[lo, lo + n)` with `lo = start_index_for_pe(pe)` and
+///   `n = num_elems_pe(pe)`, and the offset of `i` is `i - lo` (on the PE where a sub-array starts, `lo` is 0 and the
+///   offset is the index itself, as in `pe_sub_offset_for_dist_index`).
+/// - Cyclic: `i < size` is on PE `(i + offset) % num_pes`, so on this PE when `i % num_pes == residue` with
+///   `residue = (my_pe - offset) mod num_pes`, and its offset is `i / num_pes` (the formula of
+///   `pe_sub_offset_for_dist_index` and, with `offset == 0`, of `full_pe_and_offset_for_global_index`).
+#[derive(Clone, Copy, Debug)]
+enum LocalIndexSet {
+    Block {
+        lo: usize,
+        n: usize,
+    },
+    Cyclic {
+        size: usize,
+        residue: usize,
+        div: CyclicDiv,
+    },
+}
+
+/// Division by the PE count for the Cyclic check and offset, without a hardware divide per index where possible.
+#[derive(Clone, Copy, Debug)]
+enum CyclicDiv {
+    /// `num_pes` is a power of two (including 1): a shift and a mask.
+    Pow2 { shift: u32, mask: usize },
+    /// `num_pes >= 3` and every valid index fits in a `u32`: Lemire's direct remainder and quotient.
+    U32(FastDivU32),
+    /// Anything else: the plain operators.
+    Plain(usize),
+}
+
+impl CyclicDiv {
+    fn new(num_pes: usize, size: usize) -> Self {
+        if num_pes.is_power_of_two() {
+            CyclicDiv::Pow2 {
+                shift: num_pes.trailing_zeros(),
+                mask: num_pes - 1,
+            }
+        } else if let (Ok(d), true) = (u32::try_from(num_pes), size <= 1usize << 32) {
+            CyclicDiv::U32(FastDivU32::new(d))
+        } else {
+            CyclicDiv::Plain(num_pes)
+        }
+    }
+}
+
+/// `a / d` and `a % d` for `u32` operands and a fixed divisor `d >= 2`, by multiplication (D. Lemire, O. Kaser and
+/// N. Kurz, "Faster remainder by direct computation", 2019): with `m = floor((2^64 - 1) / d) + 1`, `a / d` is the high
+/// 64 bits of `m * a` and `a % d` is the high 64 bits of `(m * a mod 2^64) * d`, exactly, for every `u32` `a`.
+#[derive(Clone, Copy, Debug)]
+struct FastDivU32 {
+    m: u64,
+    d: u64,
+}
+
+impl FastDivU32 {
+    fn new(d: u32) -> Self {
+        debug_assert!(d >= 2);
+        FastDivU32 {
+            m: (u64::MAX / u64::from(d)) + 1,
+            d: u64::from(d),
+        }
+    }
+    #[inline(always)]
+    fn rem(self, a: u32) -> u32 {
+        let low = self.m.wrapping_mul(u64::from(a));
+        high_u32((u128::from(low) * u128::from(self.d)) >> 64)
+    }
+    #[inline(always)]
+    fn div(self, a: u32) -> u32 {
+        high_u32((u128::from(self.m) * u128::from(a)) >> 64)
+    }
+}
+
+// The value of `x`, which the caller knows is below 2^32 (a remainder below `d` or a quotient at most `a`).
+#[inline(always)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "callers pass a value below 2^32, so the cast is exact"
+)]
+fn high_u32(x: u128) -> u32 {
+    x as u32
+}
+
+// `i` as a `u32`, for an index the caller has bounds-checked against a length of at most 2^32 (the `CyclicDiv::U32`
+// case); for an out-of-bounds `i` the result is unused.
+#[inline(always)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "used only for indices below a length of at most 2^32, where the cast is exact"
+)]
+fn low_u32(i: usize) -> u32 {
+    i as u32
+}
+
+// Indices are checked in blocks of this many with no early exit inside a block (so the compiler can vectorize the
+// Block and power-of-two Cyclic checks), and an early exit between blocks (so an early remote index ends the local
+// run at once). Also the shortest local run that is copied while the rest of the batch packs (LI07-COMBINE1).
+const LOCAL_CHECK_BLOCK: usize = 1024;
+
+impl LocalIndexSet {
+    fn new(inner: &crate::array::r#unsafe::private::UnsafeArrayInner) -> Self {
+        let my_pe = inner.data.my_pe;
+        match inner.distribution {
+            crate::array::Distribution::Block => match inner.start_index_for_pe(my_pe) {
+                Some(lo) => LocalIndexSet::Block {
+                    lo,
+                    n: inner.num_elems_pe(my_pe),
+                },
+                None => LocalIndexSet::Block { lo: 0, n: 0 },
+            },
+            crate::array::Distribution::Cyclic => {
+                let num_pes = inner.data.num_pes;
+                LocalIndexSet::Cyclic {
+                    size: inner.size,
+                    residue: (my_pe + num_pes - inner.offset % num_pes) % num_pes,
+                    div: CyclicDiv::new(num_pes, inner.size),
+                }
+            }
+        }
+    }
+
+    // Whether every index in `idxs` is stored on this PE (and is in bounds).
+    #[cfg(any(test, debug_assertions))]
+    fn all_local(&self, idxs: &[usize]) -> bool {
+        self.first_non_local(idxs).is_none()
+    }
+
+    // The position in `idxs` of the first index that is not stored on this PE (remote or out of bounds), if any.
+    fn first_non_local(&self, idxs: &[usize]) -> Option<usize> {
+        // The Block and power-of-two Cyclic checks OR together a word per index that is non-zero exactly when the
+        // index is not local, using only 64-bit subtract, and, or and not (which baseline x86-64 SSE2 vectorizes; a
+        // 64-bit compare does not). For `x, y < 2^63`, the top bit of `x - y` (wrapping) is set exactly when `x < y`,
+        // and an index with its top bit set is never local here (these forms are used only when every local index is
+        // below `2^63`), so: `i` is in `[lo, hi)` iff `TOP & (i | (i - lo) | !(i - hi))` is zero.
+        const TOP: usize = 1 << (usize::BITS - 1);
+        match *self {
+            LocalIndexSet::Block { lo, n } => {
+                let hi = lo + n;
+                if hi <= TOP {
+                    first_failing(idxs, |i| {
+                        TOP & (i | i.wrapping_sub(lo) | !i.wrapping_sub(hi))
+                    })
+                } else {
+                    first_failing(idxs, |i| usize::from(i.wrapping_sub(lo) >= n))
+                }
+            }
+            LocalIndexSet::Cyclic { size, residue, div } => match div {
+                // the bound in the top bit, the residue mismatch (below `mask + 1 <= size`) in the low bits
+                CyclicDiv::Pow2 { mask, .. } if size <= TOP => first_failing(idxs, |i| {
+                    (TOP & (i | !i.wrapping_sub(size))) | ((i & mask) ^ residue)
+                }),
+                CyclicDiv::Pow2 { mask, .. } => {
+                    first_failing(idxs, |i| usize::from(!((i < size) & (i & mask == residue))))
+                }
+                CyclicDiv::U32(f) => {
+                    // `residue < num_pes <= u32::MAX`; `i < size <= 2^32` wherever the remainder decides
+                    let r = low_u32(residue);
+                    first_failing(idxs, |i| {
+                        usize::from(!((i < size) & (f.rem(low_u32(i)) == r)))
+                    })
+                }
+                CyclicDiv::Plain(num_pes) => first_failing(idxs, |i| {
+                    usize::from(!((i < size) & (i % num_pes == residue)))
+                }),
+            },
+        }
+    }
+
+    // The offset of index `i` in this PE's local data if it is stored here (debug cross-check only).
+    #[cfg(debug_assertions)]
+    fn local_offset(&self, i: usize) -> Option<usize> {
+        if !self.all_local(std::slice::from_ref(&i)) {
+            return None;
+        }
+        Some(match *self {
+            LocalIndexSet::Block { lo, .. } => i - lo,
+            LocalIndexSet::Cyclic { div, .. } => match div {
+                CyclicDiv::Pow2 { shift, .. } => i >> shift,
+                CyclicDiv::U32(f) => f.div(low_u32(i)) as usize,
+                CyclicDiv::Plain(num_pes) => i / num_pes,
+            },
+        })
+    }
+
+    // Appends the local values at `idxs`, which `first_non_local` found local, to `out`.
+    fn copy_local<T: Copy>(&self, idxs: &[usize], local: &[T], out: &mut Vec<MaybeUninit<T>>) {
+        match *self {
+            LocalIndexSet::Block { lo, .. } => {
+                out.extend(idxs.iter().map(|&i| MaybeUninit::new(local[i - lo])))
+            }
+            LocalIndexSet::Cyclic { div, .. } => match div {
+                CyclicDiv::Pow2 { shift, .. } => {
+                    out.extend(idxs.iter().map(|&i| MaybeUninit::new(local[i >> shift])))
+                }
+                CyclicDiv::U32(f) => out.extend(
+                    idxs.iter()
+                        .map(|&i| MaybeUninit::new(local[f.div(low_u32(i)) as usize])),
+                ),
+                CyclicDiv::Plain(num_pes) => {
+                    out.extend(idxs.iter().map(|&i| MaybeUninit::new(local[i / num_pes])))
+                }
+            },
+        }
+    }
+}
+
+// The position of the first index whose `not_local(i)` is non-zero: OR-reduced per block (vectorizable), with an
+// early exit between blocks and a scalar scan only inside the first block that fails.
+#[inline(always)]
+fn first_failing(idxs: &[usize], not_local: impl Fn(usize) -> usize) -> Option<usize> {
+    for (b, blk) in idxs.chunks(LOCAL_CHECK_BLOCK).enumerate() {
+        if blk.iter().fold(0, |acc, &i| acc | not_local(i)) != 0 {
+            // the block holds a failing index, so `position` finds it (0 would only send more of the batch to the AM path)
+            return Some(
+                b * LOCAL_CHECK_BLOCK + blk.iter().position(|&i| not_local(i) != 0).unwrap_or(0),
+            );
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod local_index_set_tests {
+    use super::{CyclicDiv, FastDivU32, LocalIndexSet};
+
+    // The OR-of-sign-bits forms of `all_local` agree with the plain predicates, including indices with the top bit
+    // set, `usize::MAX`, empty ranges, and ranges ending at or past `2^63`.
+    #[test]
+    fn all_local_bit_forms_match_predicates() {
+        const TOP: usize = 1 << (usize::BITS - 1);
+        let mut probes: Vec<usize> = (0..200).collect();
+        for c in [
+            TOP - 3,
+            TOP - 2,
+            TOP - 1,
+            TOP,
+            TOP + 1,
+            usize::MAX - 1,
+            usize::MAX,
+        ] {
+            probes.push(c);
+        }
+        for lo in [0, 1, 7, 64, 100, TOP - 5, TOP - 1, TOP, usize::MAX - 2] {
+            for n in [0, 1, 2, 5, 50, 3] {
+                let Some(hi) = lo.checked_add(n) else {
+                    continue;
+                };
+                let set = LocalIndexSet::Block { lo, n };
+                let mut ps = probes.clone();
+                ps.extend([
+                    lo.wrapping_sub(1),
+                    lo,
+                    lo + n / 2,
+                    hi.wrapping_sub(1),
+                    hi,
+                    hi.wrapping_add(1),
+                ]);
+                for &i in &ps {
+                    let want = lo <= i && i < hi;
+                    assert_eq!(set.all_local(&[i]), want, "Block lo={lo} n={n} i={i}");
+                }
+                assert_eq!(set.all_local(&ps), ps.iter().all(|&i| lo <= i && i < hi));
+            }
+        }
+        for np in [1usize, 2, 4, 32, 64] {
+            for size in [
+                0,
+                1,
+                3,
+                31,
+                32,
+                33,
+                100,
+                1000,
+                TOP - 1,
+                TOP,
+                TOP + 1,
+                usize::MAX,
+            ] {
+                for residue in [0, np / 2, np - 1] {
+                    let set = LocalIndexSet::Cyclic {
+                        size,
+                        residue,
+                        div: CyclicDiv::new(np, size),
+                    };
+                    let mut ps = probes.clone();
+                    ps.extend([size.wrapping_sub(1), size, size.wrapping_add(1)]);
+                    for &i in &ps {
+                        let want = i < size && i % np == residue;
+                        assert_eq!(
+                            set.all_local(&[i]),
+                            want,
+                            "Cyclic np={np} size={size} r={residue} i={i}"
+                        );
+                    }
+                }
+            }
+        }
+        // a long batch: one remote index at the start, the middle or the end of 5000 local ones
+        let set = LocalIndexSet::Block { lo: 1000, n: 6000 };
+        let local: Vec<usize> = (1000..6000).collect();
+        assert!(set.all_local(&local));
+        for pos in [0, 2500, 4999] {
+            let mut v = local.clone();
+            v[pos] = 999;
+            assert!(!set.all_local(&v), "remote at {pos}");
+            v[pos] = 7000;
+            assert!(!set.all_local(&v), "remote at {pos}");
+        }
+    }
+
+    #[test]
+    fn fast_div_u32_matches_operators() {
+        let mut divisors: Vec<u32> = (2..300).collect();
+        divisors.extend([
+            641,
+            1000,
+            6700417,
+            (1 << 16) - 1,
+            (1 << 16) + 1,
+            (1 << 31) - 1,
+            1 << 31,
+            (1 << 31) + 1,
+            u32::MAX - 1,
+            u32::MAX,
+        ]);
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+        for &d in &divisors {
+            let f = FastDivU32::new(d);
+            let check = |a: u32| {
+                assert_eq!(f.rem(a), a % d, "{a} % {d}");
+                assert_eq!(f.div(a), a / d, "{a} / {d}");
+            };
+            for a in (0..2000).chain([d - 1, d, d.wrapping_add(1), u32::MAX - 1, u32::MAX]) {
+                check(a);
+            }
+            for k in [1u64, 2, 3, 1000, 65537] {
+                let base = u64::from(d) * k;
+                for a in [base.wrapping_sub(1), base, base + 1] {
+                    if let Ok(a) = u32::try_from(a) {
+                        check(a);
+                    }
+                }
+            }
+            for _ in 0..2000 {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                check(u32::try_from(x >> 32).unwrap());
+            }
+        }
+    }
 }

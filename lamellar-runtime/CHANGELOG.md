@@ -139,9 +139,11 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
   to copy a per-PE table of remote regions, several times per message: about 1 µs per PE per round trip. They now
   share one table. A single-target 8 B AM now takes about 25 µs at 2 to 64 PEs on 2 nodes (before: 29 µs at 2 PEs,
   88 µs at 64 PEs) and about 32 µs at 512 PEs (before: about 570 µs) (AM-LAT-LF1).
-- **Local `batch_load` is about 2.5x faster.** On an `UnsafeArray` or `ReadOnlyArray`, when every index is local, the
-  values are copied directly instead of going through active messages to the calling PE: 100k indices take about
-  0.4 ms instead of 1.0 ms (LI-07).
+- **`batch_load` reads local elements directly.** On an `UnsafeArray` or `ReadOnlyArray`, the leading run of indices
+  stored on the calling PE is copied straight from the local data, after a vectorized per-distribution locality
+  check, and only the rest of the batch goes through active messages. 100k local indices take about 0.1 ms instead of
+  1.0-1.3 ms. With one remote index at the end they take about 0.16 ms instead of 1.0-1.3 ms. Batches that start with a
+  remote index are unchanged (LI-07, LI-07-PERF1, LI07-COMBINE1).
 - **Darc state waits send finished counts only when there are some.** `wait_on_state` no longer swaps every PE's
   count and clones the team Darc on every spin; no measurable change in the Darc benchmarks (P4, DARC-REVIEW1).
 - **The command-queue checksum costs about 3-4.5% at 4 KB.** 4 KB AMs on the `put` and `puteager` queues take about
@@ -157,9 +159,6 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
   failure would leave that PE's fences out of step with the others (PMI-FENCE-DESYNC1).
 - On the `ucx-basic` backend, a flush that completes with an error is still reported as success (F4). The `ucx`
   backend is fixed.
-- A local `batch_load` that ends with one remote index checks every index before it falls back to the active-message
-  path, so 100k local indices plus a final remote one take 31-40% longer than before. An early remote index is not
-  affected (LI-07-PERF1, under review).
 - One PE per core (64 PEs x 1 thread per node) is untested and not recommended. Use about 16 PEs x 4 threads per
   node (PE-LAYOUT2).
 - Inside this repository, the runtime builds the `pmi`, ROFI, libfabric and UCX sys crates from the checkout
