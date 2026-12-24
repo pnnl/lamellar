@@ -209,8 +209,7 @@ First release.
 - `dense`: `matrixmultiply` is required as `0.3.11` (any compatible 0.3 release) instead of exactly `=0.3.11`; the
   GEMM kernel identifier in the eigensolver and optimiser checkpoint identities is now a fingerprint of the kernel's
   result bits on the machine (`matrixmultiply-0.3-noavx512-<16 hex digits>`), so a resume built with a kernel that
-  gives other bits is refused. Checkpoints written with the old `matrixmultiply-0.3.11-noavx512` identifier are refused
-  too. The exact pinned set is at the tag `solvers/pinned-dependencies-bit-identical`.
+  gives other bits is refused. The exact pinned set is at the tag `solvers/pinned-dependencies-bit-identical`.
 
 ### API normalization (breaking, relative to the pre-release snapshots)
 
