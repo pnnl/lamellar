@@ -9,6 +9,7 @@
 [![License: BSD](https://img.shields.io/badge/license-BSD-blue.svg)](LICENSE)
 [![MSRV 1.100](https://img.shields.io/badge/rustc-1.100%2B-orange.svg)](rust-toolchain.toml)
 
+[Website](https://pnnl.github.io/lamellar/) ·
 [Documentation](https://docs.rs/lamellar) ·
 [Runtime guide](lamellar-runtime/README.md) ·
 [Backends and performance](lamellar-runtime/docs/rofi-and-libfabric.md) ·

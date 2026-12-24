@@ -1,0 +1,5 @@
+# Only for previewing the site locally; GitHub Pages builds it with the same gem set.
+#   bundle install && bundle exec jekyll serve --baseurl /lamellar
+source "https://rubygems.org"
+gem "github-pages", group: :jekyll_plugins
+gem "webrick"
