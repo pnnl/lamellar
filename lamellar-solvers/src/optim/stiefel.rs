@@ -1280,7 +1280,7 @@ impl<S: Scalar> StiefelProduct<S> {
             ),
             ("s2_factors".into(), f.join(",")),
             ("s2_slot_rows".into(), SLOT_ROWS.to_string()),
-            ("s2_kernel".into(), crate::dense::gemm::KERNEL_ID.into()),
+            ("s2_kernel".into(), crate::dense::gemm::kernel_id().into()),
         ]
     }
 }
@@ -1393,5 +1393,48 @@ mod tests {
             dphi_case::<f64>(kind);
             dphi_case::<c64>(kind);
         }
+    }
+
+    /// The GEMM kernel fingerprint is in the identity, and a checkpoint written under another kernel id is refused.
+    #[test]
+    fn other_kernel_id_is_refused() {
+        use crate::checkpoint::{BlockResume, CheckpointConfig, Checkpointer, CkptError};
+        let m = StiefelProduct::<f64>::serial(vec![Factor::new(6, 2)]).unwrap();
+        let id = m.identity_entries();
+        let kernel = id.iter().find(|(k, _)| k == "s2_kernel").map(|(_, v)| v);
+        assert_eq!(
+            kernel.map(String::as_str),
+            Some(crate::dense::gemm::kernel_id())
+        );
+        let tamper = |mut id: Vec<(String, String)>| {
+            for (k, v) in id.iter_mut() {
+                if k == "s2_kernel" {
+                    *v = "matrixmultiply-0.3-noavx512-0000000000000000".into();
+                }
+            }
+            id
+        };
+        let d = std::env::temp_dir().join(format!("ls-s2-kernel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let cfg = || CheckpointConfig::new(&d, 7).with_sync(false);
+        let c = &mut SerialComm;
+        let data = [1.0f64, 2.0, 3.0];
+        let mut out = [0.0f64; 3];
+        let mut ck = Checkpointer::with_identity(c, cfg(), 0, 3, 3, tamper(id.clone())).unwrap();
+        ck.write_blocks(c, &data, &[], None).unwrap();
+        let mut ck2 = Checkpointer::with_identity(c, cfg(), 0, 3, 3, id).unwrap();
+        assert!(matches!(
+            ck2.load_blocks(c, &mut out),
+            Err(CkptError::OptsMismatch)
+        ));
+        // the kernel id it was written with resumes
+        let mut ck3 =
+            Checkpointer::with_identity(c, cfg(), 0, 3, 3, tamper(m.identity_entries())).unwrap();
+        assert!(matches!(
+            ck3.load_blocks(c, &mut out),
+            Ok(BlockResume::Resumed { .. })
+        ));
+        assert_eq!(out, data);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }

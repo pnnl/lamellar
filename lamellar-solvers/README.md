@@ -211,12 +211,16 @@ blocks, power-of-two scaling, relative deflation, QL or QR per block from its sm
 fallback for `d <= 300`. Inputs are scaled by a power of two first, so subnormal and near-overflow inputs keep their
 result. Hermitian inputs are read from the lower triangle.
 
-All dense products of the eigensolvers and of `optim` go through one GEMM engine: the `matrixmultiply` 0.3.11
-microkernel (pinned, without its `threading` and `avx512` features), wrapped so that every element of `C` depends only
-on its row of `A`, its column of `B`, `k` and the kernel selected for the machine (one AVX2/FMA kernel on x86-64),
-not on the tiling, the call's shape or the thread. Complex products are four real products in a fixed order. Row
-bands run on the rayon pool with the same bits. The kernel identifier (`matrixmultiply-0.3.11-noavx512`) is
-recorded in the identity of eigensolver and optimiser checkpoints.
+All dense products of the eigensolvers and of `optim` go through one GEMM engine: the `matrixmultiply` 0.3
+microkernel (without its `threading` and `avx512` features), wrapped so that every element of `C` depends only on its
+row of `A`, its column of `B`, `k` and the kernel selected for the machine (one AVX2/FMA kernel on x86-64), not on
+the tiling, the call's shape or the thread. Complex products are four real products in a fixed order. Row bands run
+on the rayon pool with the same bits. The kernel identifier, `matrixmultiply-0.3-noavx512-` followed by a 16-digit
+hex fingerprint, is recorded in the identity of eigensolver and optimiser checkpoints. The fingerprint is a hash of
+the result bits of a small fixed product (with edge tiles and two k blocks) run once per process, so it changes with
+any `matrixmultiply` release or machine whose kernel gives other bits, and a checkpoint is then refused on resume
+instead of mixing kernels. The dependency set pinned exactly for the bit-identical validation is kept at the
+repository tag `solvers/pinned-dependencies-bit-identical`.
 
 ### Riemannian optimisation (`optim`)
 
@@ -269,7 +273,8 @@ Three tiers, stated per module in the rustdoc:
     matrices) and adds the chunk sums in chunk order, so threads never change the order;
   - every global reduction is `TeamComm`'s left fold in PE order, which is the same algorithm on every backend (the
     library does not use a backend's native all-reduce);
-  - the GEMM engine's bits do not depend on tiling or threads (above), and its kernel is pinned (`KERNEL_ID`);
+  - the GEMM engine's bits do not depend on tiling or threads (above), and its kernel's fingerprint is in the
+    checkpoint identity;
   - every control decision (step size, convergence, locking, restarts, errors) is made from reduced values that are
     bitwise identical on every PE, so all PEs take the same branches;
   - a resumed run starts from an exact checkpoint of the state, the cursor and the deterministic counters, at a

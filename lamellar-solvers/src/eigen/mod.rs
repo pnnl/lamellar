@@ -703,7 +703,10 @@ impl EigOpts {
             ("eig_kernel".into(), kernel),
             ("eig_tsqr".into(), format!("{}", self.tsqr.chunk_rows)),
             // the local dense kernels: their bits are part of the run's identity
-            ("eig_gemm".into(), crate::dense::gemm::KERNEL_ID.to_string()),
+            (
+                "eig_gemm".into(),
+                crate::dense::gemm::kernel_id().to_string(),
+            ),
         ]
     }
 }

@@ -201,11 +201,16 @@ First release.
   Wolfe searches, nonmonotone reference, approximate-Wolfe noise regime (`Stop::NoiseFloor`), gradient floor
   (`Stop::GradientFloor`), Newton-Schulz re-orthonormalisation, `Projected` / `Embedded` pairs, an f32 history, and
   `LbfgsCheckpoint` (x only with a recorded warm restart, or full for a bitwise resume). GEMM by `matrixmultiply`
-  0.3.11 (pinned).
+  0.3.
 - `comm`: `Comm::split` (provided; default `Unsupported`), implemented for `TeamComm` and `SerialComm`;
   `check_members`.
 - `checkpoint`: `write_blocks_multi` / `load_blocks_multi` (several slices per block) and
   `CheckpointConfig::with_verify` (re-read before the previous slot is removed).
+- `dense`: `matrixmultiply` is required as `0.3.11` (any compatible 0.3 release) instead of exactly `=0.3.11`; the
+  GEMM kernel identifier in the eigensolver and optimiser checkpoint identities is now a fingerprint of the kernel's
+  result bits on the machine (`matrixmultiply-0.3-noavx512-<16 hex digits>`), so a resume built with a kernel that
+  gives other bits is refused. Checkpoints written with the old `matrixmultiply-0.3.11-noavx512` identifier are refused
+  too. The exact pinned set is at the tag `solvers/pinned-dependencies-bit-identical`.
 
 ### API normalization (breaking, relative to the pre-release snapshots)
 

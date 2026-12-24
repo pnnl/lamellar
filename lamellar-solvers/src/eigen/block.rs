@@ -5,7 +5,7 @@
 //! row-wise operations give the same bits either way: each output element is one fixed expression.
 //!
 //! The dense products (Gram matrices per chunk, block products, rotations) run on the shared GEMM engine
-//! [`crate::dense::gemm`] (matrixmultiply, [`crate::dense::gemm::KERNEL_ID`]) when the column sets are contiguous,
+//! [`crate::dense::gemm`] (matrixmultiply, [`crate::dense::gemm::kernel_id`]) when the column sets are contiguous,
 //! which is every call of the solvers' hot paths; its per-element bits do not depend on the tiling, the row count
 //! or the threads. Other column sets use the scalar loops.
 
