@@ -9,6 +9,13 @@ API may still change, and it is not published (`publish = false`).
   Schrödinger and wave equations, non-homogeneous Dirichlet data, checkpoints that resume on another PE count or
   decomposition, geometric multigrid, and the 2-D Monge-Ampère equation (9-point and wide stencils, a BFO initial
   guess, a discrete convexity check and tabulated-data cases), with verified cases including Painlevé I.
+- **Changed results:** the Lanczos propagation and the GMRES / FGMRES solves inside lamellar-pde now use the SIMD
+  kernels of lamellar-solvers by default (`KrylovOpts::simd`, `LinearOpts::simd`, default true; see its
+  changelog). 3 of the 21 pde-dist digests change against the earlier kernels (`ckpt-final`, `painleve1-bvp`,
+  `tdse-lanczos`). Every check still passes: the dist-tests' PASS counts are unchanged, and so are the Painlevé I
+  oracle's 16 PASS / 22 INFO / 0 FAIL, with the same pole digest. Accuracy is never worse.
+  `LAMELLAR_SOLVERS_SIMD=off`, or `simd = false` in the options passed in, reproduces the earlier bits. The other
+  solves (CG, multigrid, time stepping) use the faster default kernels with the same bits.
 - Multigrid coarse levels: `mg::agglomerated_hierarchy` / `agglomerated_levels` agglomerate the coarse levels onto
   a sub-team, and then one PE, once a level would have fewer than 8³ points per PE (`Agglomeration`: `min_local`
   512, `target_local` 512), coarsen serially to the end and solve the coarsest grid with a dense LU

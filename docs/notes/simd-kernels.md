@@ -65,17 +65,21 @@ The SIMD reductions change the summation order, but to a **fixed** order that do
   norms were 5-10x more accurate (16 partial sums instead of one chain).
 
 On the same nodes, the SIMD reductions are a further 1.2-1.5x faster than step 1 at memory-bound sizes, and
-more in cache. End to end, the Krylov propagation with AVX2 and FMA took roughly 0.64-0.79x of the time before
-step 1, and GMRES with AVX2 roughly 0.5-0.7x.
+more in cache. End to end, the Krylov propagation with AVX2 and FMA took 0.64-0.79x of the time before
+step 1, and GMRES with AVX2 0.51-0.68x (one node, 16 PEs x 4 threads, 2^19 to 2^23 elements per PE; 0.70x and
+0.60x at 32 PEs on two nodes).
 
 ## Defaults in 0.9.2
 
-- Each solver has a `simd` option, **on by default**. The Krylov propagators use the AVX2 + FMA sums; GMRES
-  uses the AVX2 sums without FMA.
+- The Krylov propagator and GMRES / FGMRES have a `simd` option, **on by default**. The Krylov propagator uses the
+  AVX2 + FMA sums; GMRES uses the AVX2 sums without FMA. The other solvers use the default kernels.
 - `simd = false` gives the step 1 kernels: bitwise the results of the non-SIMD code.
-- On a CPU without AVX2 (or without FMA, for the FMA sums), the solver runs the safe model of the same sums: the
-  same bits, slower, with one warning per process. On x86-64 without hardware FMA the FMA model is several
-  times slower than `simd = false`, so set the option to false on such machines.
+- On a CPU without AVX2 (or without FMA, for the Krylov propagator), and on targets other than x86-64, `simd = true`
+  falls back to `simd = false`: the step 1 kernels, with their bits and speed. Rank 0 prints one warning per job,
+  which `LAMELLAR_SOLVERS_SIMD_WARNING=0` silences, and the solver statistics record `off`.
+- The safe models of the lane sums (`lanes`, `lanes-fma`) give the bits of the AVX2 code on any CPU, but more
+  slowly. They run only when `LAMELLAR_SOLVERS_SIMD` names them, for example to reproduce the SIMD results on
+  another machine.
 - The environment variable `LAMELLAR_SOLVERS_SIMD` (`off`, `lanes`, `avx2`, `lanes-fma`, `avx2-fma`)
   overrides the option for every solver in the process.
 

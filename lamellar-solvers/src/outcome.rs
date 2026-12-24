@@ -52,3 +52,56 @@ impl<C, K> Start<C, K> {
         Self { cursor, counts }
     }
 }
+
+/// The local reduction kernels a solver ran with (`stats.kernels` of the Krylov propagator and GMRES; the
+/// `simd` options select them, the environment variable `LAMELLAR_SOLVERS_SIMD` overrides). Each variant gives
+/// deterministic results; the variants give different bits from each other, except that `Lanes` equals `Avx2` and
+/// `LanesFma` equals `Avx2Fma` bit for bit (the portable model and the AVX2 code compute the same sums).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum KernelVariant {
+    /// The default kernels: every chunk summed in element order (`simd = false`, and `simd = true` on a CPU without
+    /// the AVX2 code; the bits of the earlier kernels).
+    #[default]
+    Off,
+    /// Fixed SIMD lane order, multiply then add, portable model (only by `LAMELLAR_SOLVERS_SIMD=lanes`).
+    Lanes,
+    /// Fixed SIMD lane order, fused multiply-adds, portable model (`mul_add`; only by
+    /// `LAMELLAR_SOLVERS_SIMD=lanes-fma`).
+    LanesFma,
+    /// Fixed SIMD lane order, multiply then add, AVX2 code.
+    Avx2,
+    /// Fixed SIMD lane order, fused multiply-adds, AVX2 + FMA code.
+    Avx2Fma,
+}
+
+impl KernelVariant {
+    /// The name, as `LAMELLAR_SOLVERS_SIMD` spells it: `off`, `lanes`, `lanes-fma`, `avx2`, `avx2-fma`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Lanes => "lanes",
+            Self::LanesFma => "lanes-fma",
+            Self::Avx2 => "avx2",
+            Self::Avx2Fma => "avx2-fma",
+        }
+    }
+
+    pub(crate) fn of(sel: Option<crate::kernels::lanes::Sel>) -> Self {
+        match sel {
+            None => Self::Off,
+            Some(s) => match (s.fma, s.accel) {
+                (false, false) => Self::Lanes,
+                (true, false) => Self::LanesFma,
+                (false, true) => Self::Avx2,
+                (true, true) => Self::Avx2Fma,
+            },
+        }
+    }
+}
+
+impl std::fmt::Display for KernelVariant {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}

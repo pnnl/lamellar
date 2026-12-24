@@ -4,8 +4,9 @@
 use super::{ApplyError, LinearError, LinearFailure, LinearOperator, Preconditioner};
 use crate::comm::Comm;
 use crate::error::{SolverError, agree, fallible};
-use crate::kernels::{Host, Kernels};
+use crate::kernels::{Host, HostWith, Kernels};
 use crate::layout::agree_entry;
+use crate::outcome::KernelVariant;
 use crate::outcome::Outcome;
 use crate::scalar::Scalar;
 use std::convert::Infallible;
@@ -71,6 +72,16 @@ pub struct LinearOpts {
     pub true_residual_every: u64,
     /// use the rayon pool for the local kernels (never changes results). Off by default; enable inside `pool.install` (see `TsqrOpts::par`).
     pub par: bool,
+    /// GMRES and FGMRES: SIMD kernels (default true). The local dot products and norms are summed in a fixed SIMD
+    /// lane order without fused multiply-adds ([`KernelVariant::Avx2`]: AVX2 code, detected at run time).
+    /// Deterministic (independent of the thread count, `par` and the machine) and at least as accurate as with
+    /// `false`, but not bitwise those of `false`. `false` gives the default kernels, bitwise the results of the
+    /// earlier kernels. On a CPU without AVX2, and on targets other than x86_64, `true` falls back to `false` (the
+    /// default kernels, [`KernelVariant::Off`]; one warning per job). CG, COCG and BiCGSTAB ignore it (default
+    /// kernels). The environment variable `LAMELLAR_SOLVERS_SIMD` (`off`, `lanes`, `avx2`, `lanes-fma`, `avx2-fma`)
+    /// overrides it for every solver; `lanes` selects the portable model of the same sums on any CPU (the bits of
+    /// `avx2`, slower). See [`gmres_kernel_variant`](Self::gmres_kernel_variant).
+    pub simd: bool,
 }
 
 impl Default for LinearOpts {
@@ -84,6 +95,7 @@ impl Default for LinearOpts {
             cg: CgVariant::Classic,
             true_residual_every: 0,
             par: false,
+            simd: true,
         }
     }
 }
@@ -140,6 +152,18 @@ impl LinearOpts {
         self.par = v;
         self
     }
+    /// Set [`Self::simd`].
+    #[must_use]
+    pub fn with_simd(mut self, v: bool) -> Self {
+        self.simd = v;
+        self
+    }
+    /// The kernels GMRES and FGMRES use with these options in this process: `LAMELLAR_SOLVERS_SIMD` when set, else
+    /// [`Self::simd`] (`avx2`, or `off` without AVX2), else `off`. CG, COCG and BiCGSTAB use
+    /// `LAMELLAR_SOLVERS_SIMD` when set, else `off`.
+    pub fn gmres_kernel_variant(&self) -> KernelVariant {
+        KernelVariant::of(crate::kernels::lanes::resolve(self.simd, false, false))
+    }
     /// Check the options (local).
     pub fn validate(&self) -> Result<(), &'static str> {
         if !(self.rtol.is_finite() && self.rtol >= 0.0 && self.atol.is_finite() && self.atol >= 0.0)
@@ -175,6 +199,8 @@ pub struct LinearStats {
     pub counts: LinearCounts,
     /// this PE's seconds (informational)
     pub timings: LinearTimings,
+    /// the local kernels of the solve ([`LinearOpts::simd`])
+    pub kernels: KernelVariant,
 }
 
 /// Deterministic counters of a solve.
@@ -274,11 +300,21 @@ impl<S: Scalar> LinearSolver<S> {
     {
         let t0 = Instant::now();
         let mut ws = std::mem::take(&mut self.ws);
-        let mut st = LinearStats::default();
+        let sel = match self.method {
+            Method::Gmres | Method::Fgmres => {
+                crate::kernels::lanes::resolve(self.opts.simd, false, comm.rank() == 0)
+            }
+            _ => crate::kernels::env_sel(),
+        };
+        let mut st = LinearStats {
+            kernels: KernelVariant::of(sel),
+            ..LinearStats::default()
+        };
         let r = {
             let mut cx = Ctx {
                 comm,
                 st: &mut st,
+                sel,
                 par: self.opts.par,
                 skip_a: !fallible::<A::Error>(),
                 skip_m: !fallible::<M::Error>(),
@@ -438,6 +474,8 @@ where
 pub(super) struct Ctx<'a, C: ?Sized> {
     pub(super) comm: &'a mut C,
     pub(super) st: &'a mut LinearStats,
+    /// the reduction kernels of GMRES / FGMRES
+    pub(super) sel: crate::kernels::Simd,
     pub(super) par: bool,
     pub(super) skip_a: bool,
     pub(super) skip_m: bool,
@@ -758,7 +796,7 @@ where
 {
     entry(cx, a, m, b, x, opts, Method::Gmres)?;
     let (n, par, mm) = (a.local_len(), cx.par, opts.restart);
-    let k = Host;
+    let k = HostWith(cx.sel);
     // V_0 .. V_m, z: the new direction is built and orthogonalized in V_{j+1} itself, and the correction V y is
     // summed in the first unused basis vector
     ensure_ws(ws, mm + 2, n);
@@ -1156,6 +1194,32 @@ mod tests {
                 if restart == 5 {
                     assert!(out.stats.counts.restarts > 0);
                 }
+                // `simd = false`: the default kernels, the same iterations, the same solution within rounding
+                let mut x0 = vec![0.0; n];
+                let o0 = gmres(
+                    &mut op,
+                    &mut m,
+                    &mut SerialComm,
+                    &b,
+                    &mut x0,
+                    &opts.clone().with_simd(false),
+                )
+                .unwrap();
+                assert_eq!(out.stats.kernels, opts.gmres_kernel_variant());
+                assert_eq!(
+                    o0.stats.kernels,
+                    opts.clone().with_simd(false).gmres_kernel_variant()
+                );
+                assert_eq!(o0.stats.counts.iters, out.stats.counts.iters);
+                let d = x
+                    .iter()
+                    .zip(&x0)
+                    .map(|(p, q)| (p - q).abs())
+                    .fold(0.0, f64::max);
+                assert!(
+                    d <= 2000.0 * 1e-11 * xn,
+                    "{orth:?} m={restart} simd vs off: {d:e}"
+                );
             }
         }
         // not converged: iteration limit

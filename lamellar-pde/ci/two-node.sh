@@ -23,7 +23,8 @@ for np in 2 $((2 * PPN)); do
   launch "$np" $((np / 2)) all "$WORK/ck-$BE-$np" > "$log" 2>&1
   rc=$?
   grep -E '^(PASS|FAIL) ' "$log"
-  grep '^DIGEST' "$log" | sort > "$WORK/digests-$BE-np$np.txt"
+  grep -E '^(DIGEST|CONFIG) ' "$log" | sort > "$WORK/digests-$BE-np$np.txt"
+  if grep -q '^CONFIG .*agreed=false' "$log"; then echo "FAIL all np=$np: the PEs run different kernels"; fail=1; fi
   passes=$(grep -c '^PASS ' "$log")
   if [ $rc -ne 0 ] || [ "$passes" -ne 10 ]; then echo "FAIL all np=$np rc=$rc passes=$passes"; fail=1; fi
   rm -rf "$WORK/ck-$BE-$np"

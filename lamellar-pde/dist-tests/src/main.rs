@@ -2046,6 +2046,24 @@ fn main() {
         }
     };
     let mut cx = Ctx { team, comm, me, np };
+    {
+        // the kernels of the Krylov propagator and GMRES (the default options; `LAMELLAR_SOLVERS_SIMD` overrides),
+        // checked to agree on every PE, so that every DIGEST line has its configuration
+        let kv = lamellar_solvers::krylov::KrylovOpts::new(30, 1e-10).kernel_variant();
+        let gv = lamellar_solvers::linear::LinearOpts::default().gmres_kernel_variant();
+        let code = |v: lamellar_solvers::outcome::KernelVariant| {
+            ["off", "lanes", "lanes-fma", "avx2", "avx2-fma"]
+                .iter()
+                .position(|n| *n == v.as_str())
+                .unwrap_or(9) as u64
+        };
+        let agreed =
+            lamellar_solvers::comm::check_agreement(&mut cx.comm, &[code(kv) * 16 + code(gv)])
+                .is_ok();
+        if me == 0 {
+            println!("CONFIG kernels krylov={kv} gmres={gv} agreed={agreed}");
+        }
+    }
     let (cmds, rest): (Vec<String>, Vec<String>) = match args.first().map(String::as_str) {
         None | Some("all") => (
             [

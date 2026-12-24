@@ -11,6 +11,51 @@ API may still change in 0.2.
   of the one core the world builder pins the main thread to (1.9-3.2x on dense kernels at 16 PEs per node). The
   README's new section on threads per PE states the rule and the recommended PE shapes.
 
+### Faster vector kernels
+
+- **The default local kernels of the Krylov, linear and time solvers (dot products, norms, `w -= sum_j c_j v_j`
+  combinations) are faster, with the same bits.** They run for every solver without a `simd` option and with
+  `simd = false`. They sweep up to four vectors per pass over each chunk
+  of 8192 elements and four chunks side by side for one-vector reductions; every partial sum keeps its order (the
+  differential tests compare every kernel bit for bit with the earlier code, special values included). Long vectors
+  in blocks are offset against each other to avoid address aliasing, and fewer than eight vectors that do not fit in
+  cache are swept one at a time as before. Measured on one node, 16 PEs x 4 threads, 10 interleaved runs per side:
+  Krylov propagation (complex, 30 basis vectors) 0.72-0.80x of the earlier time at 2^19 - 2^23 elements per PE and
+  just above, except 2^21 elements per PE (1.02x; the same with the earlier loop shapes, so not from the blocking);
+  GMRES (real, restart 30) 0.71-0.75x at 2^21 and 5% above each power of two, 0.96x and 0.88x at 2^22 and 2^23. With
+  these kernels all digests, oracle bits and two-node results are unchanged.
+- **Changed default: the Krylov propagator and GMRES sum their local dot products and norms in a fixed SIMD lane
+  order (`KrylovOpts::simd`, `LinearOpts::simd`, both new, default true). Their results change bitwise against the
+  earlier kernels; `simd = false` reproduces the earlier bits exactly.** The Krylov propagator uses fused
+  multiply-adds (`avx2-fma`), GMRES and FGMRES do not (`avx2`). The other solvers keep the default kernels.
+  - The CPU is checked at run time. Without AVX2 (or FMA, for the Krylov propagator), and on targets other than
+    x86_64, `simd = true` falls back to `simd = false`: the default kernels, with the earlier bits and their speed,
+    recorded as `off`, with one warning on rank 0 (`LAMELLAR_SOLVERS_SIMD_WARNING=0` silences it). The portable
+    models of the lane sums (`lanes`, `lanes-fma`: the bits of `avx2` and `avx2-fma` on any CPU, slower; on x86_64
+    `lanes-fma` ran 2.3-2.6x slower than the earlier kernels) run only when `LAMELLAR_SOLVERS_SIMD` names them.
+  - Accuracy is never worse than with the default kernels, measured against a double-double reference (norms are
+    5-10x more accurate). The iteration counts and the step sequences of the end-to-end runs and of the dist-tests
+    are unchanged. The solution vectors differ from the default kernels' by at most 6e-14 relative (Krylov) and
+    6e-16 (GMRES).
+  - Measured end to end against the earlier kernels (one node, 16 PEs x 4 threads, 10 interleaved runs per side):
+    Krylov propagation (complex, 30 basis vectors) 0.64-0.79x of the earlier time with `avx2-fma`, GMRES(30)
+    (real) 0.51-0.68x with `avx2`, at 2^19 - 2^23 elements per PE and 5% above each power of two. Against
+    `simd = false` (the faster default kernels) that is 0.86-0.93x and 0.72-0.93x. Every run had the same
+    iteration count with every variant.
+  - Digests: 4 of the 30 solvers-dist digests change by default (`ckpt-final`, `heat2d`, `heisenberg-14`,
+    `xx-chain`), and 3 of the 21 pde-dist digests. `LAMELLAR_SOLVERS_SIMD=off` gives the earlier digests exactly, at
+    1 node and on 2 nodes with UCX and libfabric. `lanes` equals `avx2` and `lanes-fma` equals `avx2-fma` on every
+    digest. The solver oracle suites pass in both modes with unchanged PASS / INFO / FAIL counts. Their bits are the
+    same, except the Painlevé I boundary-value digest at 4 PEs (GMRES inside), which is new for the default.
+  - `LAMELLAR_SOLVERS_SIMD` = `off` | `lanes` | `avx2` | `lanes-fma` | `avx2-fma` overrides the options for every
+    solver (for testing). Precedence: the environment variable, then the solver's option, then the default kernels.
+  - `KrylovStats::kernels` and `LinearStats::kernels` (new, `KernelVariant`) record the variant that ran, and
+    `KrylovOpts::kernel_variant` / `LinearOpts::gmres_kernel_variant` give it in advance. The dist-tests print a
+    `CONFIG kernels krylov=... gmres=...` line, which the two-node scripts keep in their digest files.
+  - The SIMD code is always built; the `simd-kernels` feature is gone. The AVX2 code is the crate's only `unsafe`:
+    one module, x86_64 only, every block with a SAFETY comment. Other architectures compile only the portable model
+    (`simd = true` means the default kernels there).
+
 ### Faster default all-reduce
 
 - **`TeamComm`'s default all-reduce changed; the results are bitwise the same.** `CommOpts::default()` (and so
