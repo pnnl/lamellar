@@ -117,6 +117,26 @@ Fixes (found in review and by the oracle and S1 runs before any release):
 
 First release.
 
+- `scalar`, `seed`: the sealed `Scalar` trait for `f64` and `c64`; counter-based SplitMix64 streams (uniform,
+  normal) that do not depend on the decomposition.
+- `linear`: `LinearOperator<S>` (with `apply_block`), `OpProps`, `Shifted`, the `Identity` and `Jacobi`
+  preconditioners, and the solvers CG (classic, and single-reduction Chronopoulos-Gear), COCG, GMRES (CGS2 or MGS,
+  right preconditioning), FGMRES(m) and BiCGSTAB, with collectively agreed errors.
+- `nonlinear`: inexact Newton-Krylov (`newton_krylov`) with Eisenstat-Walker forcing and its safeguards,
+  backtracking and nonmonotone line searches, Jacobian-free products, a caller-built preconditioner rebuilt every
+  `precond_lag` iterations and resumable runs; `continuation()` in a scalar parameter with a constant or secant
+  predictor and step control.
+- `time`: fixed-step integrators for `du/dt = F_E(t, u) + F_I(t, u)`: the resumable θ-method (its inner solver chosen
+  from the operator's properties), RK4, and leapfrog and Newmark for `u'' = -K u + f` (bitwise resume, energy
+  monitor); `time::compare` runs Crank-Nicolson and the Lanczos propagator side by side.
+- `eigen`: block eigensolvers for the lowest (or highest) eigenpairs and the numerical kernel of a Hermitian operator
+  or a pencil `A x = lambda B x` with `B` Hermitian positive (semi)definite: Chebyshev-filtered subspace iteration
+  (`Method::ChFsi`, which `Method::Auto` picks for standard problems), LOBPCG and thick-restart Lanczos, over `f64`
+  and `c64`. A pencil of two `CsrOperator`s whose `B` has small diagonal blocks is reduced to a standard problem
+  first. The caller states the residual tolerance, and returned pairs are verified with fresh products. Results are
+  bitwise the same across thread counts, backends and kill-and-resume (`solve_resumable`) at the same PE count.
+- `sparse`: `CsrMatrix` over small integers or field elements and (feature `lamellar`) its row distribution over a
+  team; compiled with the `modp` feature in 0.1.
 - `krylov`: Lanczos propagation (`Evolution::Unitary`, `Evolution::Diffusive`) with the leading-term error estimate
   (optionally guarded at `0.9 tau` and `0.75 tau`), bisection step control with a progress check, dense output,
   `Reorth::Full2` and `Reorth::Adaptive`, resumable runs (`evolve_resumable`, `Cursor`, `StepEnd`), statistics split
