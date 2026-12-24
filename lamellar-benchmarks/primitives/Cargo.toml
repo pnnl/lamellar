@@ -39,7 +39,7 @@ lamellar = { version = "0.9.1", features = [
     "enable-libfabric",
     "with-salloc",
     "runtime-warnings-panic",
-] } #lamellar = { path = "../../lamellar-runtime-junction", features = [
+] } #lamellar = { path = "../../lamellar-runtime-local", features = [
 rand = { version = "0.9.2", features = ["small_rng"] }
 
 # The crates below are published on crates.io, so the build uses those. To build them from this checkout

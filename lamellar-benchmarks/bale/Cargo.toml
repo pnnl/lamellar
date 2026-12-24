@@ -24,7 +24,7 @@ lamellar = { version = "0.9.1", features = [
     "enable-libfabric",
     "with-salloc",
     "runtime-warnings-panic",
-] } #lamellar = { path = "../../lamellar-runtime-junction", features = [
+] } #lamellar = { path = "../../lamellar-runtime-local", features = [
 clap = { version = "4.3.4", features = ["derive", "env"] }
 futures = "0.3"
 parking_lot = { version = "0.12" }
