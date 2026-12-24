@@ -184,14 +184,16 @@ umap-learn, use `--mode gs --rounds 4`.
 | Gaussian mixture, 1e5 points, 15 kNN trees, `--bridge inf` | 15 | 1, 16, 64 | 99,985/99,985 | identical (18) | bitwise |
 | same, `--bridge exact`, against an independent numpy reference | 15 | 1, 16, 64 | 99,999/99,999 | identical (18) | bitwise |
 | Gaussian mixture, 1e7 points (see below) | 15 | 16 | 9,999,999/9,999,999 | identical (2 clusters, 313,864 noise) | 1e7/1e7 bitwise |
+| Gaussian mixture, 1e8 points (see below) | 15 | 256 (16 nodes) | 99,999,999/99,999,999 | identical (4 clusters, 779,831 noise) | 1e8/1e8 bitwise |
 
 The MST weights are equal, with a relative difference of 0; for MNIST the weight is 88280158.88555908.
 
 With `--ties minmax`, MNIST gives ARI 0.999186 against fast_hdbscan (19 clusters against 18). Ties in the
 mutual-reachability weights make the MST non-unique, and only `--ties ref` reproduces fast_hdbscan's choice.
 
-At 1e8 points the result is so far checked only internally: the digests are identical at 2, 4, 8, 16 and 32 nodes
-on both backends. The comparison with fast_hdbscan at this size had not completed when this README was written.
+At 1e8 points the digests are also identical at 2, 4, 8, 16 and 32 nodes on both backends. At this size the
+comparison checks the MST edge sets and weights, the labels and the membership strengths array by array against
+fast_hdbscan's; it does not rerun fast_hdbscan's extraction on the lseda MST, which takes about an hour there.
 
 ## Initial performance
 
@@ -514,7 +516,7 @@ The Python baselines are not part of any default check. They need the external p
 - Exact bridging is brute force and refuses large forests (`--bridge-max`).
 
 **Validation.**
-- The fast_hdbscan comparison at 1e8 points is pending.
+- At 1e8 points the result equals fast_hdbscan's bitwise (MST, labels and membership strengths).
 
 **Not implemented.**
 - The union-find payload is a serial prototype.
