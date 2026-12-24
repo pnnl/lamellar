@@ -1014,3 +1014,167 @@ mod epsilon_tests {
         );
     }
 }
+
+/// Result of [`direct_single_op`]: nothing (the op returns no value), the old value, or a compare-exchange result.
+pub(crate) enum DirectOpResult<T> {
+    None,
+    Val(T),
+    Res(Result<T, T>),
+}
+
+fn direct_single_op_on<T: Dist, A: NativeAtomicOps<T, A>>(
+    a: &A,
+    op: ArrayOpCmd<T>,
+    val: T,
+) -> DirectOpResult<T> {
+    // In every call below `vp`, `rp` and the `current`/`eps` pointers point to live locals of type `T`, and the caller
+    // of `direct_single_op` chose `A` as the atomic type whose integer type is `T` (by `TypeId`).
+    let mut res = val;
+    let (vp, rp) = (&raw const val, &raw mut res);
+    let fetched = |f: unsafe fn(&A, *const T, *mut T)| {
+        // SAFETY: see above; `f` is one of `A`'s `NativeAtomicOps` functions.
+        unsafe { f(a, vp, rp) };
+        // SAFETY: `rp` points to the live local `res`, which `f` wrote.
+        DirectOpResult::Val(unsafe { *rp })
+    };
+    match op {
+        ArrayOpCmd::Add | ArrayOpCmd::FetchAdd => fetched(A::local_fetch_add),
+        ArrayOpCmd::Sub | ArrayOpCmd::FetchSub => fetched(A::local_fetch_sub),
+        ArrayOpCmd::Mul | ArrayOpCmd::FetchMul => fetched(A::local_fetch_mul),
+        ArrayOpCmd::Div | ArrayOpCmd::FetchDiv => fetched(A::local_fetch_div),
+        ArrayOpCmd::Rem | ArrayOpCmd::FetchRem => fetched(A::local_fetch_rem),
+        ArrayOpCmd::And | ArrayOpCmd::FetchAnd => fetched(A::local_fetch_bit_and),
+        ArrayOpCmd::Or | ArrayOpCmd::FetchOr => fetched(A::local_fetch_bit_or),
+        ArrayOpCmd::Xor | ArrayOpCmd::FetchXor => fetched(A::local_fetch_bit_xor),
+        ArrayOpCmd::Shl | ArrayOpCmd::FetchShl => fetched(A::local_fetch_shl),
+        ArrayOpCmd::Shr | ArrayOpCmd::FetchShr => fetched(A::local_fetch_shr),
+        ArrayOpCmd::Min | ArrayOpCmd::FetchMin => fetched(A::local_fetch_min),
+        ArrayOpCmd::Max | ArrayOpCmd::FetchMax => fetched(A::local_fetch_max),
+        ArrayOpCmd::Store | ArrayOpCmd::Put => {
+            // SAFETY: see the comment at the top of this function.
+            unsafe { A::local_store(a, vp, rp) };
+            DirectOpResult::None
+        }
+        ArrayOpCmd::Load | ArrayOpCmd::Get => fetched(A::local_load),
+        ArrayOpCmd::Swap => fetched(A::local_swap),
+        ArrayOpCmd::CompareExchange(current) => {
+            // SAFETY: see the comment at the top of this function.
+            let ok = unsafe { A::local_compare_exchange(a, vp, rp, &raw const current) };
+            // SAFETY: `local_compare_exchange` wrote the observed value to `rp`.
+            let r = unsafe { *rp };
+            DirectOpResult::Res(if ok { Ok(r) } else { Err(r) })
+        }
+        ArrayOpCmd::CompareExchangeEps(current, eps) => {
+            // SAFETY: see the comment at the top of this function.
+            let ok = unsafe {
+                A::local_compare_exchange_epsilon(a, vp, rp, &raw const current, &raw const eps)
+            };
+            // SAFETY: `local_compare_exchange_epsilon` wrote the observed value to `rp`.
+            let r = unsafe { *rp };
+            DirectOpResult::Res(if ok { Ok(r) } else { Err(r) })
+        }
+    }
+}
+
+/// Whether `T` is one of the integer types [`direct_single_op`] handles (those of `NATIVE_ATOMICS`).
+#[inline]
+pub(crate) fn is_native_atomic_type<T: 'static>() -> bool {
+    use std::any::TypeId;
+    let t = TypeId::of::<T>();
+    [
+        TypeId::of::<u8>(),
+        TypeId::of::<u16>(),
+        TypeId::of::<u32>(),
+        TypeId::of::<u64>(),
+        TypeId::of::<usize>(),
+        TypeId::of::<i8>(),
+        TypeId::of::<i16>(),
+        TypeId::of::<i32>(),
+        TypeId::of::<i64>(),
+        TypeId::of::<isize>(),
+    ]
+    .contains(&t)
+}
+
+/// PERF-ATOM2: applies one array operation to the element of a native-atomic array at `elem`, with the same CPU atomic
+/// (`NativeAtomicOps`) that the owning PE's operation AM applies, so it is coherent with the owner's local accessors
+/// and with every other PE's operations. Used when `elem` is this PE's own element, or a same-node PE's element mapped
+/// into this process through the backend's on-node shared memory.
+///
+/// # Safety
+/// `elem` must point to a live, aligned element of a native-atomic array whose element type is `T` (one of the integer
+/// types in `NATIVE_ATOMICS`), accessed only atomically for the duration of the call.
+pub(crate) unsafe fn direct_single_op<T: Dist>(
+    elem: *mut T,
+    op: ArrayOpCmd<T>,
+    val: T,
+) -> DirectOpResult<T> {
+    macro_rules! on {
+        ($($t:ty => $at:ty),*) => {{
+            let t = std::any::TypeId::of::<T>();
+            $(if t == std::any::TypeId::of::<$t>() {
+                // SAFETY: `elem` is a live, aligned `T` (caller), `T` is `$t` (same `TypeId`), and `$at` has the size and
+                // alignment of `$t`; all accesses are atomic.
+                return direct_single_op_on::<T, $at>(unsafe { &*elem.cast::<$at>() }, op, val);
+            })*
+            panic!("direct_single_op: {} is not a native atomic type", std::any::type_name::<T>())
+        }};
+    }
+    on!(u8 => AtomicU8, u16 => AtomicU16, u32 => AtomicU32, u64 => AtomicU64, usize => AtomicUsize,
+        i8 => AtomicI8, i16 => AtomicI16, i32 => AtomicI32, i64 => AtomicI64, isize => AtomicIsize)
+}
+
+/// PERF-ATOM2: one operation on one native-atomic element mapped in this process (see `UnsafeArray::direct_elem`),
+/// held by its handle and applied when the handle is first polled, blocked on or spawned, as an AM-based operation
+/// is launched then. A handle that is dropped unused applies nothing, as the handle docs say. (Boxed so that the
+/// handle state types need no extra bounds on their element type.)
+pub(crate) struct DirectOp<T>(Box<dyn FnOnce() -> DirectOpResult<T> + Send + Sync>);
+
+/// The element pointer a [`DirectOp`] carries to the thread that applies it.
+struct ElemPtr<T>(*mut T);
+// SAFETY: the pointer is into the array's memory, which the handle holding the op keeps alive (its `array` field), and
+// the element is only accessed through atomics, from whichever thread applies the op.
+unsafe impl<T> Send for ElemPtr<T> {}
+// SAFETY: as above; `&ElemPtr` only copies the pointer out.
+unsafe impl<T> Sync for ElemPtr<T> {}
+impl<T> ElemPtr<T> {
+    // a method, so that a closure captures the whole (`Send`) wrapper rather than its raw-pointer field
+    fn get(&self) -> *mut T {
+        self.0
+    }
+}
+
+impl<T: Dist> DirectOp<T> {
+    /// # Safety
+    /// As for [`direct_single_op`], and the array that `elem` belongs to must outlive this op.
+    pub(crate) unsafe fn new(elem: *mut T, op: ArrayOpCmd<T>, val: T) -> Self {
+        let elem = ElemPtr(elem);
+        Self(Box::new(move || {
+            // SAFETY: the contract of `new`.
+            unsafe { direct_single_op(elem.get(), op, val) }
+        }))
+    }
+}
+
+impl<T> DirectOp<T> {
+    /// Applies the op.
+    pub(crate) fn apply(self) -> DirectOpResult<T> {
+        (self.0)()
+    }
+
+    /// Applies an op that returns the old value (a fetch op, load or swap).
+    pub(crate) fn fetch(self) -> T {
+        match self.apply() {
+            DirectOpResult::Val(v) => v,
+            _ => unreachable!("a fetch op returns a value"),
+        }
+    }
+
+    /// Applies an op that returns a result (compare-exchange).
+    pub(crate) fn result(self) -> Result<T, T> {
+        match self.apply() {
+            DirectOpResult::Res(v) => v,
+            _ => unreachable!("a compare-exchange returns a result"),
+        }
+    }
+}

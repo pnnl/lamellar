@@ -1,12 +1,13 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 use crate::AmHandle;
 use crate::active_messaging::LamellarArcAm;
+use crate::array::native_atomic::operations::{DirectOp, is_native_atomic_type};
 use crate::array::operations::handle::*;
 use crate::array::operations::*;
 use crate::array::scalar_impls::{
     PackedIdxVal, PackedIndicies, ScalarMultiIdxMultiValAm, ScalarMultiIdxMultiValAmReturn,
     ScalarMultiIdxSingleValAm, ScalarMultiIdxSingleValAmReturn, ScalarSingleIdxMultiValAm,
-    ScalarSingleIdxMultiValAmReturn, ScalarValBuf,
+    ScalarSingleIdxMultiValAmReturn, ScalarSingleOpAmReturn, ScalarValBuf,
 };
 use crate::array::r#unsafe::UnsafeArray;
 use crate::array::{AmDist, Dist, LamellarArray, LamellarByteArray, ScalarType};
@@ -460,6 +461,22 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         if let LamellarByteArray::NetworkAtomicArray(_) = &byte_array {
             crate::array::network_atomic::operations::check_network_atomic_cmd(self, &op);
         }
+        if i_len == 1
+            && let Some(elem) = self.direct_elem(&byte_array, indices[0].first())
+        {
+            // SAFETY: `direct_elem` only returns an element when `T` is a native-atomic integer type, for which all-zero
+            // bytes are a valid value (a load does not read its operand).
+            let operand: T = unsafe { std::mem::zeroed() };
+            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array, which the handle's
+            // `byte_array` keeps alive.
+            let op = unsafe { DirectOp::new(elem, op, operand) };
+            return ArrayFetchBatchOpHandle::new_direct(byte_array, op);
+        }
+        if i_len == 1 && ScalarType::get_type::<T>().is_some() {
+            let operand = self.load_operand_bytes();
+            let req = self.single_op_inline(byte_array.clone(), &operand, indices[0].first(), op);
+            return ArrayFetchBatchOpHandle::new_inline(byte_array, req);
+        }
         let res: VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)> = if i_len == 0 {
             VecDeque::new()
         } else {
@@ -495,6 +512,15 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         op: ArrayOpCmd<T>,
         byte_array: LamellarByteArray,
     ) -> ArrayOpHandle<T> {
+        if let Some(elem) = self.direct_elem(&byte_array, index) {
+            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array, which the handle's
+            // `array` keeps alive.
+            let op = unsafe { DirectOp::new(elem, op, val) };
+            return ArrayOpHandle {
+                array: byte_array,
+                state: OpState::Direct(Some(op)),
+            };
+        }
         let (am, _) = self
             .initiate_batch_op_inner(val, index, op, byte_array.clone())
             .pop_front()
@@ -615,6 +641,24 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             }
             IndexType::Static => std::mem::size_of::<usize>(),
         };
+        if v_len == 1
+            && i_len == 1
+            && let Some(elem) = self.direct_elem(&byte_array, indices[0].first())
+        {
+            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array, which the handle's
+            // `byte_array` keeps alive.
+            let op = unsafe { DirectOp::new(elem, op, vals[0].first()) };
+            return ArrayFetchBatchOpHandle::new_direct(byte_array, op);
+        }
+        if v_len == 1 && i_len == 1 && ScalarType::get_type::<T>().is_some() {
+            let val = vals[0].first();
+            // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
+            let val_bytes = unsafe {
+                std::slice::from_raw_parts((&raw const val).cast::<u8>(), std::mem::size_of::<T>())
+            };
+            let req = self.single_op_inline(byte_array.clone(), val_bytes, indices[0].first(), op);
+            return ArrayFetchBatchOpHandle::new_inline(byte_array, req);
+        }
         let res: VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)> =
             if v_len == 1 && i_len == 1 {
                 //one to one
@@ -691,6 +735,24 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
             IndexType::Static => std::mem::size_of::<usize>(),
         };
 
+        if v_len == 1
+            && i_len == 1
+            && let Some(elem) = self.direct_elem(&byte_array, indices[0].first())
+        {
+            // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array, which the handle's
+            // `byte_array` keeps alive.
+            let op = unsafe { DirectOp::new(elem, op, vals[0].first()) };
+            return ArrayResultBatchOpHandle::new_direct(byte_array, op);
+        }
+        if v_len == 1 && i_len == 1 && ScalarType::get_type::<T>().is_some() {
+            let val = vals[0].first();
+            // SAFETY: `val` is a live `T`, so its `size_of::<T>()` bytes are readable and initialized; `T: Dist` is plain data.
+            let val_bytes = unsafe {
+                std::slice::from_raw_parts((&raw const val).cast::<u8>(), std::mem::size_of::<T>())
+            };
+            let req = self.single_op_inline(byte_array.clone(), val_bytes, indices[0].first(), op);
+            return ArrayResultBatchOpHandle::new_inline(byte_array, req);
+        }
         let res: VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)> =
             if v_len == 1 && i_len == 1 {
                 //one to one
@@ -1166,6 +1228,70 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         let mut res = VecDeque::new();
         res.push_back((req, res_buff));
         res
+    }
+}
+
+impl<T: Dist> UnsafeArray<T> {
+    /// PERF-ATOM2: the address, in this process, of the element at global `index` of a native-atomic array when an
+    /// operation on it can be applied here directly: the element is this PE's, or a same-node PE's whose memory the
+    /// backend maps into this process (on-node shared memory). The operation then uses the same CPU atomic as the owner's
+    /// operation AM and its local accessors, so it stays coherent with both (a NIC atomic would not be). `None` for every
+    /// other array type, element, backend or configuration, and with `LAMELLAR_ATOMIC_ARRAY_DIRECT=off`: those use the AM.
+    fn direct_elem(&self, byte_array: &LamellarByteArray, index: usize) -> Option<*mut T> {
+        if !matches!(byte_array, LamellarByteArray::NativeAtomicArray(_))
+            || !is_native_atomic_type::<T>()
+            || !crate::env_var::atomic_array_direct()
+        {
+            return None;
+        }
+        let (pe, local_index) = self.pe_and_offset_for_global_index(index)?;
+        if pe == self.inner.data.my_pe {
+            let local = self.local_raw_slice();
+            // the owner's AM indexes the same local slice with the same local index
+            return (local_index < local.len())
+                .then(|| local.cast::<T>().wrapping_add(local_index));
+        }
+        let (_, offset) = self.pe_and_rdma_offset_for_global_index(index)?;
+        self.mem_region
+            .same_node_elem_ptr(self.world_pe(pe), offset)
+    }
+
+    /// One value-returning operation on one element of a scalar element type (PERF-ATOM2): the (index, value) pair goes
+    /// in the AM and the result comes back in its reply (`ScalarSingleOpAmReturn`). Before, a single op went through the
+    /// batch path, whose reply is a result region on the owner that the requester reads with an RDMA get and then
+    /// releases with one more message.
+    fn single_op_inline(
+        &self,
+        byte_array: LamellarByteArray,
+        val_bytes: &[u8],
+        index: usize,
+        op: ArrayOpCmd<T>,
+    ) -> AmHandle<Vec<u8>> {
+        let (pe, local_index) = match self.pe_and_offset_for_global_index(index) {
+            Some((pe, local_index)) => (pe, local_index),
+            None => panic!(
+                "Index: {index} out of bounds for array of len: {:?}",
+                self.inner.size
+            ),
+        };
+        let (scalar_type, opt) = ScalarType::get_type::<T>()
+            .expect("single_op_inline is only used for scalar element types");
+        let index_size = std::mem::size_of::<usize>();
+        let mut idx_val = PackedIdxVal::new_with_capacity::<T>(index_size, 1);
+        idx_val.push_bytes(local_index, val_bytes);
+        let am: LamellarArcAm = Arc::new(ScalarSingleOpAmReturn {
+            array: byte_array,
+            idx_val: idx_val.into_bytes(),
+            idx_size: index_size,
+            scalar_type,
+            opt,
+            op: op.into(),
+        });
+        self.inner.data.team.exec_arc_am_pe::<Vec<u8>>(
+            pe,
+            am,
+            Some(self.inner.data.array_counters.clone()),
+        )
     }
 }
 

@@ -2568,7 +2568,7 @@ impl LibfabricSafeBasicAlloc {
     }
 
     #[cfg(feature = "enable-on-node-shmem")]
-    fn same_node_addr(&self, pe: usize, offset_bytes: usize) -> Option<CommAllocAddr> {
+    pub(crate) fn same_node_addr(&self, pe: usize, offset_bytes: usize) -> Option<CommAllocAddr> {
         self.same_node_bases
             .get(pe)
             .and_then(|base| base.map(|addr| CommAllocAddr(addr + offset_bytes)))

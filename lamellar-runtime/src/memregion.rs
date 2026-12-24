@@ -1469,6 +1469,17 @@ impl<T: Remote> MemoryRegion<T> {
         self.alloc.inner_alloc.atomic_op_all_unmanaged(op, offset)
     }
 
+    /// PERF-ATOM2: this process's address of element `index` of world PE `pe`'s part of this region, when that memory is
+    /// mapped here (a same-node peer through the on-node shared memory, see `CommAllocInner::same_node_addr`). The index
+    /// is the one `atomic_fetch_op` takes for the same element.
+    pub(crate) fn same_node_elem_ptr(&self, pe: usize, index: usize) -> Option<*mut T> {
+        let offset_bytes = index.checked_mul(std::mem::size_of::<T>())?;
+        self.alloc
+            .inner_alloc
+            .same_node_addr(pe, offset_bytes)
+            .map(|addr| addr as *mut T)
+    }
+
     pub(crate) fn atomic_fetch_op<E: Remote>(
         &self,
         pe: usize,

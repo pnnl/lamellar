@@ -160,6 +160,10 @@
 //! - `LAMELLAR_SHMEM_EXTERNAL` - (`shmem` backend, boolean) let the runtime register caller memory such as the program's `.data`/`.bss`
 //!   as remotely accessible, by remapping it onto shared memory. Invasive, so off by default; `LamellarWorldBuilder::with_shmem_external` overrides it
 //! - `LAMELLAR_SHMEM_STATS` - (`shmem` backend, boolean) count mailbox traffic and print the totals, default: off
+//! - `LAMELLAR_ATOMIC_ARRAY_DIRECT` - (boolean) a single-element operation on an `AtomicArray` of a native atomic type whose
+//!   element is on this PE, or on a PE of the same node whose memory is mapped through the on-node shared memory, is applied
+//!   directly with the same CPU atomic the owning PE uses, instead of as an active message to that PE (coherent: no NIC
+//!   atomics). `off` sends every such operation to the owning PE as before. Default: on
 //! - `LAMELLAR_SHM_SWEEP` - (boolean) at start-up, each process (every backend but `local`) removes the stale `lamellar_*` names of
 //!   earlier jobs from `/dev/shm`: only names of its own user, not modified for 30 s, whose owner is provably gone (a memfd side
 //!   file whose publishing process no longer exists on the node, or a posix segment that no process of the user has open or
@@ -531,6 +535,20 @@ pub(crate) fn on_node_shmem_disabled() -> bool {
     *OFF.get_or_init(|| {
         std::env::var("LAMELLAR_ON_NODE_SHM_BACKING")
             .is_ok_and(|v| v.trim().eq_ignore_ascii_case("off"))
+    })
+}
+
+/// `LAMELLAR_ATOMIC_ARRAY_DIRECT` (PERF-ATOM2): whether single-element ops on a native-atomic array run directly on this PE
+/// when the element's memory is mapped here (see the module docs). Unset is on; a value that is not a boolean panics.
+pub(crate) fn atomic_array_direct() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| match std::env::var("LAMELLAR_ATOMIC_ARRAY_DIRECT") {
+        Ok(value) => parse_flag(&value).unwrap_or_else(|| {
+            panic!(
+                "LAMELLAR_ATOMIC_ARRAY_DIRECT must be one of 1/true/on/yes or 0/false/off/no, got {value:?}"
+            )
+        }),
+        Err(_) => true,
     })
 }
 

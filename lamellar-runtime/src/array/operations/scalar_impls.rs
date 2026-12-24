@@ -90,7 +90,7 @@ macro_rules! scalar_op_group {
             $op => $next,
         }
     };
-    (arith true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+    (arith $r:tt, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
             ArrayOpCmd::FetchAdd => {
                 $this
@@ -164,7 +164,7 @@ macro_rules! scalar_op_group {
             $op => $next,
         }
     };
-    (bitwise true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+    (bitwise $r:tt, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
             ArrayOpCmd::FetchAnd => {
                 $this
@@ -213,7 +213,7 @@ macro_rules! scalar_op_group {
             $op => $next,
         }
     };
-    (minmax true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+    (minmax $r:tt, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
             ArrayOpCmd::FetchMin => {
                 $this
@@ -251,7 +251,7 @@ macro_rules! scalar_op_group {
             $op => $next,
         }
     };
-    (shift true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+    (shift $r:tt, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
             ArrayOpCmd::FetchShl => {
                 $this
@@ -282,7 +282,7 @@ macro_rules! scalar_op_group {
     (read false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         $next
     };
-    (read true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+    (read $r:tt, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
             ArrayOpCmd::Load => {
                 $this
@@ -308,7 +308,7 @@ macro_rules! scalar_op_group {
             $op => $next,
         }
     };
-    (write true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+    (write $r:tt, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
             ArrayOpCmd::Swap => {
                 $this
@@ -321,7 +321,7 @@ macro_rules! scalar_op_group {
     (cmpxchg false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         $next
     };
-    (cmpxchg true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+    (cmpxchg $r:tt, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
             ArrayOpCmd::CompareExchange(old) => {
                 $this
@@ -339,7 +339,7 @@ macro_rules! scalar_op_group {
     (cmpxchg_eps false, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         $next
     };
-    (cmpxchg_eps true, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
+    (cmpxchg_eps $r:tt, [$op:ident $array:ident $iv:ident $this:ident], $next:expr) => {
         match $op {
             ArrayOpCmd::CompareExchangeEps(old, eps) => {
                 $this
@@ -397,10 +397,13 @@ macro_rules! scalar_op_match {
 }
 
 // `false` means the generated fn returns nothing, `true` that it returns a
-// `OneSidedMemoryRegion<u8>`.
+// `OneSidedMemoryRegion<u8>`, `inline` that it returns the results serialized in a `Vec<u8>` (PERF-ATOM2: the reply
+// carries them, so the requester needs no RDMA get of a result region). The returning groups match any mode but
+// `false`, so `true` and `inline` share them; `$this.vec_to_bytes` is the one of the AM that uses the mode.
 macro_rules! scalar_op_ret {
     (false) => { () };
     (true) => { OneSidedMemoryRegion<u8> };
+    (inline) => { Vec<u8> };
 }
 
 // Iterator-backed inputs have a named iterator type so precise capture bounds can exclude `&self`.
@@ -595,6 +598,10 @@ impl PackedIdxVal {
     }
     pub(crate) fn as_ptr(&self) -> *const u8 {
         self.data.as_ptr()
+    }
+    /// The packed bytes (index, value), as `slice_as_iter` reads them.
+    pub(crate) fn into_bytes(self) -> Vec<u8> {
+        self.data
     }
     pub(crate) fn len(&self) -> usize {
         self.data.len()
@@ -903,6 +910,58 @@ impl LamellarAM for ScalarMultiIdxMultiValAmReturn {
             self.bare_type(bytes, array).await
         }
     }
+}
+
+/// A single-element operation that returns a value (`fetch_*`, `load`, `swap`, `compare_exchange*`) on a scalar element
+/// type (PERF-ATOM2). It carries the one (index, value) pair inline and returns the result serialized in the reply, where
+/// [`ScalarMultiIdxMultiValAmReturn`] returns a `OneSidedMemoryRegion` that the requester then reads with an RDMA get
+/// and releases with one more message: a single op paid an extra round trip, an allocation on the owner, and an owner
+/// task that polled until the release arrived.
+#[lamellar_impl::AmDataRT]
+pub(crate) struct ScalarSingleOpAmReturn {
+    pub(crate) array: LamellarByteArray,
+    pub(crate) idx_val: Vec<u8>,
+    pub(crate) idx_size: usize,
+    pub(crate) scalar_type: ScalarType,
+    pub(crate) opt: bool,
+    pub(crate) op: ArrayOpCmd<Vec<u8>>,
+}
+
+impl ScalarSingleOpAmReturn {
+    fn idx_vals<'a, T: Dist + Sized>(
+        &self,
+        bytes: &'a [u8],
+    ) -> impl Iterator<Item = (usize, T)> + 'a + use<'a, T> {
+        PackedIdxVal::slice_as_iter::<T>(self.idx_size, bytes)
+    }
+
+    async fn vec_to_bytes<T: serde::Serialize>(&self, result: Vec<T>) -> Vec<u8> {
+        crate::serialize(&result, false).expect("serializing an array op result")
+    }
+    impl_ops_option_scalar_type_match!(bytes: &[u8], bytes, inline);
+    impl_ops_scalar_type_match!(bytes: &[u8], bytes, inline);
+}
+
+#[lamellar_impl::rt_am]
+impl LamellarAM for ScalarSingleOpAmReturn {
+    async fn exec(&self) -> Vec<u8> {
+        let array = self.array.clone();
+        // Deliberate: the dispatch over every element type and op makes a large future, as in the batch AMs above.
+        // Boxing it, as clippy::large_futures suggests, cost up to 0.4 us per remote op on libfabric (PERF-ATOM2), and
+        // this AM exists to make single remote ops cheap, so the future stays inline.
+        #[allow(clippy::large_futures)]
+        let bytes = if self.opt {
+            self.option_type(&self.idx_val, array).await
+        } else {
+            self.bare_type(&self.idx_val, array).await
+        };
+        bytes
+    }
+}
+
+/// Decodes the reply of a [`ScalarSingleOpAmReturn`].
+pub(crate) fn single_op_result<R: serde::de::DeserializeOwned>(bytes: Vec<u8>) -> Vec<R> {
+    crate::deserialize::<Vec<R>>(&bytes, false).expect("deserializing an array op result")
 }
 
 #[lamellar_impl::AmDataRT]
