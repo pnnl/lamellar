@@ -11,6 +11,8 @@ ucx_lamellae/fabric.rs|wait_all_workers|wait-all                       # the hel
 ucx_lamellae/fabric.rs|new|pmi-barrier                                 # after the initial allocations: follows the warm-up's progressing barrier; only PMI exchanges since
 ucx_lamellae/fabric/worker.rs|exchange_addresses|pmi-exchange          # worker address exchange: before any endpoint exists
 ucx_lamellae/fabric/memory_region.rs|exchange_key_pmi|pmi-exchange     # rkey exchange, start-up only (initial_alloc), after the warm-up's progressing barrier
+ucx_lamellae/fabric.rs|report|pmi-exchange                              # EP-START1 StartupClock report: opt-in (LAMELLAR_UCX_STARTUP_TIMING), last step of start-up, right after a progressing world barrier; every PE calls it, nothing one-sided outstanding
+ucc.rs|oob_allgather_pmi|pmi-exchange                                  # UCC OOB allgather over PMI (UCX-OOB1): opt-in LAMELLAR_UCC_OOB=pmi, world-sized teams only; the PMI fence is the exchange itself, entered by every PE in the same collective team build
 
 # --- ucx_basic start-up (one worker per PE, so a raw worker flush is the whole flush and progresses it)
 ucx_basic_lamellae/fabric/worker.rs|exchange_address|pmi-exchange      # worker address exchange: before any endpoint exists
