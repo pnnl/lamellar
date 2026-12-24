@@ -6,9 +6,10 @@ results.
 
 ## Unreleased (0.9.x point release)
 
-A stability release for the network backends, mostly UCX. Nothing in it changes the public API: a correct 0.9 program
-compiles and behaves as before. Where a hang, a crash or a silent wrong result used to happen, the run now completes,
-or it stops with a clear error.
+A stability and hardening release, mostly for the network backends. Nothing in it removes or changes public API (some
+items are deprecated, see Deprecated): a correct 0.9 program compiles, with Rust 1.100 or later, and behaves as
+before. Where a hang, a crash or a silent wrong result used to happen, the run now completes, or it stops with a clear
+error. This section lists the changes since 0.9.1.
 
 The fixes were tested on a 32-node InfiniBand cluster (2 to 18 nodes at 16 PEs x 4 threads per node) and, for
 start-up, teardown and AM latency, at 512 and 1024 PEs on a larger production cluster.
@@ -80,6 +81,122 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
   the error (the `try_*` calls, such as `try_register_external_shared_mem_region`). `alloc_shared_mem_region` and the
   array constructors, which have no fallible form, abort on every PE with the message, where before one PE panicked
   and the others hung (REG-ERR1).
+- **An operation no longer runs twice when its handle is polled and then blocked on or spawned.** A handle polled
+  once before it was ready (a manual `poll`, `select!`, a timeout wrapper) and then `block()`ed on or `spawn()`ed
+  posted its operation a second time on every network backend: an atomic on a `SharedMemoryRegion` or
+  `NetworkAtomicArray` was applied twice, a get read twice, a `put` could free its staging buffer while the network
+  still read it, and a collective posted twice gave wrong results or hung. `block()` on an array `fetch_add`,
+  `compare_exchange` or `load` handle that had already returned its value from `poll` ran the operation again on every
+  backend. Each operation is now posted exactly once per handle (OP-REPOST1).
+- **Dropping an in-flight operation no longer frees memory the network still writes.** A `fetch_*` or
+  `compare_exchange` handle dropped after its first poll (on `ucx`, `ucx-basic` and the libfabric-basic backends), an
+  RDMA get handle dropped after it started (`get`, `get_buffer`, `get_into_buffer`, on `ucx`, `ucx-basic`, `rofi_c`
+  and the libfabric-basic backends), and a native `libfabric` collective future dropped before it finished freed
+  buffers the network could still write; on ucx this corrupted the heap. The drop now waits for that one operation,
+  or, for a libfabric collective, keeps its buffers until it completes (LF-BASICDROP1, UCX-DROP1, NET-1,
+  LF-COLLDROP1).
+- **Atomic subtract on floating-point values.** The network backends negated a float operand by flipping bytes, so
+  an `f64` `atomic_sub(2.5)` from 100 gave 98.25 instead of 97.5 (memory-region `atomic_sub`/`atomic_fetch_sub`,
+  `NetworkAtomicArray` and `UnsafeArray` sub on backends with float atomics; wrong since 0.9.1). The operand is now
+  negated once per operation (AUDIT-ATOMSUB1).
+- **Darc drop and conversion.** A Darc that a running active message still held could be freed on the other PEs when
+  every PE dropped its own copy (C1). A Darc returned from a remote active message was counted twice, so its drop
+  never finished (C3). A Darc handle that arrives after its Darc was freed now panics with a message instead of
+  resolving to whatever lives at that address (C2). `wait_all` no longer waits for live `WeakDarc`s, which hung it,
+  and a Darc made by `WeakDarc::upgrade` and dropped while the Darc was being freed no longer hangs (DARC-WAIT1,
+  DARC-UPG1). The counters are read atomically (C6), and remotely written Darc, team and barrier words are polled
+  atomically (DARC-REVIEW1, CORE-9).
+- **`GlobalRwDarc` conversions and locks.** A lock taken right after `into_globalrw` could crash the lock-owner PE
+  (`invalid darc inner ptr`, SIGSEGV) or hang: the conversion now returns only once every PE has the lock in place
+  (GRWD-DROP1). `into_darc` or `into_localrw` right after a lock guard's drop no longer hangs at one thread per PE
+  (GRWD-T1).
+- **libfabric waits.** A blocking put, get or `wait_all` could wait for good while other threads kept issuing
+  operations; it now finishes once its own operations are done (T-23). A wait on a failed operation no longer spins
+  forever: libfabric panics with the decoded completion error, and with `ROFI_WAIT_TIMEOUT_MS` set a wait on a dead
+  peer ends with an error that names it (T-10, AUDIT-LFWAIT1).
+- **libfabric local memory descriptors.** An RDMA operation whose local buffer was registered in a different
+  allocation than the one written or read got the wrong descriptor and failed with a local protection error, which
+  panicked the PE: `LocalLockArray::get_buffer` from 4 KiB, `put_buffer` from a `SharedMemoryRegion` into an array
+  from 4 KiB, and `get_into_buffer` into a `SharedMemoryRegion`-backed buffer from 512 B (LF-LLGB1).
+- **UCX endpoint creation no longer hangs on some Linux kernels.** The bundled UCX 1.20.0 waited forever in
+  `ucp_ep_create`, and with it world creation, on kernels that send the netlink end-of-dump marker in the same
+  datagram as the last routes (Ubuntu 5.15.0-198 and the linux-azure 5.15.0-1123 and later kernels), whenever `tcp` or
+  a RoCE device was among the UCX transports. The bundled UCX carries the upstream fix (openucx/ucx PR 12182, in UCX
+  1.24); a system UCX given with `UCX_DIR` is unchanged (UCX-NETLINK1).
+- **UCX start-up with `UCX_TLS=rc_verbs,ud_verbs`.** With plain-verbs RC, UCX emulates Lamellar's atomics with active
+  messages, and the start-up warm-up stopped driving UCX too early, so 5 of 24 start-ups hung on 2 nodes. It now
+  keeps driving UCX until every PE has finished the warm-up (UCX-RCV1). When no enabled UCX transport can reach a
+  peer, the panic now names both PEs, the UCX status, `UCX_TLS`, `UCX_NET_DEVICES` and settings that work, instead
+  of a bare `Err(Unreachable)` (UCX-TLS1).
+- **UCX and libfabric in one program.** With UCX and a libfabric-based backend compiled in, UCX's load-time memory
+  hooks hide unmaps from libfabric's MR cache. A PE started by `srun`, `prterun` or `mpirun` without
+  `UCX_MEM_EVENTS=no` used to hit a short panic when the fabric opened; the world builder now stops first with an
+  error that explains the problem and gives the exports for each launcher. The built-in launcher already sets the
+  variable, and `ucx` runs are unaffected (UCX-LF-COEXIST1).
+- **Linking a shared system libfabric no longer needs rdma-core.** The libfabric backends added `-lrdmacm -libverbs`
+  and other libraries to the link even for a shared `libfabric.so`, which failed on hosts without rdma-core
+  development files, such as Slingshot systems with the vendor libfabric. They are now added only for a static
+  libfabric, as in the default bundled build (LINK-SHARED1).
+- **Array transfers and ranges are checked.** `put_buffer`, `get_buffer` and `get_into_buffer` past the end of an
+  array or sub-array panic on the calling thread on every array type and distribution; before, some were silently
+  clamped (a get returned zeros, a put wrote nothing) and Cyclic ones panicked in a handler on a runtime thread.
+  Zero-length transfers and arrays work. An inverted range such as `10..5` in `sub_array` or `sub_region` panics in
+  every build profile; release builds used to create a sub-array of length 2^64 - 5. A sub-array converted to a
+  generic `AtomicArray` no longer indexes past its lock table (ARR-5, ARR-6, ARR-6b, ARR-11, ARR-12, ARR-12c, ARR-13).
+- **One-sided iterators.** Iterators over an empty array yield nothing instead of panicking (ARR-12b). `skip` and
+  `step_by` on buffered one-sided iterators yield the right elements (ARR-OS1). `skip(n).chunks(k)` and
+  `step_by(s).chunks(k)` cut their chunks from the skipped or stepped elements, `chunks(k).step_by(s)` and
+  `chunks(k).skip(n)` yield the right chunks, and `zip` through `into_stream()` no longer drops an item (ARR-SKCH1).
+  `step_by` on more than 2^24 local elements no longer skips one.
+- **`compare_exchange_epsilon` on atomic arrays.** The element and iterator forms retried against the caller's value
+  instead of the observed one, so a stored value within epsilon but not equal looped forever (ARR-7). On signed
+  types the distance could come out negative and swap wrongly; it is now unsigned, and an epsilon of 0 or less never
+  swaps, as the documentation says (ARR-10).
+- **Barrier with several threads per PE.** A thread waiting for its turn gave up after
+  `LAMELLAR_DEADLOCK_WARNING_TIMEOUT` and ran its barrier out of order, which could hang a peer. It now warns and
+  keeps waiting (CORE-11).
+- **Sub-team active messages ran with the parent team.** Inside an AM sent on a sub-team, `lamellar::team` was the
+  parent team (a 2-PE sub-team of a 3-PE world reported 3 PEs) (BE-AM1).
+- **`#[lamellar::main]` with a `main` that returns `Result`** now compiles, including `std::result::Result` and
+  `anyhow::Result` return types (LCH-6).
+- **The single-thread executor with the program's own threads.** A `std::thread` of the program that spawns tasks or
+  sends AMs and waits for them with `wait_all` no longer hangs while the main thread is busy (SCHED-ST1). The "calling
+  ... from within an async context" warnings no longer fire on the program's own threads, where with
+  `runtime-warnings-panic` they were panics (SCHED-WARN1).
+- **Panics.** A panic hook the program installed before building the world still runs, and the standard panic
+  message is printed as well as Lamellar's (H-17). A panic the program catches leaves the runtime working. An uncaught
+  panic on the main thread with `LAMELLAR_PANIC_ABORT=0` ends the PE with 101 instead of hanging in shutdown. For a
+  panic on a runtime thread, the panic shutdown now runs: it tells the other PEs, which end too, where in 0.9.0 its
+  lookup always failed and the job was left to the launcher (PANIC-SHUT1).
+- **Shared-memory segments.** Segment names carry a per-job token, so two jobs started at once on one node without a
+  launcher job id no longer pick the same names and hang (T-22). A killed or aborted job no longer leaves `lamellar_*`
+  names in `/dev/shm`: every name is removed as soon as all PEs have mapped it, and at start-up each process removes
+  its own user's stale names whose owner is gone (`LAMELLAR_SHM_SWEEP=0` turns that off) (SHM-LEAK1). The posix
+  segment creator never adopts a pre-existing object, and attachers check its owner and mode, so another local user
+  can no longer pre-create a segment and get access to a job's on-node memory (NET-2).
+- **The `local` backend frees its allocations**; a long-running program that allocated in a loop grew without bound
+  (T-16).
+- **rofi_c and the bundled ROFI.** A failed RDMA operation no longer makes later waits hang or leaves ROFI's lock
+  held, completion errors are reported (a sign error ignored them), an unusable provider at start-up returns an error
+  instead of a segmentation fault, and ROFI calls during or after shutdown return an error. The backend's `wait_all`
+  and per-thread waits panic with the ROFI error instead of going on as if the data had arrived (ROFI-B2). On one PE,
+  RMA and atomics to the PE's own memory work (ROFI-B3). Put and get check the remote window, as on the other backends
+  (ROFI-OOB1). Memory registration and the atomic queries run under ROFI's lock, and an unrelated operation's error no
+  longer ends a barrier early (ROFI-B1, ROFI-R17). The operand of an unmanaged atomic is kept until a wait completes
+  it (T-23).
+- **Clear errors instead of undefined behaviour.** Out of memory in a memory-region allocation aborts with a message
+  instead of a null write. An active-message reply to a PE above 65,535 panics with a message instead of being
+  misrouted. A serialized Darc decoded as a different item type, and a type-erased byte array converted back to an
+  `UnsafeArray<T>` of the wrong element size or alignment, are refused (H-2, H-5). An active message whose serialized
+  size changes while it is sent (its data mutated by another thread) is sent with the size it has and warns once per
+  AM type, instead of panicking or sending stale bytes (BE-AM2).
+- **Memory-safety review of the unsafe code.** Shared views instead of `&mut` over memory that other PEs write,
+  uninitialised storage instead of zeroed `T` for network results and scratch, unaligned reads of `ArrayOps`
+  operands, and documented `# Safety` contracts, across the backends, arrays, memory regions, Darcs and the scheduler.
+  No behaviour change for correct programs (BE-ATOM2, BE-BUF1, BE-COLL1, BE-COLL4, BE-DARC1, BE-MR1, BE-UA1 and
+  others; H-25, MR-ATOM-ZERO).
+- **Batched array operations** no longer divide by zero when `LAMELLAR_BATCH_OP_THREADS=0` or the task cap exceeds the
+  batch length (PERF-BATCH1).
 - **lamellar-openshmem: collectives on a `SHMEM_SYMMETRIC_VA` heap on the single-node backends.** With
   `SHMEM_SYMMETRIC_VA` on the `shmem` and `shmem-dist-emu` backends, the symmetric heap is an external registration,
   which has no runtime memory-region collectives, so a reduction, broadcast or gather panicked inside the C shim and
@@ -101,6 +218,55 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
   direct path for single-element operations, a `div`/`rem` (or `fetch_div`/`fetch_rem`) by zero on an element of this
   PE or a same-node PE now panics where it is called, instead of in the owning PE's active message. Elements on other
   nodes, and runs with `LAMELLAR_ATOMIC_ARRAY_DIRECT=off`, behave as before (PERF-ATOM2).
+- **Minimum supported Rust version: 1.100** (was 1.95). Cargo's MSRV-aware resolver keeps older toolchains on 0.9.1.
+- **Default backend order.** When several network backends are compiled in and `LAMELLAR_BACKEND` is unset, the first
+  of `ucx`, `libfabric`, `rofi_c`, `ucx-basic` is used, then the deprecated `libfabric-basic` and
+  `libfabric-safe-basic`, else `local`. Before, `libfabric` and `rofi_c` came ahead of `ucx`, and the libfabric-basic
+  backends ahead of `ucx` and `ucx-basic`. Only builds with `enable-ucx` and `enable-libfabric` (or `enable-rofi-c`)
+  both compiled in change; `LAMELLAR_BACKEND=libfabric` restores the old choice (T-27).
+- **Two start-up warnings about thread placement, once per node.** The thread count is now decided after the PE is
+  placed, and the oversubscription warning compares it with the PE's share of the node, not with the whole machine:
+  8 unbound PEs on a 64-core node, each starting 64 threads by default, now warn (PERF-TUNE1). When a launcher bound a
+  PE to fewer cores than its threads, or to cores another PE of the node shares (a plain `prterun --np N --host ...`,
+  or `--map-by ppr:N:node` without `--bind-to`), a warning names the cores and the fix: `--bind-to none`
+  (`srun --cpu-bind=none`) or `--map-by ppr:N:node:PE=<threads> --bind-to core`. Barriers and gets were 4-1000x slower
+  under such bindings in our tests (PLACE-BIND1). `LAMELLAR_LAYOUT_WARNING=0` silences both. `set_num_threads` now
+  also sizes the share of a PE alone on its node, as `LAMELLAR_THREADS` did.
+- **Polling a handle to `Ready` and then awaiting or blocking on it panics** with "handle already completed and its
+  output was taken", where before it re-ran the operation, returned an empty value or panicked with an internal
+  message, depending on the backend. This covers memory-region handles and the array handles that return a value;
+  handles whose result is `()` still return at once. Code that polls by hand must keep the value the `Ready` poll
+  returned (OP-REPOST1).
+- **Into-buffer reductions require `buffer.len() == len`** on every array type and `SharedMemoryRegion`, and panic
+  otherwise; the old `AtomicArray` docs allowed a longer buffer. For `_at_pe` only the root checks (BE-COLL5).
+- **Mismatched collectives are detected.** A put/get collective on a memory region or array whose operation, length
+  or ticket differs between PEs, or that only some PEs dropped, now panics on every PE with both sides' details
+  instead of hanging or returning wrong values. It costs about 0.3 µs per collective (H-14).
+- **`block_on` futures run only on the calling thread** (default and single-thread executors). Before, a woken
+  `block_on` future could resume on a worker thread, which is undefined behaviour for a future holding an `Rc`, a
+  `RefCell` borrow or a `MutexGuard` across an `.await`, and a panic could unwind past a future that was still queued.
+  Work a `block_on` body does between awaits is no longer stolen by idle workers. A panic in another task that the
+  waiting thread ran, and that nothing caught, now ends the process with the world's panic shutdown (BE-SCHED1).
+- **`WeakDarc::upgrade` returns `None` in two more cases:** for a `WeakDarc` taken before its Darc was converted with
+  `into_localrw`, `into_globalrw` or `into_darc`, which used to upgrade to a Darc of the wrong type (CORE-1), and once
+  the drop of that Darc has started on this PE, which used to give a Darc the distributed drop did not see
+  (DARC-UPG2). A `WeakDarc` is 8 bytes larger.
+- **A Darc drop or conversion that waits a long time only warns.** After `LAMELLAR_DEADLOCK_WARNING_TIMEOUT` it names
+  the Darc, the state it waits for and the PEs that have not reached it, repeats that, and keeps waiting; it used to
+  start a restart round that each PE decided on alone (DARC-REVIEW1).
+- **`GlobalLockArray` collective guard.** `Deref` on a `collective_write_local_data()` guard panics while a collective
+  issued through that guard is still running, which raced with it (BE-GLC1).
+- **`FI_PROVIDER` without `off_coll`.** A provider list that filters out libfabric's `off_coll` provider (for example
+  `FI_PROVIDER=verbs`) now prints a warning at start-up on the `libfabric` and `rofi_c` backends, with the fix
+  (`FI_PROVIDER="verbs,off_coll"`); start-up still fails as before (OFI-ENV1).
+- **libfabric `NetworkAtomicArray::load` uses the NIC's atomic read.** A capability query always failed, so every load
+  went through an active message while stores and fetch operations used the provider (LF-LOAD1).
+- **The bundled libfabric is 2.8.0** (was 2.7.0). Fine-grained remote gets are 9-20% faster on `libfabric` and 5-15%
+  on `rofi_c` (2 nodes, verbs). Lamellar's patch for large RxM collective transfers is kept; an `OFI_DIR` libfabric
+  is unaffected.
+- **Smaller behaviour changes.** `step_by(0)` panics (it was already broken). Debug builds only: `block_on` on the
+  tokio executor from a thread that drives async tasks panics with a Lamellar message saying to `.await` instead.
+  ROFI is supported on Linux only; its unused macOS code was removed.
 - **`LAMELLAR_UCC_OOB` defaults to `ring`.** The UCC bootstrap allgather is now a ring instead of a gather through the
   team's first PE. It was the fastest mode from 4 to 32 nodes, and world build at 32 nodes took 7.8 s, against 8.0 s
   for `root` and 10.3 s for `pmi`. Ring mode doubles the registered bootstrap buffer, to about 16 MiB per PE at 512
@@ -119,8 +285,8 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
 - **Backend guidance: UCX and libfabric are two supported, comparable backends.** Choose between them by
   circumstance (fabric, launcher, CUDA needs) rather than treating one as the default choice. At 512 PEs (32 nodes x
   16 PEs) the libfabric single-target AM latency (p50) was 32 µs against 37 µs for UCX, and libfabric start-up and
-  teardown were faster at that scale. When several backends are compiled in, the default order is unchanged: UCX
-  first, which CUDA support needs (BACKEND-GUIDE2).
+  teardown were faster at that scale. When several backends are compiled in, UCX stays first in the default order
+  (see the default backend order above), which CUDA support needs (BACKEND-GUIDE2).
 
 - **Documentation: `AtomicArray` or `NetworkAtomicArray`.** An `AtomicArray` runs every operation on a remote element
   as an active message on the owner PE, so that it stays coherent with the owner's local accesses on every backend
@@ -145,6 +311,22 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
 - **`LAMELLAR_THREADS` documentation.** The count includes the main thread; with 1 there is no worker thread, so
   active messages sent to the PE run only while its main thread is inside a blocking call (LI-05).
 
+### Deprecated
+
+All of these still work as before and are to be removed in 0.10.
+
+- **The `libfabric-basic` and `libfabric-safe-basic` backends** (`Backend::LibfabricBasic`,
+  `Backend::LibfabricSafeBasic`, features `enable-libfabric-basic` and `enable-libfabric-safe-basic`): slower than
+  `libfabric` on every measured workload. Starting one prints a one-time warning. Use `libfabric`.
+- **The `lamellar2` and `lamellar3` executors** (`ExecutorType::LamellarWorkStealing2` and `3`): experimental,
+  unmaintained and slower than the default `lamellar` executor in most configurations. Selecting one by
+  `LAMELLAR_EXECUTOR` prints a one-time warning.
+- **The tokio executor** (`ExecutorType::Tokio`): a one-time warning is printed when it is selected, or when the
+  `tokio-executor` feature makes it the default. From tokio code, keep the default executor, `.await` Lamellar
+  handles, and make blocking calls from `spawn_blocking`.
+- **`LamellarArrayReduce`** (no implementors) and `AtomicArray`'s `*_all_in_place` methods (not implemented; the
+  `NetworkAtomicArray` and `UnsafeArray` ones work).
+
 ### Added
 
 - **`LAMELLAR_UCC_OOB` modes.** `ring` (the default), `root` (the old gather through the team's first PE) and `pmi`
@@ -160,6 +342,20 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
 - **Model checks of the runtime protocols.** The `verification/` directory has Stateright, SPIN and loom models of
   the Darc drop, conversion and lock protocols, and a Stateright model of UCX start-up and teardown progress, with
   their bounds, state counts and run times (VERIFY-DARC1, VERIFY-UCX1).
+- **`LAMELLAR_THREADS=auto`:** each PE runs one thread per core of its share of the node, as placement gives it (the
+  launcher's binding, or the node's cores divided among its PEs). The default is unchanged (PERF-TUNE1).
+- **`LAMELLAR_LIBFABRIC_COLLECTIVE_WAIT=own`:** a blocking collective on the `libfabric` backend waits only for its own
+  completion, instead of for every operation the PE has in flight (the default, `fence`). Small `sum_all` and
+  `gather_all` were 5-20% faster with it on 2 nodes; with `own`, call `wait_all()` for earlier puts and gets.
+- **libfabric on the CXI (HPE Slingshot) provider, untested on CXI hardware.** With `LAMELLAR_ROFI_PROVIDER=cxi` the
+  `libfabric` backend runs on CXI, reading what differs from the provider at run time. The runtime README has the
+  checklist we would like testers to run.
+- **`ROFI_WAIT_TIMEOUT_MS`, a wait deadline on `rofi_c`.** A dead peer ends the job instead of hanging it: every
+  blocking ROFI wait gives up after that long without progress, and Lamellar's own waits (`barrier`, `wait_all`,
+  `.block()`) check that the other PEs still answer, then panic naming the one that does not. Unset, nothing changes
+  (ROFI-B2, ROFI-B2-LAM1).
+- **`ci/local-checks.sh`,** the pre-release checks (formatting, builds, tests, lints, clippy ratchets, cargo-deny) as a
+  script for a workstation, a cluster node or a VM; the GitHub workflows run only when started by hand.
 - **`ci/prog-check`.** A source check for UCX waits that do not progress the network, run by `ci/local-checks.sh`
   (LINT-PROG1). The clippy ratchet now also runs per network backend (ucx, ucx-basic, libfabric, rofi-c).
 - **New examples and diagnostics:** `startup_teardown_probe` (world build and teardown time per PE), `ro_order_stress`
@@ -223,6 +419,25 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
   0.4 ms instead of 1.0 ms (LI-07).
 - **Darc state waits send finished counts only when there are some.** `wait_on_state` no longer swaps every PE's
   count and clones the team Darc on every spin; no measurable change in the Darc benchmarks (P4, DARC-REVIEW1).
+- **Reductions on atomic arrays are about 24x faster.** `sum`, `prod`, `max`, `min` and the bit reductions on
+  `AtomicArray` and `NetworkAtomicArray` look up each PE's local data once instead of once per element:
+  `AtomicArray<usize>::sum()` over 50 M elements went from 1.13 s to 0.047 s on 2 nodes. Results are identical
+  (ARRAY-SUM1).
+- **`GlobalLockArray` element operations with many in flight no longer slow down quadratically.** Lock requests wait
+  in arrival order on the lock owner and are woken when granted, instead of re-polling: 5000 spawned adds per PE on
+  2 nodes went from 5.5 ms to about 50 µs per operation. Every element operation still takes the global write lock
+  (GLA-SLOW1).
+- **libfabric collectives and capability checks.** All-reduce and all-gather results are no longer zero-filled first
+  (`gather_all` of 256 KiB about 30% faster), and the provider's atomic and collective capabilities are cached per
+  process (array batch operations 1-2% faster). The failed-operation check in counter waits reads the error counter
+  every 64 polls, keeping the barrier at its earlier speed (LFWAIT1-COST1).
+- **rofi_c active messages and blocking waits.** The runtime's small internal puts no longer wait for remote
+  completion when ROFI sent them inline: AM round trips 15-30% faster, barrier about 20% faster at 4 threads per PE
+  (2 nodes, verbs). ROFI's blocking waits poll the completion counters instead of sleeping in 10 ms waits, which added
+  25-60% to every blocking operation on verbs (ROFI-R18).
+- **Batched array operations split into fewer tasks.** A batch of 1000 or more elements was split into a fixed number
+  of tasks (32 of 31 indices at 64 threads per PE); it is now split by work, one task per 250 elements up to the cap:
+  a 1000-index 1-PE `batch_add` took 137 µs instead of 848 µs (PERF-BATCH1).
 - **The command-queue checksum costs about 3-4.5% at 4 KB.** 4 KB AMs on the `put` and `puteager` queues take about
   1.3-1.4 µs longer, on ucx and libfabric. Small messages and the default `get` queue are unchanged (UCX-STAB1).
 - **Barriers are 6-8% faster on UCX** (`rdma_op_latency` and `coll_latency` barrier, 2 nodes, release tree against
