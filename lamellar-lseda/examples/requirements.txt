@@ -1,0 +1,13 @@
+# Python baselines of lamellar-lseda (examples/umap, examples/hdbscan, examples/data): the versions the reference
+# runs used, with Python 3.11. Not needed to build or test the crate.
+#   python3 -m venv venv && venv/bin/pip install -r examples/requirements.txt
+umap-learn==0.6.1
+pynndescent==0.8.2
+fast_hdbscan==0.3.4
+numba==0.68.1
+llvmlite==0.50.0
+numpy==2.4.6
+scipy==1.17.1
+scikit-learn==1.9.1
+joblib==1.6.0
+threadpoolctl==3.8.0

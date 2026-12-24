@@ -17,6 +17,12 @@
 //! })??;
 //! ```
 //!
+//! Rows that change on every publication (sampled neighbours, for example) need no plan:
+//! [`Published::start_fetch_ids`] starts a batched, non-blocking fetch of a sorted id list and
+//! [`Published::wait_ids`] returns its [`IdsView`]. For element types that implement [`RowFetchElem`] (`f32`, `f64`,
+//! `u32`, `u64`), [`Published::start_fetch_rows`] does the same with one active message per owner that carries one
+//! local row offset per row and returns the rows contiguously (instead of one index per element).
+//!
 //! # Collective rules
 //!
 //! - [`Halo::with_published`] is the only way to publish, so the release barrier cannot be forgotten; it takes
@@ -46,6 +52,9 @@
 
 use crate::c64;
 pub use crate::layout::{BlockLayout, LayoutError, Partition};
+use lamellar::LamellarTask;
+use lamellar::active_messaging::prelude::*;
+use lamellar::array::ArrayFetchBatchOpHandle;
 use lamellar::array::prelude::*;
 use lamellar::memregion::prelude::{Dist, LamellarBuffer};
 use std::ops::Range;
@@ -329,6 +338,16 @@ pub struct Halo<T: HaloElem = f64> {
     ghost: Vec<T>,
     opts: HaloOpts,
     stats: HaloStats,
+    /// id fetches of the current publication not yet waited for (drained before the release barrier)
+    pending: Vec<Option<PendingIds<T>>>,
+}
+
+/// The in-flight loads of one [`Published::start_fetch_ids`] (element loads) or [`Published::start_fetch_rows`]
+/// (row messages); one of the two lists is empty.
+struct PendingIds<T: HaloElem> {
+    loads: Vec<ArrayFetchBatchOpHandle<T>>,
+    rows: Vec<LamellarTask<Vec<T>>>,
+    ids: Vec<u64>,
 }
 
 impl<T: HaloElem> Halo<T> {
@@ -371,6 +390,7 @@ impl<T: HaloElem> Halo<T> {
                 get_piece: opts.get_piece.max(1),
             },
             stats: HaloStats::default(),
+            pending: Vec::new(),
         })
     }
 
@@ -455,6 +475,7 @@ impl<T: HaloElem> Halo<T> {
         self.stats.t_publish += t0.elapsed().as_secs_f64();
         let t1 = Instant::now();
         let fetch0 = self.stats.t_fetch;
+        let epoch = self.stats.publishes;
         let r = if ok {
             let mut p = Published {
                 team: &self.team,
@@ -468,12 +489,30 @@ impl<T: HaloElem> Halo<T> {
                 ghost: &mut self.ghost,
                 opts: &self.opts,
                 stats: &mut self.stats,
+                pending: &mut self.pending,
+                epoch,
                 x,
             };
             Some(f(&mut p))
         } else {
             None
         };
+        // id fetches that `f` started and did not wait for complete here, before the release barrier (the owners
+        // read their blocks only between the two barriers)
+        let tw = Instant::now();
+        let mut drained = false;
+        for p in self.pending.drain(..).flatten() {
+            for l in p.loads {
+                drop(l.block());
+            }
+            for t in p.rows {
+                drop(t.block());
+            }
+            drained = true;
+        }
+        if drained {
+            self.stats.t_fetch += tw.elapsed().as_secs_f64();
+        }
         self.stats.t_compute += t1.elapsed().as_secs_f64() - (self.stats.t_fetch - fetch0);
         let t2 = Instant::now();
         self.team.barrier();
@@ -587,6 +626,9 @@ pub struct Published<'h, T: HaloElem> {
     ghost: &'h mut Vec<T>,
     opts: &'h HaloOpts,
     stats: &'h mut HaloStats,
+    pending: &'h mut Vec<Option<PendingIds<T>>>,
+    /// the publication number, to reject a ticket of another publication
+    epoch: u64,
     x: &'h [T],
 }
 
@@ -771,6 +813,300 @@ impl<T: HaloElem> Published<'_, T> {
             ));
         }
         Ok(())
+    }
+}
+
+/// A started id fetch of the current publication ([`Published::start_fetch_ids`]); [`Published::wait_ids`] turns it
+/// into the rows. Not `Clone`: each ticket is waited for at most once. A ticket that is never waited for is completed
+/// (and its rows discarded) before the release barrier of its publication.
+#[derive(Debug, PartialEq, Eq)]
+#[must_use]
+pub struct IdsTicket {
+    slot: usize,
+    epoch: u64,
+}
+
+impl<T: HaloElem> Published<'_, T> {
+    /// One-sided, **non-blocking**: start fetching the rows `ids` (global indices, strictly increasing, below
+    /// `n`) of the published vector, `width` elements per row. Rows of this PE's own block are not fetched (the
+    /// view reads them from the local part); the others are requested from their owners with one batched load per
+    /// owner and piece of at most [`HaloOpts::get_piece`] rows (Lamellar's `batch_load`, which aggregates the
+    /// indices per destination PE), all in flight at once. Returns at once with a ticket; compute on [`Self::local`]
+    /// or start more fetches, then call [`Self::wait_ids`]. Unlike [`Self::fetch_part`] the rows need no plan, so
+    /// the list may change on every publication.
+    ///
+    /// The loads are served by the owners' Lamellar threads (active messages), so a PE with
+    /// `LAMELLAR_THREADS=1` serves them only while it waits in the runtime (in `wait_ids` or a barrier).
+    pub fn start_fetch_ids(&mut self, ids: &[u64]) -> Result<IdsTicket, DistError> {
+        let n = self.part.n();
+        if ids.windows(2).any(|w| w[0] >= w[1]) || ids.last().is_some_and(|&l| l >= n) {
+            return Err(DistError::OutOfRange);
+        }
+        let t0 = Instant::now();
+        let lr = self.part.range(self.me);
+        let remote: Vec<u64> = ids.iter().copied().filter(|r| !lr.contains(r)).collect();
+        let w = self.width;
+        let piece = self.opts.get_piece.max(1);
+        let mut loads = Vec::new();
+        let mut i = 0;
+        while i < remote.len() {
+            // one owner per load, at most `piece` rows
+            let p = self.part.owner(remote[i]).ok_or(DistError::OutOfRange)?;
+            let pr = self.part.range(p);
+            let mut j = i;
+            while j < remote.len() && remote[j] < pr.end && j - i < piece {
+                j += 1;
+            }
+            let base = p * self.cap * self.stride;
+            let mut idx = Vec::with_capacity((j - i) * w);
+            for &r in &remote[i..j] {
+                let at = base + (r - pr.start) as usize * w;
+                idx.extend(at..at + w);
+            }
+            // SAFETY: the indices lie in the owner's block (rows of its partition range, `width` elements each,
+            // inside `cap * stride`); the owner does not write its block before every PE has entered the release
+            // barrier of this publication, and every load of this publication completes before this PE enters it
+            // (`wait_ids`, or the drain in `with_published`).
+            loads.push(unsafe { self.buf.batch_load(idx) });
+            i = j;
+        }
+        self.stats.t_fetch += t0.elapsed().as_secs_f64();
+        let slot = self.pending.len();
+        self.pending.push(Some(PendingIds {
+            loads,
+            rows: Vec::new(),
+            ids: remote,
+        }));
+        Ok(IdsTicket {
+            slot,
+            epoch: self.epoch,
+        })
+    }
+
+    /// Wait for the fetch of `ticket` and return its rows. `BadPart` for a ticket of another publication or one
+    /// already waited for.
+    pub fn wait_ids(&mut self, ticket: IdsTicket) -> Result<IdsView<'_, T>, DistError> {
+        if ticket.epoch != self.epoch {
+            return Err(DistError::BadPart);
+        }
+        let p = self
+            .pending
+            .get_mut(ticket.slot)
+            .and_then(Option::take)
+            .ok_or(DistError::BadPart)?;
+        let t0 = Instant::now();
+        let mut data = Vec::with_capacity(p.ids.len() * self.width);
+        for l in p.loads {
+            data.extend(l.block());
+        }
+        for t in p.rows {
+            data.extend(t.block());
+        }
+        self.stats.t_fetch += t0.elapsed().as_secs_f64();
+        self.stats.bytes_fetched += (data.len() * std::mem::size_of::<T>()) as u64;
+        if data.len() != p.ids.len() * self.width {
+            return Err(DistError::Runtime("batched load returned the wrong length"));
+        }
+        let lr = self.part.range(self.me);
+        Ok(IdsView {
+            lo: lr.start,
+            hi: lr.end,
+            width: self.width,
+            x: self.x,
+            ids: p.ids,
+            data,
+        })
+    }
+
+    /// One-sided, blocking: [`Self::start_fetch_ids`] then [`Self::wait_ids`].
+    pub fn fetch_ids(&mut self, ids: &[u64]) -> Result<IdsView<'_, T>, DistError> {
+        let t = self.start_fetch_ids(ids)?;
+        self.wait_ids(t)
+    }
+}
+
+impl<T: RowFetchElem> Published<'_, T> {
+    /// **Non-blocking**, row-granular [`Self::start_fetch_ids`]: the same rows, ticket, view and rules, but each owner
+    /// receives one active message per piece of at most [`HaloOpts::get_piece`] rows, carrying one `u32` local row
+    /// offset per row, and returns the rows back to back (`width` elements each). Traffic per row is 4 bytes of
+    /// request and the row itself, against one index per element for `start_fetch_ids`, so it is the better choice
+    /// for short rows (an embedding of 2 coordinates, say) and random id lists. Wait with [`Self::wait_ids`].
+    ///
+    /// The messages are executed by the owners' Lamellar threads, so (as for `start_fetch_ids`) a PE with
+    /// `LAMELLAR_THREADS=1` serves them only while it waits in the runtime. `BadLayout` if a PE owns more than
+    /// `u32::MAX` rows.
+    pub fn start_fetch_rows(&mut self, ids: &[u64]) -> Result<IdsTicket, DistError> {
+        let n = self.part.n();
+        if ids.windows(2).any(|w| w[0] >= w[1]) || ids.last().is_some_and(|&l| l >= n) {
+            return Err(DistError::OutOfRange);
+        }
+        if self.cap > u32::MAX as usize {
+            return Err(DistError::BadLayout("more than u32::MAX rows on a PE"));
+        }
+        let t0 = Instant::now();
+        let lr = self.part.range(self.me);
+        let remote: Vec<u64> = ids.iter().copied().filter(|r| !lr.contains(r)).collect();
+        let piece = self.opts.get_piece.max(1);
+        let mut rows = Vec::new();
+        let mut i = 0;
+        while i < remote.len() {
+            // one owner per message, at most `piece` rows
+            let p = self.part.owner(remote[i]).ok_or(DistError::OutOfRange)?;
+            let pr = self.part.range(p);
+            let mut j = i;
+            while j < remote.len() && remote[j] < pr.end && j - i < piece {
+                j += 1;
+            }
+            // local row offsets at the owner (below `cap`, checked above)
+            let offsets: Vec<u32> = remote[i..j]
+                .iter()
+                .map(|&r| (r - pr.start) as u32)
+                .collect();
+            // The owner reads rows of its block only; it does not write its block before every PE has entered the
+            // release barrier of this publication, and every message of this publication completes before this PE
+            // enters it (`wait_ids`, or the drain in `with_published`).
+            rows.push(T::start_rows(self.team, p, self.buf, self.width, offsets));
+            i = j;
+        }
+        self.stats.t_fetch += t0.elapsed().as_secs_f64();
+        let slot = self.pending.len();
+        self.pending.push(Some(PendingIds {
+            loads: Vec::new(),
+            rows,
+            ids: remote,
+        }));
+        Ok(IdsTicket {
+            slot,
+            epoch: self.epoch,
+        })
+    }
+
+    /// One-sided, blocking: [`Self::start_fetch_rows`] then [`Self::wait_ids`].
+    pub fn fetch_rows(&mut self, ids: &[u64]) -> Result<IdsView<'_, T>, DistError> {
+        let t = self.start_fetch_rows(ids)?;
+        self.wait_ids(t)
+    }
+}
+
+mod row_fetch_sealed {
+    pub trait Sealed {}
+}
+
+/// Element types of the row-granular id fetch [`Published::start_fetch_rows`]: `f32`, `f64`, `u32` and `u64`.
+/// Sealed: each type needs its own (non-generic) active message, which this module defines.
+pub trait RowFetchElem: HaloElem + row_fetch_sealed::Sealed {
+    /// Send one row request to `pe` (rows at local offsets `offsets`, `width` elements each, of `pe`'s block of
+    /// `buf`) and return the running task.
+    #[doc(hidden)]
+    fn start_rows(
+        team: &Arc<LamellarTeam>,
+        pe: usize,
+        buf: &UnsafeArray<Self>,
+        width: usize,
+        offsets: Vec<u32>,
+    ) -> LamellarTask<Vec<Self>>;
+}
+
+/// The request of [`Published::start_fetch_rows`] for one element type: the owner copies the rows at `offsets`
+/// (local row offsets, `width` elements each) of its block of `buf` into the reply. An offset outside the block
+/// ends the reply early, which the requester reports as a wrong length.
+macro_rules! row_fetch_elem {
+    ($t:ident, $am:ident) => {
+        #[lamellar::AmData(Clone, Debug)]
+        struct $am {
+            buf: UnsafeArray<$t>,
+            width: u32,
+            offsets: Vec<u32>,
+        }
+
+        #[lamellar::am]
+        impl LamellarAM for $am {
+            async fn exec(self) -> Vec<$t> {
+                let w = self.width as usize;
+                // SAFETY: only reads of this PE's block, which its owner does not write while a publication's
+                // fetches are outstanding (see `Published::start_fetch_rows`).
+                let loc = unsafe { self.buf.local_data() };
+                let mut out = Vec::with_capacity(self.offsets.len() * w);
+                for &o in &self.offsets {
+                    let s = o as usize * w;
+                    match loc.get(s..s + w) {
+                        Some(r) => out.extend_from_slice(r),
+                        None => break,
+                    }
+                }
+                out
+            }
+        }
+
+        impl row_fetch_sealed::Sealed for $t {}
+
+        impl RowFetchElem for $t {
+            fn start_rows(
+                team: &Arc<LamellarTeam>,
+                pe: usize,
+                buf: &UnsafeArray<Self>,
+                width: usize,
+                offsets: Vec<u32>,
+            ) -> LamellarTask<Vec<Self>> {
+                let am = $am {
+                    buf: buf.clone(),
+                    width: width as u32,
+                    offsets,
+                };
+                team.exec_am_pe(pe, am).spawn()
+            }
+        }
+    };
+}
+
+row_fetch_elem!(f32, RowsAmF32);
+row_fetch_elem!(f64, RowsAmF64);
+row_fetch_elem!(u32, RowsAmU32);
+row_fetch_elem!(u64, RowsAmU64);
+
+/// The rows of an id fetch ([`Published::wait_ids`]): the fetched remote rows and this PE's local rows.
+pub struct IdsView<'p, T> {
+    lo: u64,
+    hi: u64,
+    width: usize,
+    x: &'p [T],
+    ids: Vec<u64>,
+    data: Vec<T>,
+}
+
+impl<T: Copy> IdsView<'_, T> {
+    /// The fetched (remote) ids, increasing; row `i` of [`Self::remote_rows`] is `ids()[i]`.
+    pub fn ids(&self) -> &[u64] {
+        &self.ids
+    }
+
+    /// The fetched rows back to back (`width` elements each), in the order of [`Self::ids`].
+    pub fn remote_rows(&self) -> &[T] {
+        &self.data
+    }
+
+    /// Fetched row number `i` (the `i`-th entry of [`Self::ids`]), without a search.
+    #[inline]
+    pub fn remote_row(&self, i: usize) -> Option<&[T]> {
+        let w = self.width;
+        self.data.get(i * w..(i + 1) * w)
+    }
+
+    /// Row `r` of the global vector if it is local or was fetched (binary search over the fetched ids).
+    #[inline]
+    pub fn row(&self, r: u64) -> Option<&[T]> {
+        let w = self.width;
+        if r >= self.lo && r < self.hi {
+            let i = (r - self.lo) as usize * w;
+            return self.x.get(i..i + w);
+        }
+        let i = self.ids.binary_search(&r).ok()?;
+        self.remote_row(i)
+    }
+
+    /// Give back the fetched rows (to reuse the allocation).
+    pub fn into_remote(self) -> (Vec<u64>, Vec<T>) {
+        (self.ids, self.data)
     }
 }
 

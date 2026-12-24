@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod lseda_tests;
 mod modp_tests;
 mod s1_bench;
 mod s1_io;
@@ -874,6 +875,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
             .ok_or("needs a directory".into())
     };
     match cmd {
+        "lseda" => lseda_tests::run(&cx.team, &mut cx.comm),
         "fold" => fold(cx),
         "tree" => tree(cx),
         "node" => node(cx),
@@ -1140,6 +1142,7 @@ fn main() {
                 "modp-fail",
                 "modp-ckpt",
                 "s2",
+                "lseda",
             ]
             .map(String::from)
             .to_vec(),

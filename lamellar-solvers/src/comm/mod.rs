@@ -124,6 +124,25 @@ pub trait Comm {
         let _ = members;
         Err(CommError::Unsupported("split"))
     }
+    /// In-place element-wise maximum of f32 values over all PEs, in the IEEE 754 totalOrder (`f32::total_cmp`:
+    /// `-0 < +0`, a positive NaN above `+inf`, a negative NaN below `-inf`). Postcondition: `buf` is bitwise
+    /// identical on every PE and equal to the left fold in PE order with that maximum (which does not depend on the
+    /// order). The provided method is one [`Comm::allreduce_u64`] with [`ReduceOp::Max`] of order-preserving keys,
+    /// so it returns [`CommError::Unsupported`] (on every PE) on a communicator without `allreduce_u64`.
+    fn allreduce_max_f32(&mut self, buf: &mut [f32]) -> Result<(), CommError> {
+        collectives::minmax_f32(self, buf, false)
+    }
+    /// [`Comm::allreduce_max_f32`] with the minimum in the same order.
+    fn allreduce_min_f32(&mut self, buf: &mut [f32]) -> Result<(), CommError> {
+        collectives::minmax_f32(self, buf, true)
+    }
+    /// Variable-length all-gather: every PE passes its own number of words (zero allowed) and gets every PE's words
+    /// in rank order with their offsets ([`AllGatherV`]), identical on every PE and exact for any u64 (floats as
+    /// `to_bits`). The provided method costs one all-gather of the lengths and one [`Comm::allreduce_sum`] of
+    /// `4 * total` values, so it suits gathers of modest size (setup data, counts, small tables).
+    fn allgatherv_u64(&mut self, mine: &[u64]) -> Result<AllGatherV, CommError> {
+        collectives::allgatherv_u64(self, mine)
+    }
 }
 
 /// The argument rules of [`Comm::split`]: `members` non-empty, strictly increasing, every entry below `size`.
@@ -183,6 +202,15 @@ impl<C: Comm + ?Sized> Comm for &mut C {
     }
     fn split(&mut self, members: &[u32]) -> Result<Option<Box<dyn Comm + Send>>, CommError> {
         (**self).split(members)
+    }
+    fn allreduce_max_f32(&mut self, buf: &mut [f32]) -> Result<(), CommError> {
+        (**self).allreduce_max_f32(buf)
+    }
+    fn allreduce_min_f32(&mut self, buf: &mut [f32]) -> Result<(), CommError> {
+        (**self).allreduce_min_f32(buf)
+    }
+    fn allgatherv_u64(&mut self, mine: &[u64]) -> Result<AllGatherV, CommError> {
+        (**self).allgatherv_u64(mine)
     }
 }
 
@@ -339,6 +367,9 @@ pub fn check_agreement<C: Comm + ?Sized>(comm: &mut C, values: &[u64]) -> Result
     }
     Ok(())
 }
+
+mod collectives;
+pub use collectives::AllGatherV;
 
 #[cfg(test)]
 mod tests {

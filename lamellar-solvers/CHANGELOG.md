@@ -57,6 +57,23 @@ preview. Its API may still change, and it is not published on crates.io until th
   next number is now after every name present as well. The other PEs also open `dir` before they use names the root
   has just created, and every PE before a load (close-to-open revalidation of cached lookups on NFS).
 
+### For lamellar-lseda: id fetches, f32 min / max, variable-length all-gather
+
+- `dist`: `Published::start_fetch_ids` / `wait_ids` / `fetch_ids` fetch an explicit, sorted list of rows of the
+  published vector without a `HaloPlan`, non-blocking: one batched load per owner PE (and piece of `get_piece`
+  rows), all in flight at once, returned as an `IdsView` (`row`, `remote_row`, `ids`). A ticket not waited for is
+  completed before the release barrier. Additive; `fetch_part` and `get` are unchanged.
+- `dist` (SOLV-LSEDA2): `Published::start_fetch_rows` / `fetch_rows`, the row-granular form of `start_fetch_ids`
+  (same ticket, `wait_ids` and `IdsView`) for the element types of the sealed trait `RowFetchElem` (`f32`, `f64`,
+  `u32`, `u64`): one active message per owner and piece carries a `u32` local row offset per row, and the owner
+  returns the rows back to back. `start_fetch_ids` sends one index per element, which costs 2-3x for rows of 2 f32
+  (the UMAP layout's ghost rows). Additive; `start_fetch_ids` is unchanged.
+- `comm`: provided `Comm` methods `allreduce_max_f32` / `allreduce_min_f32` (IEEE totalOrder, bitwise identical on
+  every PE, one `allreduce_u64` of order-preserving keys) and `allgatherv_u64` (`AllGatherV` with per-rank offsets;
+  one all-gather of the lengths and one `allreduce_sum`). Existing communicators get them unchanged; `TeamComm`'s
+  transports are not touched.
+- dist-tests: `lseda` subcommand (in `all`); `tests/collectives.rs` on simulated PEs.
+
 ### S4: TSQR, tall SVD, small dense kernels, entropy
 
 - `tsqr`: deterministic distributed TSQR over `Comm`. Householder leaves, a canonical binary tree (per PE, then over
