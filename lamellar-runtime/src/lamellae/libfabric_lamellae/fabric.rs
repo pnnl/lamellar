@@ -6886,16 +6886,12 @@ impl LibfabricAlloc {
         ticket: Option<Arc<Ticket>>,
     ) {
         let bytes = std::mem::size_of_val(src);
-        // SAFETY: the caller guarantees `total` writable bytes at `result`, disjoint from `src`; this PE's block, at
-        // `team_pe() * bytes`, lies inside them (`team_pe() < num_pes()`).
-        unsafe {
-            std::ptr::write_bytes(result, 0, total);
-            std::ptr::copy_nonoverlapping(
-                src.as_ptr().cast::<u8>(),
-                result.add(self.team_pe() * bytes),
-                bytes,
-            );
-        }
+        // SAFETY: the caller guarantees `total` writable bytes at `result`.
+        unsafe { std::ptr::write_bytes(result, 0, total) };
+        // SAFETY: this PE's block, at `team_pe() * bytes`, lies inside those `total` bytes (`team_pe() < num_pes()`).
+        let dst = unsafe { result.add(self.team_pe() * bytes) };
+        // SAFETY: `dst` has `bytes` writable bytes (above), and the caller guarantees `result` is disjoint from `src`.
+        unsafe { std::ptr::copy_nonoverlapping(src.as_ptr().cast::<u8>(), dst, bytes) };
         let op = AllReduceOp::BitOr;
         let addr = result as usize;
         if total.is_multiple_of(8) && addr.is_multiple_of(std::mem::align_of::<u64>()) {
