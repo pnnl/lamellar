@@ -946,11 +946,16 @@ impl ScalarSingleOpAmReturn {
 impl LamellarAM for ScalarSingleOpAmReturn {
     async fn exec(&self) -> Vec<u8> {
         let array = self.array.clone();
-        if self.opt {
+        // Deliberate: the dispatch over every element type and op makes a large future, as in the batch AMs above.
+        // Boxing it, as clippy::large_futures suggests, cost up to 0.4 us per remote op on libfabric (PERF-ATOM2), and
+        // this AM exists to make single remote ops cheap, so the future stays inline.
+        #[allow(clippy::large_futures)]
+        let bytes = if self.opt {
             self.option_type(&self.idx_val, array).await
         } else {
             self.bare_type(&self.idx_val, array).await
-        }
+        };
+        bytes
     }
 }
 

@@ -464,10 +464,12 @@ impl<T: AmDist + Dist + 'static> UnsafeArray<T> {
         if i_len == 1
             && let Some(elem) = self.direct_elem(&byte_array, indices[0].first())
         {
+            // SAFETY: `direct_elem` only returns an element when `T` is a native-atomic integer type, for which all-zero
+            // bytes are a valid value (a load does not read its operand).
+            let operand: T = unsafe { std::mem::zeroed() };
             // SAFETY: `direct_elem` returns a live, aligned element of this native-atomic array, which the handle's
-            // `byte_array` keeps alive; `T` is an integer type, for which all-zero bytes are a valid value (a load does
-            // not read its operand).
-            let op = unsafe { DirectOp::new(elem, op, std::mem::zeroed()) };
+            // `byte_array` keeps alive.
+            let op = unsafe { DirectOp::new(elem, op, operand) };
             return ArrayFetchBatchOpHandle::new_direct(byte_array, op);
         }
         if i_len == 1 && ScalarType::get_type::<T>().is_some() {
