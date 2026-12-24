@@ -3,7 +3,7 @@
 //! Before this, every worker thread spun for good, so with one PE per core group and every core in use (16 PEs x 4
 //! threads on a 64-core node) a busy system daemon had to preempt one of the PE threads. When the thread it lands on is
 //! the one every other PE waits for (a PE's main thread in a barrier), every PE of the job waits as long (120-250 ms
-//! stalls on the deception cluster, LAT-TAIL1). With parking, a PE that has nothing to run gives cores back to the OS.
+//! stalls on a large InfiniBand cluster, LAT-TAIL1). With parking, a PE that has nothing to run gives cores back to the OS.
 //!
 //! # Policy
 //!

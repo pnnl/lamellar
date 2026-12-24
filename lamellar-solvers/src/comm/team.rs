@@ -83,7 +83,7 @@ pub enum NodeAware {
     Off,
     /// every buffer above `allgather_max`, whenever the hosts allow it
     On,
-    /// the measured crossover (deception, 16 PEs per node, ucx and libfabric): every buffer above `allgather_max`
+    /// the measured crossover (InfiniBand cluster, 16 PEs per node, ucx and libfabric): every buffer above `allgather_max`
     /// from [`NODE_AWARE_HOSTS`] hosts on; with fewer hosts only buffers of at most [`NODE_AWARE_SMALL`] words
     Auto,
 }
