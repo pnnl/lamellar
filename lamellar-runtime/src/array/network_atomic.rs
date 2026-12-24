@@ -834,8 +834,9 @@ impl<'a, T: Dist + std::fmt::Debug> std::fmt::Debug for NetworkAtomicElementRef<
 /// # When to use it
 /// A single-element operation on a remote element (`fetch_add`, `add`, `compare_exchange`, `load`, `store`, `swap`, ...)
 /// is a network atomic, with no active message: we measured a blocking `fetch_add` on a remote `u64` at about 5 µs with
-/// `ucx` on InfiniBand, against 50-85 µs on an [AtomicArray](crate::array::AtomicArray), which runs it on the owner's CPU
-/// (1-2 nodes, 16 PEs x 4 threads per node). Use it for counters, flags, slot reservations and locks that many PEs update
+/// `ucx` on InfiniBand, against about 36 µs on an [AtomicArray](crate::array::AtomicArray) element of a PE on another
+/// node, which runs it on the owner's CPU (2 nodes, 16 PEs per node; 50-85 µs before the 0.9.x point release). Use it
+/// for counters, flags, slot reservations and locks that many PEs update
 /// one element at a time, waiting for each operation. Keep an `AtomicArray` for data that is mostly updated by its owner,
 /// through `local_data()` or in batches: on a backend whose device atomics are not coherent with the CPU (`ucx` over
 /// InfiniBand by default), those updates also go through the device here, one element at a time (30 to 200 times slower

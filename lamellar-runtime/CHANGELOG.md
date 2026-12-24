@@ -115,8 +115,9 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
   as an active message on the owner PE, so that it stays coherent with the owner's local accesses on every backend
   (network-device atomics, as on InfiniBand ConnectX adapters, are not coherent with CPU atomics). This has been so since
   0.9.0 and is not new in this release, but in 0.8 `AtomicArray::new` used network atomics whenever the backend had them,
-  and the 0.9.0 notes did not say that this changed. A blocking remote `fetch_add` on an `AtomicArray<u64>` takes about
-  50-85 µs with `ucx` on InfiniBand (1-2 nodes, 16 PEs x 4 threads per node), against about 5 µs on a
+  and the 0.9.0 notes did not say that this changed. A blocking remote `fetch_add` on an `AtomicArray<u64>` took about
+  50-85 µs with `ucx` on InfiniBand (1-2 nodes, 16 PEs x 4 threads per node), and about 36 µs to a PE on another node
+  with this release's faster single-element operations (see Performance), against about 5 µs on a
   `NetworkAtomicArray<u64>`. Codes that mostly do single-element remote atomics on counters, flags or slot reservations,
   waiting for each one, should use `NetworkAtomicArray` (same operation API; `NetworkAtomicArray::new` or
   `into_network_atomic()`); with many operations in flight at once, `AtomicArray`'s aggregated messages stay faster. Its

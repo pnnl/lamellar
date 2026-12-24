@@ -758,13 +758,14 @@ impl<'a, T: Dist + std::fmt::Debug> std::fmt::Debug for AtomicElementRef<'a, T> 
 /// those to the owning PE as well.
 ///
 /// # Performance: remote single-element atomics
-/// An operation on an element owned by another PE runs on the owner PE's CPU, sent there as an active message, so that it
-/// is coherent with the owner's local accesses on every backend. A blocking `fetch_add` or `compare_exchange` on one
-/// remote element therefore costs an active-message round trip (we measured 50-85 µs for a `u64` `fetch_add` with `ucx`
-/// on InfiniBand, 1-2 nodes at 16 PEs x 4 threads per node). Operations on the calling PE's own elements, the
-/// `local_data()` accessors and the batched operations are fast. For integer arrays whose time goes to single-element
-/// remote atomics (counters, flags, slot reservations), a [NetworkAtomicArray][crate::array::NetworkAtomicArray] performs
-/// them as network atomics (about 5 µs in the same test) and has the same operation API; read
+/// An operation on an element owned by another PE runs on the owner PE's CPU, sent there as an active message, so that
+/// it is coherent with the owner's local accesses on every backend (outside the direct case above). A blocking
+/// `fetch_add` or `compare_exchange` on one element of a PE on another node therefore costs an active-message round
+/// trip (we measured about 36 µs for a `u64` `fetch_add` with `ucx` on InfiniBand, 2 nodes at 16 PEs per node; 50-85 µs
+/// before the 0.9.x point release). Operations on the calling PE's own elements, the `local_data()` accessors and the
+/// batched operations are fast. For integer arrays whose time goes to single-element remote atomics (counters, flags,
+/// slot reservations), a [NetworkAtomicArray][crate::array::NetworkAtomicArray] performs them as network atomics (about
+/// 5 µs with `ucx` on InfiniBand) and has the same operation API; read
 /// [choosing between AtomicArray and NetworkAtomicArray](crate::array#choosing-between-atomicarray-and-networkatomicarray)
 /// for its restrictions first. In 0.8, `AtomicArray::new` picked network atomics when the backend had them; since 0.9.0 it
 /// never does.

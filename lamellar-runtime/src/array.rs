@@ -78,13 +78,15 @@
 //!    `batch_compare_exchange`, ...), which send one message per owner PE for the whole batch, are fast. This is the right
 //!    type for most codes. Every element type works.
 //!  - A [NetworkAtomicArray] operation on one element is a network atomic: the network device (or, on providers that
-//!    implement atomics in software, the provider on the target) applies it, without an active message. On an InfiniBand
-//!    cluster with the `ucx` backend we measured a blocking `fetch_add` on a remote `u64` at about 5 µs, against 50-85 µs on
-//!    an `AtomicArray<u64>` (1-2 nodes, 16 PEs x 4 threads per node). Use it for codes whose time goes to single-element
-//!    remote atomics on counters, flags, slot reservations or locks, where each operation is waited for (a blocking call,
-//!    or an `await` before the next one). With many single-element operations in flight at once (spawned, then waited for
-//!    together), the active messages of an `AtomicArray` are aggregated and were faster in our tests (about 2.3 against
-//!    4 µs per operation at 2 nodes, on `ucx` and on `libfabric`).
+//!    implement atomics in software, the provider on the target) applies it, without an active message. On an
+//!    InfiniBand cluster with the `ucx` backend we measured a blocking `fetch_add` on a remote `u64` at about 5 µs,
+//!    against about 36 µs on an `AtomicArray<u64>` element of a PE on another node (2 nodes, 16 PEs per node; 50-85 µs
+//!    before the 0.9.x point release, which also applies single-element ops on same-node elements of integer
+//!    `AtomicArray`s directly as CPU atomics, at about 0.5 µs). Use it for codes whose time goes to single-element
+//!    remote atomics on counters, flags, slot reservations or locks, where each operation is waited for (a blocking
+//!    call, or an `await` before the next one). With many single-element operations in flight at once (spawned, then
+//!    waited for together), the active messages of an `AtomicArray` are aggregated and were faster in our tests (about
+//!    2.3 against 4 µs per operation at 2 nodes, on `ucx` and on `libfabric`).
 //!
 //! The price of a `NetworkAtomicArray` is that, on a backend whose device atomics are not coherent with CPU atomics (see
 //! [atomic coherence](#atomic-coherence)), the calling PE's own elements are also updated through the device: local
