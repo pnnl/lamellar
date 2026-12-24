@@ -4,6 +4,13 @@
 //! order. With `par` (and the `rayon` feature) the chunks are computed on the caller's current rayon pool; the result
 //! does not depend on the thread count or the schedule, nor on `par`. The element-wise kernels have no reduction and
 //! give the same bits either way.
+//!
+//! Loop structure (bits unchanged by it): every accumulator takes its terms in element order within its chunk, but
+//! several independent accumulators share one loop, so the loop is not bound by the latency of one serial chain of
+//! adds. Multi-vector dots sweep a chunk of `w` once for [`JB`] vectors of `v` at a time (one accumulator each);
+//! one-vector reductions sweep [`CB`] chunks side by side (one accumulator per chunk). The combinations
+//! (`sub_comb`, `add_comb`) apply [`JB`] vectors per pass over a chunk, each element still taking the vectors in
+//! order. The kernels before this rewrite are kept test-only in `reference.rs`, and the tests compare bits.
 
 #![forbid(unsafe_code)]
 
@@ -12,7 +19,51 @@ use crate::{VCHUNK, c64};
 #[cfg(feature = "rayon")]
 use rayon::prelude::*;
 
+#[cfg(all(test, feature = "rayon"))]
+mod bench;
+#[cfg(test)]
+mod diff_tests;
+#[cfg(feature = "simd-kernels")]
+pub(crate) mod lanes;
+#[cfg(all(test, feature = "simd-kernels"))]
+mod lanes_tests;
+#[cfg(test)]
+mod reference;
+
 const ZERO: c64 = c64::new(0.0, 0.0);
+
+/// Vectors of `v` taken per pass over a chunk by the multi-vector dots and combinations.
+const JB: usize = 4;
+/// Chunks swept side by side by a one-vector reduction.
+const CB: usize = 4;
+
+/// The fixed-lane-order variant of the reductions in use (feature `simd-kernels`, see `lanes`); `None`: the default
+/// kernels of this file.
+#[cfg(feature = "simd-kernels")]
+type Simd = Option<lanes::Sel>;
+/// Without the feature there is no variant: always `None`.
+#[cfg(not(feature = "simd-kernels"))]
+type Simd = Option<std::convert::Infallible>;
+
+/// The process-wide [`Simd`] selection.
+#[inline]
+fn simd() -> Simd {
+    #[cfg(feature = "simd-kernels")]
+    {
+        lanes::selected()
+    }
+    #[cfg(not(feature = "simd-kernels"))]
+    {
+        None
+    }
+}
+
+/// Chunk `b` of `0..n`.
+#[cfg(feature = "simd-kernels")]
+#[inline]
+fn chunk_range(b: usize, n: usize) -> std::ops::Range<usize> {
+    b * VCHUNK..((b + 1) * VCHUNK).min(n)
+}
 
 /// Whether to use the rayon pool.
 #[inline]
@@ -20,44 +71,337 @@ fn use_par(par: bool) -> bool {
     cfg!(feature = "rayon") && par
 }
 
-/// Partial dots of chunk `[lo, hi)`: `h[2j] + i h[2j+1] = sum_i conj(v_j[i]) w[i]`.
-fn dots_chunk(v: &[&[c64]], w: &[c64], lo: usize, hi: usize) -> Vec<f64> {
-    let mut h = vec![0.0f64; 2 * v.len()];
-    for (j, vj) in v.iter().enumerate() {
-        let mut s = ZERO;
-        for i in lo..hi {
-            s += vj[i].conj() * w[i];
+/// The neutral element `f64` sums start from (`Iterator::sum`), so that accumulators written as loops give the bits
+/// of the `.sum()` they replace, signed zeros included.
+#[inline]
+fn sum_zero() -> f64 {
+    std::iter::empty::<f64>().sum()
+}
+
+/// `out[k] = sum_{i in w} conj(vs[k][lo + i]) w[i]` for the `B` vectors of `vs`, each accumulated from zero in element
+/// order (one pass over `w`).
+#[inline(always)]
+fn dots_block_plain<S: Scalar, const B: usize>(vs: &[&[S]], w: &[S], lo: usize, out: &mut [S]) {
+    let n = w.len();
+    let vb: [&[S]; B] = std::array::from_fn(|k| &vs[k][lo..lo + n]);
+    let mut s = [S::zero(); B];
+    for (i, &wi) in w.iter().enumerate() {
+        for (sk, vk) in s.iter_mut().zip(&vb) {
+            *sk += vk[i].conj() * wi;
         }
-        h[2 * j] += s.re;
-        h[2 * j + 1] += s.im;
+    }
+    out[..B].copy_from_slice(&s);
+}
+
+/// `out[j] = sum_{i in w} conj(v[j][lo + i]) w[i]` for every vector of `v`, [`JB`] vectors per pass.
+fn dots_blocked<S: Scalar>(v: &[&[S]], w: &[S], lo: usize, out: &mut [S]) {
+    let mut j = 0;
+    while j + JB <= v.len() {
+        dots_block::<S, JB>(&v[j..j + JB], w, lo, &mut out[j..j + JB]);
+        j += JB;
+    }
+    let (r, o) = (&v[j..], &mut out[j..]);
+    match r.len() {
+        3 => dots_block::<S, 3>(r, w, lo, o),
+        2 => dots_block::<S, 2>(r, w, lo, o),
+        1 => dots_block::<S, 1>(r, w, lo, o),
+        _ => {}
+    }
+}
+
+/// `w[t] -= sum_k vs[k][lo + t] cs[k]` (`ADD` false) or `w[t] += ...` (`ADD` true) for the `B` vectors of `vs`, the
+/// vectors in order for each element.
+#[inline(always)]
+fn comb_block_plain<S: Scalar, const B: usize, const ADD: bool>(
+    vs: &[&[S]],
+    cs: &[S],
+    w: &mut [S],
+    lo: usize,
+) {
+    let n = w.len();
+    let vb: [&[S]; B] = std::array::from_fn(|k| &vs[k][lo..lo + n]);
+    let cb: [S; B] = std::array::from_fn(|k| cs[k]);
+    for (i, x) in w.iter_mut().enumerate() {
+        let mut e = *x;
+        for (vk, &ck) in vb.iter().zip(&cb) {
+            if ADD {
+                e += vk[i] * ck;
+            } else {
+                e -= vk[i] * ck;
+            }
+        }
+        *x = e;
+    }
+}
+
+/// Byte offset between the positions the vectors of a block are at (see [`dots_block`]). Vectors allocated alike sit
+/// at addresses congruent modulo a large power of two, and sweeping several of them at the same index then runs at
+/// a fraction of the speed of one (measured: 0.5x at 2^22 elements); shifting them against each other by this much
+/// removes that.
+const SKEW_BYTES: usize = 16 * 1024 + 64;
+/// Vectors shorter than this (in bytes) are swept unskewed.
+const SKEW_MIN_BYTES: usize = 8 << 20;
+
+/// The skew in elements of `S` for vectors of `len` elements (0: none; vectors that fit in cache gain nothing from
+/// it and pay for the ramps).
+#[inline(always)]
+fn skew<S>(len: usize) -> usize {
+    if len * std::mem::size_of::<S>() < SKEW_MIN_BYTES {
+        return 0;
+    }
+    SKEW_BYTES / std::mem::size_of::<S>()
+}
+
+/// The time segments of a skewed block of `b` vectors over `n` elements with skew `d`: vector `k` takes element
+/// `t - k d` at time `t`. Calls `seg(t0, len, k0, k1)` for each nonempty segment `[t0, t0 + len)` in time order,
+/// with vectors `k0..k1` active (`n >= (b - 1) d`).
+#[inline(always)]
+fn skew_segments(b: usize, n: usize, d: usize, mut seg: impl FnMut(usize, usize, usize, usize)) {
+    let bound = |i: usize| if i < b { i * d } else { n + (i - b) * d };
+    for s in 0..2 * b - 1 {
+        let (t0, t1) = (bound(s), bound(s + 1));
+        let k0 = if s >= b { s - b + 1 } else { 0 };
+        let k1 = (s + 1).min(b);
+        if t1 > t0 {
+            seg(t0, t1 - t0, k0, k1);
+        }
+    }
+}
+
+/// `acc[k] += sum_{i < len} conj(v[k][i]) w[k][i]` for the `M` (vector, `w`) slice pairs, in element order.
+#[inline(always)]
+fn dots_seg<S: Scalar, const M: usize>(v: &[&[S]], w: &[&[S]], len: usize, acc: &mut [S]) {
+    let vb: [&[S]; M] = std::array::from_fn(|k| &v[k][..len]);
+    let wb: [&[S]; M] = std::array::from_fn(|k| &w[k][..len]);
+    let mut s: [S; M] = std::array::from_fn(|k| acc[k]);
+    for i in 0..len {
+        for k in 0..M {
+            s[k] += vb[k][i].conj() * wb[k][i];
+        }
+    }
+    acc[..M].copy_from_slice(&s);
+}
+
+/// `out[k] = sum_{i in w} conj(vs[k][lo + i]) w[i]` for the `B` vectors of `vs`, each accumulated from zero in element
+/// order. The vectors are swept skewed by [`skew`] elements (vector `k` is `k` skews behind vector 0), which changes
+/// when each term is added, not the order of any one sum.
+#[inline(always)]
+fn dots_block<S: Scalar, const B: usize>(vs: &[&[S]], w: &[S], lo: usize, out: &mut [S]) {
+    let n = w.len();
+    let d = skew::<S>(vs[0].len());
+    if B == 1 || d == 0 || n < (B - 1) * d {
+        return dots_block_plain::<S, B>(vs, w, lo, out);
+    }
+    let mut acc = [S::zero(); B];
+    skew_segments(B, n, d, |t0, len, k0, k1| {
+        let e = |k: usize| t0 - k * d;
+        let v: [&[S]; B] = std::array::from_fn(|j| {
+            let k = (k0 + j).min(k1 - 1);
+            &vs[k][lo + e(k)..lo + e(k) + len]
+        });
+        let ws: [&[S]; B] = std::array::from_fn(|j| {
+            let k = (k0 + j).min(k1 - 1);
+            &w[e(k)..e(k) + len]
+        });
+        let a = &mut acc[k0..k1];
+        match k1 - k0 {
+            1 => dots_seg::<S, 1>(&v, &ws, len, a),
+            2 => dots_seg::<S, 2>(&v, &ws, len, a),
+            3 => dots_seg::<S, 3>(&v, &ws, len, a),
+            4 => dots_seg::<S, 4>(&v, &ws, len, a),
+            _ => unreachable!(),
+        }
+    });
+    out[..B].copy_from_slice(&acc);
+}
+
+/// `w[e_k + i] -= v[k][i] c[k]` (`ADD`: `+=`) for `i < len` and the `M` vectors, the vectors in order at each `i`.
+#[inline(always)]
+fn comb_seg<S: Scalar, const M: usize, const ADD: bool>(
+    v: &[&[S]],
+    c: &[S],
+    w: &mut [S],
+    e: &[usize],
+    len: usize,
+) {
+    let vb: [&[S]; M] = std::array::from_fn(|k| &v[k][..len]);
+    let cb: [S; M] = std::array::from_fn(|k| c[k]);
+    let eb: [usize; M] = std::array::from_fn(|k| e[k]);
+    for i in 0..len {
+        for k in 0..M {
+            let x = &mut w[eb[k] + i];
+            if ADD {
+                *x += vb[k][i] * cb[k];
+            } else {
+                *x -= vb[k][i] * cb[k];
+            }
+        }
+    }
+}
+
+/// `w[t] -= sum_k vs[k][lo + t] cs[k]` (`ADD` false) or `w[t] += ...` (`ADD` true) for the `B` vectors of `vs`, the
+/// vectors in order for each element. Skewed like [`dots_block`]: vector `k` reaches an element `k` skews after
+/// vector `k - 1`, so each element still takes the vectors in order.
+#[inline(always)]
+fn comb_block<S: Scalar, const B: usize, const ADD: bool>(
+    vs: &[&[S]],
+    cs: &[S],
+    w: &mut [S],
+    lo: usize,
+) {
+    let n = w.len();
+    let d = skew::<S>(vs[0].len());
+    if B == 1 || d == 0 || n < (B - 1) * d {
+        return comb_block_plain::<S, B, ADD>(vs, cs, w, lo);
+    }
+    skew_segments(B, n, d, |t0, len, k0, k1| {
+        let e = |k: usize| t0 - k * d;
+        let pick = |j: usize| (k0 + j).min(k1 - 1);
+        let v: [&[S]; B] =
+            std::array::from_fn(|j| &vs[pick(j)][lo + e(pick(j))..lo + e(pick(j)) + len]);
+        let c: [S; B] = std::array::from_fn(|j| cs[pick(j)]);
+        let es: [usize; B] = std::array::from_fn(|j| e(pick(j)));
+        match k1 - k0 {
+            1 => comb_seg::<S, 1, ADD>(&v, &c, w, &es, len),
+            2 => comb_seg::<S, 2, ADD>(&v, &c, w, &es, len),
+            3 => comb_seg::<S, 3, ADD>(&v, &c, w, &es, len),
+            4 => comb_seg::<S, 4, ADD>(&v, &c, w, &es, len),
+            _ => unreachable!(),
+        }
+    });
+}
+
+/// `w -= sum_j c_j v_j` (`ADD` false) or `w += ...` (`ADD` true) on the chunk `w` at offset `lo`, [`JB`] vectors per
+/// pass.
+fn comb_blocked<S: Scalar, const ADD: bool>(v: &[&[S]], c: &[S], w: &mut [S], lo: usize) {
+    let k = v.len().min(c.len());
+    let mut j = 0;
+    while j + JB <= k {
+        comb_block::<S, JB, ADD>(&v[j..j + JB], &c[j..j + JB], w, lo);
+        j += JB;
+    }
+    let (r, rc) = (&v[j..k], &c[j..k]);
+    match r.len() {
+        3 => comb_block::<S, 3, ADD>(r, rc, w, lo),
+        2 => comb_block::<S, 2, ADD>(r, rc, w, lo),
+        1 => comb_block::<S, 1, ADD>(r, rc, w, lo),
+        _ => {}
+    }
+}
+
+/// The per-chunk results of `acc += term(x_i, y_i)` over the [`VCHUNK`] chunks of `x` and `y` (equal lengths), in
+/// chunk order: each chunk's accumulator starts at `zero` and takes its terms in element order, as a loop over that
+/// chunk alone would. [`CB`] full chunks are swept side by side in one loop (independent chains), in parallel per
+/// group of chunks with `par`.
+fn chunk_partials<A, T>(
+    x: &[A],
+    y: &[A],
+    zero: T,
+    par: bool,
+    term: impl Fn(A, A) -> T + Sync + Send,
+) -> Vec<T>
+where
+    A: Copy + Sync,
+    T: Copy + Send + Sync + std::ops::AddAssign,
+{
+    let n = x.len();
+    let y = &y[..n];
+    let nb = n.div_ceil(VCHUNK);
+    let group = |g: usize| -> ([T; CB], usize) {
+        let b0 = g * CB;
+        let cnt = (nb - b0).min(CB);
+        let lo = b0 * VCHUNK;
+        let mut acc = [zero; CB];
+        if cnt == CB && lo + CB * VCHUNK <= n {
+            let xs: [&[A]; CB] =
+                std::array::from_fn(|l| &x[lo + l * VCHUNK..lo + (l + 1) * VCHUNK]);
+            let ys: [&[A]; CB] =
+                std::array::from_fn(|l| &y[lo + l * VCHUNK..lo + (l + 1) * VCHUNK]);
+            for t in 0..VCHUNK {
+                for ((a, xl), yl) in acc.iter_mut().zip(&xs).zip(&ys) {
+                    *a += term(xl[t], yl[t]);
+                }
+            }
+        } else {
+            for (l, a) in acc.iter_mut().enumerate().take(cnt) {
+                let s = lo + l * VCHUNK;
+                let e = (s + VCHUNK).min(n);
+                for (&p, &q) in x[s..e].iter().zip(&y[s..e]) {
+                    *a += term(p, q);
+                }
+            }
+        }
+        (acc, cnt)
+    };
+    let groups = gen_map_chunks(nb.div_ceil(CB), par, group);
+    let mut out = Vec::with_capacity(nb);
+    for (acc, cnt) in groups {
+        out.extend_from_slice(&acc[..cnt]);
+    }
+    out
+}
+
+/// Partial dots of chunk `[lo, hi)`: `h[2j] + i h[2j+1] = sum_i conj(v_j[i]) w[i]`, followed by the chunk's squared
+/// norm of `w` (summed as `.sum()` does) when `norm`.
+fn dots_chunk(v: &[&[c64]], w: &[c64], lo: usize, hi: usize, norm: bool, sel: Simd) -> Vec<f64> {
+    let wc = &w[lo..hi];
+    #[cfg(feature = "simd-kernels")]
+    if let Some(s) = sel {
+        let mut h = vec![0.0f64; 2 * v.len() + usize::from(norm)];
+        for (j, vj) in v.iter().enumerate() {
+            let d = lanes::dot(&vj[lo..hi], wc, s);
+            h[2 * j] += d.re;
+            h[2 * j + 1] += d.im;
+        }
+        if norm {
+            h[2 * v.len()] = lanes::norm2(wc, s);
+        }
+        return h;
+    }
+    let _ = sel;
+    let mut s = vec![ZERO; v.len()];
+    dots_blocked(v, wc, lo, &mut s);
+    let mut h = vec![0.0f64; 2 * v.len() + usize::from(norm)];
+    for (j, sj) in s.iter().enumerate() {
+        h[2 * j] += sj.re;
+        h[2 * j + 1] += sj.im;
+    }
+    if norm {
+        h[2 * v.len()] = norm2_chunk(wc);
+    }
+    h
+}
+
+/// Local parts of `h_j = <V_j, w>` for every vector of `v`, as interleaved (re, im), and with `norm` the local squared
+/// norm of `w` after them (from the same sweep over each chunk).
+fn local_dots_impl(sel: Simd, v: &[&[c64]], w: &[c64], par: bool, norm: bool) -> Vec<f64> {
+    let n = w.len();
+    let nv = 2 * v.len();
+    if n <= VCHUNK {
+        let mut h = dots_chunk(v, w, 0, n, false, sel);
+        if norm {
+            // one chunk (in cache): the same sum as `local_norm2`
+            h.push(local_norm2_with(sel, w, par));
+        }
+        return h;
+    }
+    let nb = n.div_ceil(VCHUNK);
+    let parts = gen_map_chunks(nb, par, |b| {
+        dots_chunk(v, w, b * VCHUNK, ((b + 1) * VCHUNK).min(n), norm, sel)
+    });
+    let mut h = parts.iter().fold(vec![0.0; nv], |mut a, b| {
+        a.iter_mut().zip(&b[..nv]).for_each(|(x, y)| *x += y);
+        a
+    });
+    if norm {
+        h.push(parts.iter().map(|b| b[nv]).sum());
     }
     h
 }
 
 /// Local parts of `h_j = <V_j, w>` for every vector of `v`, as interleaved (re, im).
 pub(crate) fn local_dots(v: &[&[c64]], w: &[c64], par: bool) -> Vec<f64> {
-    let n = w.len();
-    if n <= VCHUNK {
-        return dots_chunk(v, w, 0, n);
-    }
-    let nb = n.div_ceil(VCHUNK);
-    let chunk = |b: usize| dots_chunk(v, w, b * VCHUNK, ((b + 1) * VCHUNK).min(n));
-    let parts: Vec<Vec<f64>> = if use_par(par) {
-        #[cfg(feature = "rayon")]
-        {
-            (0..nb).into_par_iter().map(chunk).collect()
-        }
-        #[cfg(not(feature = "rayon"))]
-        {
-            (0..nb).map(chunk).collect()
-        }
-    } else {
-        (0..nb).map(chunk).collect()
-    };
-    parts.iter().fold(vec![0.0; 2 * v.len()], |mut a, b| {
-        a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
-        a
-    })
+    local_dots_impl(simd(), v, w, par, false)
 }
 
 /// Squared norm of one chunk.
@@ -67,48 +411,56 @@ fn norm2_chunk(c: &[c64]) -> f64 {
 
 /// Local squared norm `sum |w_i|^2`.
 pub(crate) fn local_norm2(w: &[c64], par: bool) -> f64 {
-    let parts: Vec<f64> = if use_par(par) {
-        #[cfg(feature = "rayon")]
-        {
-            w.par_chunks(VCHUNK).map(norm2_chunk).collect()
-        }
-        #[cfg(not(feature = "rayon"))]
-        {
-            w.chunks(VCHUNK).map(norm2_chunk).collect()
-        }
-    } else {
-        w.chunks(VCHUNK).map(norm2_chunk).collect()
-    };
+    local_norm2_with(simd(), w, par)
+}
+
+/// [`local_norm2`] in variant `sel`.
+fn local_norm2_with(sel: Simd, w: &[c64], par: bool) -> f64 {
+    #[cfg(feature = "simd-kernels")]
+    if let Some(s) = sel {
+        let parts = gen_map_chunks(w.len().div_ceil(VCHUNK), par, |b| {
+            lanes::norm2(&w[chunk_range(b, w.len())], s)
+        });
+        return parts.iter().sum();
+    }
+    let _ = sel;
+    let parts = chunk_partials(w, w, sum_zero(), par, |x, _| x.norm_sqr());
     parts.iter().sum()
 }
 
 /// Local dots and the local squared norm of `w`, in one sweep (`Reorth::Adaptive`): `2 nv + 1` values.
 pub(crate) fn local_dots_norm(v: &[&[c64]], w: &[c64], par: bool) -> Vec<f64> {
-    let mut h = local_dots(v, w, par);
-    h.push(local_norm2(w, par));
-    h
+    local_dots_impl(simd(), v, w, par, true)
 }
 
 /// Local part of `Re <x, y>`, in chunk order.
 pub(crate) fn local_re_dot(x: &[c64], y: &[c64]) -> f64 {
-    let parts: Vec<f64> = x
-        .chunks(VCHUNK)
-        .zip(y.chunks(VCHUNK))
-        .map(|(a, b)| a.iter().zip(b).map(|(p, q)| (p.conj() * q).re).sum::<f64>())
-        .collect();
+    local_re_dot_with(simd(), x, y)
+}
+
+/// [`local_re_dot`] in variant `sel`.
+fn local_re_dot_with(sel: Simd, x: &[c64], y: &[c64]) -> f64 {
+    let n = x.len().min(y.len());
+    #[cfg(feature = "simd-kernels")]
+    if let Some(s) = sel {
+        let parts: Vec<f64> = (0..n.div_ceil(VCHUNK))
+            .map(|b| {
+                let r = chunk_range(b, n);
+                lanes::re_dot(&x[r.clone()], &y[r], s)
+            })
+            .collect();
+        return parts.iter().sum();
+    }
+    let _ = sel;
+    let parts = chunk_partials(&x[..n], &y[..n], sum_zero(), false, |p, q| {
+        (p.conj() * q).re
+    });
     parts.iter().sum()
 }
 
 /// Run `work(b, chunk_b)` over the chunks of `out`, in parallel with `par`.
 fn for_chunks_mut(out: &mut [c64], par: bool, work: impl Fn((usize, &mut [c64])) + Sync + Send) {
-    if use_par(par) {
-        #[cfg(feature = "rayon")]
-        out.par_chunks_mut(VCHUNK).enumerate().for_each(work);
-        #[cfg(not(feature = "rayon"))]
-        out.chunks_mut(VCHUNK).enumerate().for_each(work);
-    } else {
-        out.chunks_mut(VCHUNK).enumerate().for_each(work);
-    }
+    gen_chunks_mut(out, par, work);
 }
 
 /// `w -= sum_j h_j V_j` (`h` interleaved).
@@ -116,13 +468,7 @@ pub(crate) fn sub_comb(v: &[&[c64]], h: &[f64], w: &mut [c64], par: bool) {
     let nv = (h.len() / 2).min(v.len());
     let hc: Vec<c64> = (0..nv).map(|j| c64::new(h[2 * j], h[2 * j + 1])).collect();
     for_chunks_mut(w, par, |(b, wc)| {
-        let off = b * VCHUNK;
-        for (j, vj) in v.iter().take(nv).enumerate() {
-            let hj = hc[j];
-            for (t, x) in wc.iter_mut().enumerate() {
-                *x -= vj[off + t] * hj;
-            }
-        }
+        comb_blocked::<c64, false>(&v[..nv], &hc, wc, b * VCHUNK)
     });
 }
 
@@ -135,8 +481,9 @@ pub(crate) fn scale_div(x: &mut [c64], s: f64, par: bool) {
 pub(crate) fn div_into(out: &mut [c64], w: &[c64], s: f64, par: bool) {
     for_chunks_mut(out, par, |(b, c)| {
         let off = b * VCHUNK;
-        for (t, o) in c.iter_mut().enumerate() {
-            *o = w[off + t] / s;
+        let ws = &w[off..off + c.len()];
+        for (o, &x) in c.iter_mut().zip(ws) {
+            *o = x / s;
         }
     });
 }
@@ -257,19 +604,85 @@ fn gen_map_chunks<T: Send>(nb: usize, par: bool, f: impl Fn(usize) -> T + Sync +
     }
 }
 
-/// A chunked reduction of `f(lo, hi)` over the chunks of `0..n`, added in chunk order.
-fn gen_reduce<T: Send + Copy + std::ops::Add<Output = T>>(
-    n: usize,
-    zero: T,
-    par: bool,
-    f: impl Fn(usize, usize) -> T + Sync + Send,
-) -> T {
+/// The result of a chunked reduction from its per-chunk results: one chunk (or none: `zero`) is the result itself,
+/// more are added to `zero` in chunk order.
+fn reduce_parts<T: Copy + std::ops::Add<Output = T>>(n: usize, zero: T, parts: Vec<T>) -> T {
     if n <= VCHUNK {
-        return f(0, n);
+        parts.first().copied().unwrap_or(zero)
+    } else {
+        parts.into_iter().fold(zero, |a, b| a + b)
     }
-    let nb = n.div_ceil(VCHUNK);
-    let parts = gen_map_chunks(nb, par, |b| f(b * VCHUNK, ((b + 1) * VCHUNK).min(n)));
-    parts.into_iter().fold(zero, |a, b| a + b)
+}
+
+/// [`Kernels::local_dot`] (`conj`) or [`Kernels::local_dotu`] of [`Host`] in variant `sel`.
+fn gen_dot_with<S: Scalar>(sel: Simd, x: &[S], y: &[S], par: bool, conj: bool) -> S {
+    let n = x.len();
+    #[cfg(feature = "simd-kernels")]
+    if let Some(s) = sel {
+        let y = &y[..n];
+        let parts = gen_map_chunks(n.div_ceil(VCHUNK), par, |b| {
+            let r = chunk_range(b, n);
+            if conj {
+                lanes::dot(&x[r.clone()], &y[r], s)
+            } else {
+                lanes::dotu(&x[r.clone()], &y[r], s)
+            }
+        });
+        return reduce_parts(n, S::zero(), parts);
+    }
+    let _ = sel;
+    let parts = if conj {
+        chunk_partials(x, y, S::zero(), par, |p, q| p.conj() * q)
+    } else {
+        chunk_partials(x, y, S::zero(), par, |p, q| p * q)
+    };
+    reduce_parts(n, S::zero(), parts)
+}
+
+/// [`Kernels::local_norm2`] of [`Host`] in variant `sel`.
+fn gen_norm2_with<S: Scalar>(sel: Simd, x: &[S], par: bool) -> f64 {
+    let n = x.len();
+    #[cfg(feature = "simd-kernels")]
+    if let Some(s) = sel {
+        let parts = gen_map_chunks(n.div_ceil(VCHUNK), par, |b| {
+            lanes::norm2(&x[chunk_range(b, n)], s)
+        });
+        return reduce_parts(n, 0.0, parts);
+    }
+    let _ = sel;
+    let parts = chunk_partials(x, x, 0.0, par, |p, _| p.abs2());
+    reduce_parts(n, 0.0, parts)
+}
+
+/// [`Kernels::local_dots`] of [`Host`] in variant `sel`.
+fn gen_dots_with<S: Scalar>(sel: Simd, v: &[&[S]], w: &[S], par: bool, out: &mut [S]) {
+    let n = w.len();
+    let k = v.len().min(out.len());
+    let v = &v[..k];
+    let chunk = |lo: usize, hi: usize| -> Vec<S> {
+        let mut s = vec![S::zero(); k];
+        #[cfg(feature = "simd-kernels")]
+        if let Some(sl) = sel {
+            for (sj, vj) in s.iter_mut().zip(v) {
+                *sj = lanes::dot(&vj[lo..hi], &w[lo..hi], sl);
+            }
+            return s;
+        }
+        let _ = sel;
+        dots_blocked(v, &w[lo..hi], lo, &mut s);
+        s
+    };
+    let total = if n <= VCHUNK {
+        chunk(0, n)
+    } else {
+        let nb = n.div_ceil(VCHUNK);
+        let parts = gen_map_chunks(nb, par, |b| chunk(b * VCHUNK, ((b + 1) * VCHUNK).min(n)));
+        parts.into_iter().fold(vec![S::zero(); k], |mut a, b| {
+            a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
+            a
+        })
+    };
+    out[..k].copy_from_slice(&total);
 }
 
 impl<S: Scalar> Kernels<S> for Host {
@@ -277,7 +690,7 @@ impl<S: Scalar> Kernels<S> for Host {
         vec![S::zero(); len]
     }
     fn fill(&self, x: &mut [S], v: S, par: bool) {
-        gen_chunks_mut(x, par, |(_, c)| c.iter_mut().for_each(|e| *e = v));
+        gen_chunks_mut(x, par, |(_, c)| c.fill(v));
     }
     fn copy(&self, dst: &mut [S], src: &[S], par: bool) {
         gen_chunks_mut(dst, par, |(b, c)| {
@@ -288,16 +701,18 @@ impl<S: Scalar> Kernels<S> for Host {
     fn axpy(&self, a: S, x: &[S], y: &mut [S], par: bool) {
         gen_chunks_mut(y, par, |(b, c)| {
             let off = b * VCHUNK;
-            for (t, e) in c.iter_mut().enumerate() {
-                *e += a * x[off + t];
+            let len = c.len();
+            for (e, &xi) in c.iter_mut().zip(&x[off..off + len]) {
+                *e += a * xi;
             }
         });
     }
     fn xpay(&self, x: &[S], a: S, y: &mut [S], par: bool) {
         gen_chunks_mut(y, par, |(b, c)| {
             let off = b * VCHUNK;
-            for (t, e) in c.iter_mut().enumerate() {
-                *e = x[off + t] + a * *e;
+            let len = c.len();
+            for (e, &xi) in c.iter_mut().zip(&x[off..off + len]) {
+                *e = xi + a * *e;
             }
         });
     }
@@ -336,95 +751,41 @@ impl<S: Scalar> Kernels<S> for Host {
     }
     fn mul_into(&self, d: &[S], x: &[S], out: &mut [S], par: bool) {
         gen_chunks_mut(out, par, |(b, c)| {
-            let off = b * VCHUNK;
-            for (t, e) in c.iter_mut().enumerate() {
-                *e = d[off + t] * x[off + t];
+            let (off, len) = (b * VCHUNK, c.len());
+            for ((e, &di), &xi) in c.iter_mut().zip(&d[off..off + len]).zip(&x[off..off + len]) {
+                *e = di * xi;
             }
         });
     }
     fn rsub(&self, bv: &[S], r: &mut [S], par: bool) {
         gen_chunks_mut(r, par, |(b, c)| {
             let off = b * VCHUNK;
-            for (t, e) in c.iter_mut().enumerate() {
-                *e = bv[off + t] - *e;
+            let len = c.len();
+            for (e, &bi) in c.iter_mut().zip(&bv[off..off + len]) {
+                *e = bi - *e;
             }
         });
     }
     fn local_dot(&self, x: &[S], y: &[S], par: bool) -> S {
-        gen_reduce(x.len(), S::zero(), par, |lo, hi| {
-            let mut s = S::zero();
-            for i in lo..hi {
-                s += x[i].conj() * y[i];
-            }
-            s
-        })
+        gen_dot_with(simd(), x, y, par, true)
     }
     fn local_dotu(&self, x: &[S], y: &[S], par: bool) -> S {
-        gen_reduce(x.len(), S::zero(), par, |lo, hi| {
-            let mut s = S::zero();
-            for i in lo..hi {
-                s += x[i] * y[i];
-            }
-            s
-        })
+        gen_dot_with(simd(), x, y, par, false)
     }
     fn local_norm2(&self, x: &[S], par: bool) -> f64 {
-        gen_reduce(x.len(), 0.0, par, |lo, hi| {
-            let mut s = 0.0;
-            for v in &x[lo..hi] {
-                s += v.abs2();
-            }
-            s
-        })
+        gen_norm2_with(simd(), x, par)
     }
     fn local_dots(&self, v: &[&[S]], w: &[S], par: bool, out: &mut [S]) {
-        let n = w.len();
-        let k = v.len().min(out.len());
-        let chunk = |lo: usize, hi: usize| -> Vec<S> {
-            (0..k)
-                .map(|j| {
-                    let mut s = S::zero();
-                    for i in lo..hi {
-                        s += v[j][i].conj() * w[i];
-                    }
-                    s
-                })
-                .collect()
-        };
-        let total = if n <= VCHUNK {
-            chunk(0, n)
-        } else {
-            let nb = n.div_ceil(VCHUNK);
-            let parts = gen_map_chunks(nb, par, |b| chunk(b * VCHUNK, ((b + 1) * VCHUNK).min(n)));
-            parts.into_iter().fold(vec![S::zero(); k], |mut a, b| {
-                a.iter_mut().zip(b).for_each(|(x, y)| *x += y);
-                a
-            })
-        };
-        out[..k].copy_from_slice(&total);
+        gen_dots_with(simd(), v, w, par, out)
     }
     fn sub_comb(&self, v: &[&[S]], c: &[S], w: &mut [S], par: bool) {
-        let k = v.len().min(c.len());
         gen_chunks_mut(w, par, |(b, wc)| {
-            let off = b * VCHUNK;
-            for j in 0..k {
-                let cj = c[j];
-                for (t, x) in wc.iter_mut().enumerate() {
-                    *x -= v[j][off + t] * cj;
-                }
-            }
+            comb_blocked::<S, false>(v, c, wc, b * VCHUNK)
         });
     }
     fn add_comb(&self, v: &[&[S]], c: &[S], x: &mut [S], par: bool) {
-        let k = v.len().min(c.len());
         gen_chunks_mut(x, par, |(b, xc)| {
-            let off = b * VCHUNK;
-            for j in 0..k {
-                let cj = c[j];
-                for (t, e) in xc.iter_mut().enumerate() {
-                    *e += v[j][off + t] * cj;
-                }
-            }
+            comb_blocked::<S, true>(v, c, xc, b * VCHUNK)
         });
     }
 }

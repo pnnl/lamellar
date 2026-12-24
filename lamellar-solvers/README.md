@@ -46,6 +46,7 @@ in the rustdoc (`cargo doc --open --features lamellar,modp`).
 | `rayon` | yes | thread-parallel local kernels (every `par` option, off by default: enable it inside `pool.install`); without the feature `par` is a no-op; results never depend on it or on the thread count |
 | `lamellar` | no | `TeamComm`, `dist`; depends on `lamellar` 0.9.1 **without** default features |
 | `modp` | no | `modp`; adds `num-bigint`, `num-integer`, `num-traits`, `sha2`; with `lamellar`, its distributed parts |
+| `simd-kernels` | no | experimental: the local dot products and norms of the krylov, linear and time solvers in a fixed SIMD lane order (AVX2 with runtime detection, else a safe-Rust model with the same bits); deterministic, but **different bits from the default kernels**; `LAMELLAR_SOLVERS_SIMD=off\|lanes\|avx2\|lanes-fma\|avx2-fma` (default `avx2`; the `-fma` forms fuse multiply-adds and give other bits again) |
 
 The library never selects a Lamellar backend or launcher. The application does, through Lamellar's features
 (`enable-ucx`, `enable-libfabric`, `srun-launcher`, ...). The `dist-tests` package of this workspace is such an
