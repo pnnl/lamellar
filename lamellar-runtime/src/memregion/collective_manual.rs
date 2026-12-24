@@ -480,12 +480,25 @@ impl<T: Remote> RegionCollective<T> {
     // this team (`CommInfo::collective_prefer_manual`; libfabric's ring all-gather and broadcast, large all-reduces).
     // `len` is the same on every PE of a collective, so every PE takes the same path.
     fn manual_ctx(&self, kind: CollectiveOpKind, len: usize) -> Option<ManualCtx> {
+        self.manual_ctx_if(kind, len, true)
+    }
+
+    // `manual_ctx`, with the backend's preference (`collective_prefer_manual`) taken into account only when
+    // `may_prefer`; otherwise the put/get algorithms run only where the backend has no native implementation.
+    // `may_prefer` must be the same on every PE of the collective.
+    fn manual_ctx_if(
+        &self,
+        kind: CollectiveOpKind,
+        len: usize,
+        may_prefer: bool,
+    ) -> Option<ManualCtx> {
         let comm = self.base.rdma.comm();
-        let prefer_manual = comm.collective_prefer_manual::<T>(
-            &kind,
-            len,
-            ManualCollectiveSource::num_pes(&self.region),
-        );
+        let prefer_manual = may_prefer
+            && comm.collective_prefer_manual::<T>(
+                &kind,
+                len,
+                ManualCollectiveSource::num_pes(&self.region),
+            );
         if !prefer_manual && comm.collective_avail::<T>(kind) {
             return None;
         }
@@ -584,8 +597,12 @@ impl<T: Remote> RegionCollective<T> {
         src_and_dst: LamellarBuffer<T, B>,
         op: ReduceOp,
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
-        let Some(c) = self.manual_ctx(CollectiveOpKind::AllReduce(op.clone()), src_and_dst.len())
-        else {
+        // LF-COLL2: the put/get algorithm stages the buffer in the first `len` elements of this PE's allocation, so the
+        // backend's preference for it applies only to a region (the same local length on every PE) that holds the
+        // buffer; a larger buffer, or an array, keeps the native in-place all-reduce where the backend has one.
+        let len = src_and_dst.len();
+        let fits = matches!(&self.region, CollSource::Region(r) if len <= r.len());
+        let Some(c) = self.manual_ctx_if(CollectiveOpKind::AllReduce(op.clone()), len, fits) else {
             return self.base.reduce_all_in_place(src_and_dst, op);
         };
         let fut = run_family!(
