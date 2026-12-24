@@ -84,13 +84,32 @@ fn sum_zero() -> f64 {
 fn dots_block_plain<S: Scalar, const B: usize>(vs: &[&[S]], w: &[S], lo: usize, out: &mut [S]) {
     let n = w.len();
     let vb: [&[S]; B] = std::array::from_fn(|k| &vs[k][lo..lo + n]);
+    let wb: [&[S]; B] = std::array::from_fn(|_| w);
     let mut s = [S::zero(); B];
-    for (i, &wi) in w.iter().enumerate() {
-        for (sk, vk) in s.iter_mut().zip(&vb) {
-            *sk += vk[i].conj() * wi;
-        }
-    }
+    dots_seg::<S, B>(&vb, &wb, n, &mut s);
     out[..B].copy_from_slice(&s);
+}
+
+/// Fewer than two blocks of vectors that do not fit in cache: swept one vector at a time, as the kernels before the
+/// blocking did. With one block per chunk `w` streams from memory alongside the block, and at some sizes and
+/// alignments (2^22 elements) that ran at 0.6-0.9x of the one-vector loops; with two blocks or more the chunk of `w`
+/// is reused from cache and the blocks win.
+#[inline(always)]
+fn few_large<S>(k: usize, len: usize) -> bool {
+    k < 2 * JB && len * std::mem::size_of::<S>() >= SKEW_MIN_BYTES
+}
+
+/// `out[j] = sum_{i in lo..hi} conj(v[j][i]) w[i]`, one vector at a time (the loop of the c64 kernels before the
+/// blocking, as it was written: the shape of the loop matters at some alignments).
+#[allow(clippy::needless_range_loop)]
+fn dots_one_by_one<S: Scalar>(v: &[&[S]], w: &[S], lo: usize, hi: usize, out: &mut [S]) {
+    for (j, vj) in v.iter().enumerate() {
+        let mut s = S::zero();
+        for i in lo..hi {
+            s += vj[i].conj() * w[i];
+        }
+        out[j] = s;
+    }
 }
 
 /// `out[j] = sum_{i in w} conj(v[j][lo + i]) w[i]` for every vector of `v`, [`JB`] vectors per pass.
@@ -119,6 +138,19 @@ fn comb_block_plain<S: Scalar, const B: usize, const ADD: bool>(
     lo: usize,
 ) {
     let n = w.len();
+    if B == 1 {
+        // one vector: the loop shape of the kernels before the blocking (the blocked shape ran at 0.6x at 2^22
+        // elements with congruent vectors)
+        let (v0, c0) = (vs[0], cs[0]);
+        for (t, x) in w.iter_mut().enumerate() {
+            if ADD {
+                *x += v0[lo + t] * c0;
+            } else {
+                *x -= v0[lo + t] * c0;
+            }
+        }
+        return;
+    }
     let vb: [&[S]; B] = std::array::from_fn(|k| &vs[k][lo..lo + n]);
     let cb: [S; B] = std::array::from_fn(|k| cs[k]);
     for (i, x) in w.iter_mut().enumerate() {
@@ -171,13 +203,25 @@ fn skew_segments(b: usize, n: usize, d: usize, mut seg: impl FnMut(usize, usize,
 /// `acc[k] += sum_{i < len} conj(v[k][i]) w[k][i]` for the `M` (vector, `w`) slice pairs, in element order.
 #[inline(always)]
 fn dots_seg<S: Scalar, const M: usize>(v: &[&[S]], w: &[&[S]], len: usize, acc: &mut [S]) {
+    if len == 0 {
+        return;
+    }
     let vb: [&[S]; M] = std::array::from_fn(|k| &v[k][..len]);
     let wb: [&[S]; M] = std::array::from_fn(|k| &w[k][..len]);
     let mut s: [S; M] = std::array::from_fn(|k| acc[k]);
-    for i in 0..len {
+    // `w` is loaded one element ahead of `v`: when the vectors sit at congruent addresses (vectors allocated alike
+    // do), loading both at the same index in the same cycle ran at 0.4x (one vector, 2^22 elements). The terms and
+    // their order are unchanged.
+    let mut wn: [S; M] = std::array::from_fn(|k| wb[k][0]);
+    for i in 0..len - 1 {
         for k in 0..M {
-            s[k] += vb[k][i].conj() * wb[k][i];
+            let wi = wn[k];
+            wn[k] = wb[k][i + 1];
+            s[k] += vb[k][i].conj() * wi;
         }
+    }
+    for k in 0..M {
+        s[k] += vb[k][len - 1].conj() * wn[k];
     }
     acc[..M].copy_from_slice(&s);
 }
@@ -275,6 +319,12 @@ fn comb_block<S: Scalar, const B: usize, const ADD: bool>(
 /// pass.
 fn comb_blocked<S: Scalar, const ADD: bool>(v: &[&[S]], c: &[S], w: &mut [S], lo: usize) {
     let k = v.len().min(c.len());
+    if k > 0 && few_large::<S>(k, v[0].len()) {
+        for (vj, cj) in v[..k].chunks(1).zip(c[..k].chunks(1)) {
+            comb_block::<S, 1, ADD>(vj, cj, w, lo);
+        }
+        return;
+    }
     let mut j = 0;
     while j + JB <= k {
         comb_block::<S, JB, ADD>(&v[j..j + JB], &c[j..j + JB], w, lo);
@@ -360,7 +410,11 @@ fn dots_chunk(v: &[&[c64]], w: &[c64], lo: usize, hi: usize, norm: bool, sel: Si
     }
     let _ = sel;
     let mut s = vec![ZERO; v.len()];
-    dots_blocked(v, wc, lo, &mut s);
+    if few_large::<c64>(v.len(), w.len()) {
+        dots_one_by_one(v, w, lo, hi, &mut s);
+    } else {
+        dots_blocked(v, wc, lo, &mut s);
+    }
     let mut h = vec![0.0f64; 2 * v.len() + usize::from(norm)];
     for (j, sj) in s.iter().enumerate() {
         h[2 * j] += sj.re;
@@ -655,6 +709,7 @@ fn gen_norm2_with<S: Scalar>(sel: Simd, x: &[S], par: bool) -> f64 {
 }
 
 /// [`Kernels::local_dots`] of [`Host`] in variant `sel`.
+#[allow(clippy::needless_range_loop)]
 fn gen_dots_with<S: Scalar>(sel: Simd, v: &[&[S]], w: &[S], par: bool, out: &mut [S]) {
     let n = w.len();
     let k = v.len().min(out.len());
@@ -669,7 +724,18 @@ fn gen_dots_with<S: Scalar>(sel: Simd, v: &[&[S]], w: &[S], par: bool, out: &mut
             return s;
         }
         let _ = sel;
-        dots_blocked(v, &w[lo..hi], lo, &mut s);
+        if few_large::<S>(k, n) {
+            // the loop of the generic kernels before the blocking, as it was written
+            for (j, sj) in s.iter_mut().enumerate() {
+                let mut a = S::zero();
+                for i in lo..hi {
+                    a += v[j][i].conj() * w[i];
+                }
+                *sj = a;
+            }
+        } else {
+            dots_blocked(v, &w[lo..hi], lo, &mut s);
+        }
         s
     };
     let total = if n <= VCHUNK {

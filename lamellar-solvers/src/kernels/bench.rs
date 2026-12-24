@@ -76,10 +76,11 @@ fn data(n: usize, k: usize) -> Data {
     let val = |i: usize, j: usize| {
         ((i.wrapping_mul(7919) ^ j.wrapping_mul(104_729)) % 1999) as f64 / 1999.0 - 0.5
     };
+    let pad = env_list("K2_PAD", "0")[0];
     let v: Vec<Vec<c64>> = (0..k)
         .map(|j| {
-            (0..n)
-                .map(|i| c64::new(val(i, j), val(i + 3, j + 1)))
+            std::iter::repeat_n(c64::new(0.0, 0.0), pad * (j + 1))
+                .chain((0..n).map(|i| c64::new(val(i, j), val(i + 3, j + 1))))
                 .collect()
         })
         .collect();
@@ -375,7 +376,7 @@ fn kernel_bench() {
                     let kk = if multi(kernel) { k } else { 2 };
                     let d = data(n, kk);
                     let ins = Ins {
-                        vr: d.v.iter().map(|x| x.as_slice()).collect(),
+                        vr: d.v.iter().map(|x| &x[x.len() - n..]).collect(),
                         vfr: d.vf.iter().map(|x| x.as_slice()).collect(),
                     };
                     let (mut w, mut wf, mut tf) = (d.w.clone(), d.wf.clone(), d.tf.clone());
