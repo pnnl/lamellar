@@ -597,12 +597,13 @@ impl<T: Remote> RegionCollective<T> {
         src_and_dst: LamellarBuffer<T, B>,
         op: ReduceOp,
     ) -> CollectiveAllReduceInPlaceOpHandle<T, B> {
-        // LF-COLL2: the put/get algorithm stages the buffer in the first `len` elements of this PE's allocation, so the
-        // backend's preference for it applies only to a region (the same local length on every PE) that holds the
-        // buffer; a larger buffer, or an array, keeps the native in-place all-reduce where the backend has one.
+        // LF-COLL2: the backend's preference for the put/get algorithm does not apply here. That algorithm stages the
+        // buffer in the first `len` elements of this PE's allocation and restores them afterwards, so it fails for a
+        // buffer longer than the allocation and loses the result when the buffer is that memory (a buffer made from
+        // this region); the native in-place all-reduce handles both. It runs only where the backend has no native one.
         let len = src_and_dst.len();
-        let fits = matches!(&self.region, CollSource::Region(r) if len <= r.len());
-        let Some(c) = self.manual_ctx_if(CollectiveOpKind::AllReduce(op.clone()), len, fits) else {
+        let Some(c) = self.manual_ctx_if(CollectiveOpKind::AllReduce(op.clone()), len, false)
+        else {
             return self.base.reduce_all_in_place(src_and_dst, op);
         };
         let fut = run_family!(

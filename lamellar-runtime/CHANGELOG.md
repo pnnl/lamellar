@@ -141,8 +141,8 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
   choose by operation and size:
   - small all-gathers (up to 4 KiB in all, 2 KiB on teams under 16 PEs) run as one bitwise-OR all-reduce over the
     zero-padded result, `log2 P` rounds, with the same bits;
-  - larger all-gathers, every broadcast, and all-reduces from 16 KiB per PE run as the runtime's own put/get
-    algorithms. The all-reduce keeps the provider's recursive-doubling order, so float results
+  - larger all-gathers, every broadcast, and all-reduces from 16 KiB per PE (not in-place ones) run as the runtime's
+    own put/get algorithms. The all-reduce keeps the provider's recursive-doubling order, so float results
     are the same bits;
   - the put/get all-gather now issues its loads together instead of one PE after another (on every backend that uses
     it).
