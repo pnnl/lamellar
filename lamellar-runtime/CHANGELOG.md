@@ -79,6 +79,10 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
 
 ### Changed
 
+- **Division or remainder by zero on an on-node `AtomicArray` element panics on the calling thread.** With the
+  direct path for single-element operations, a `div`/`rem` (or `fetch_div`/`fetch_rem`) by zero on an element of this
+  PE or a same-node PE now panics where it is called, instead of in the owning PE's active message. Elements on other
+  nodes, and runs with `LAMELLAR_ATOMIC_ARRAY_DIRECT=off`, behave as before (PERF-ATOM2).
 - **`LAMELLAR_UCC_OOB` defaults to `ring`.** The UCC bootstrap allgather is now a ring instead of a gather through the
   team's first PE. It was the fastest mode from 4 to 32 nodes, and world build at 32 nodes took 7.8 s, against 8.0 s
   for `root` and 10.3 s for `pmi`. Ring mode doubles the registered bootstrap buffer, to about 16 MiB per PE at 512
@@ -128,6 +132,18 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
 
 ### Performance
 
+- **Single-element `AtomicArray` operations are 2-3x faster to other nodes and about 100x faster on the node.**
+  - *Ops to another PE.* A single `fetch_*`, `load`, `swap` or `compare_exchange` on one element of a built-in
+    scalar type used to return its result through a one-sided memory region: an RDMA get by the caller, a release
+    message, and an owner task polling until the release arrived. The result now comes back in the operation's AM
+    reply. A `fetch_add` on 2 nodes x 16 PEs to a PE on the other node went from 79 µs to 36 µs on UCX, and from 119 µs
+    to 42 µs on libfabric. This covers every array type that sends single ops as AMs.
+  - *Ops on the node.* On a native `AtomicArray` (integer element types), an op on an element of this PE, or of a
+    same-node PE whose memory the backend maps through its on-node shared memory, now runs directly. It uses the same
+    CPU atomic the owning PE uses, taking about 0.5 µs instead of 55-67 µs.
+  - *Coherence.* It is unchanged: both paths use the owner's CPU atomics, and no NIC atomics are used.
+  - *Turning it off.* `LAMELLAR_ATOMIC_ARRAY_DIRECT=off` disables the direct path.
+  - *Unchanged.* Batch operations, generic (lock-based) atomic arrays and sub-team arrays (PERF-ATOM2).
 - **libfabric active-message latency no longer grows with the PE count.** Every allocation and sub-allocation used
   to copy a per-PE table of remote regions, several times per message: about 1 µs per PE per round trip. They now
   share one table. A single-target 8 B AM now takes about 25 µs at 2 to 64 PEs on 2 nodes (before: 29 µs at 2 PEs,

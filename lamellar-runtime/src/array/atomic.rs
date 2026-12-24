@@ -751,6 +751,11 @@ impl<'a, T: Dist + std::fmt::Debug> std::fmt::Debug for AtomicElementRef<'a, T> 
 /// as such there can be many concurrent threads modifying the array at any given time.
 ///
 /// Generally any operation on this array type will be performed via an internal runtime Active Message, i.e. direct RDMA operations are not allowed
+///
+/// The exception is a single-element operation on an integer-typed array whose element is on the calling PE, or on a PE of
+/// the same node whose memory the backend maps through its on-node shared memory: it is applied directly, with the same CPU
+/// atomic the owning PE uses (so it stays coherent; no NIC atomics are involved). `LAMELLAR_ATOMIC_ARRAY_DIRECT=off` sends
+/// those to the owning PE as well.
 #[enum_dispatch(LamellarArray<T>,LamellarEnv,ArrayExecAm<T>,LamellarArrayPrivate<T>)]
 // #[enum_dispatch(LamellarArray<T>,LamellarEnv,LamellarArrayInternalGet<T>,LamellarArrayInternalPut<T>,ArrayExecAm<T>,LamellarArrayPrivate<T>)]
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]

@@ -149,7 +149,8 @@
 //! - `LAMELLAR_SHMEM_STATS` - (`shmem` backend, boolean) count mailbox traffic and print the totals, default: off
 //! - `LAMELLAR_ATOMIC_ARRAY_DIRECT` - (boolean) a single-element operation on an `AtomicArray` of a native atomic type whose
 //!   element is on this PE, or on a PE of the same node whose memory is mapped through the on-node shared memory, is applied
-//!   directly with the same CPU atomic the owning PE uses, instead of as an active message to that PE. Default: on
+//!   directly with the same CPU atomic the owning PE uses, instead of as an active message to that PE (coherent: no NIC
+//!   atomics). `off` sends every such operation to the owning PE as before. Default: on
 //! - `LAMELLAR_SHM_SWEEP` - (boolean) at start-up, each process (every backend but `local`) removes the stale `lamellar_*` names of
 //!   earlier jobs from `/dev/shm`: only names of its own user, not modified for 30 s, whose owner is provably gone (a memfd side
 //!   file whose publishing process no longer exists on the node, or a posix segment that no process of the user has open or
