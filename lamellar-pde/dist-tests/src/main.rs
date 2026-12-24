@@ -1672,8 +1672,8 @@ fn ma(cx: &mut Ctx) -> R {
 }
 
 /// `ma-scale N [RTOL]` (not part of `all`; a measurement): the smooth 9-point Monge-Ampère case on an `N`-point grid
-/// (`N = 2^k - 1` coarsens fully; Newton's relative tolerance `RTOL`, default the case's 1e-10, which is below the
-/// rounding floor from `N = 1023` on) over the balanced decomposition of the PEs, solved by `run_with` with the
+/// (`N = 2^k - 1` coarsens fully; Newton's relative tolerance `RTOL`, default the case's 1e-8, which converges up
+/// to `N = 4095`; `N = 8191` needs 1e-7) over the balanced decomposition of the PEs, solved by `run_with` with the
 /// multigrid options of [`gmg_default`] (`PDE_GMG_OPTOUT=1`: the opt-out). PE 0 prints one `MASCALE {...}` line:
 /// the PE count, decomposition, set-up-plus-solve wall seconds and the case report (Newton and GMRES iterations,
 /// error).
