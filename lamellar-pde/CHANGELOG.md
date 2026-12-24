@@ -22,7 +22,7 @@ API may still change, and it is not published (`publish = false`).
   - The opt-out `GmgOpts::default().with_agglomerate(None).with_coarse_direct(0)` reproduces the earlier results
     bitwise.
   - `cases::monge_ampere::run_with` takes the multigrid options.
-- Multigrid fine-level kernels (PDE-FINE1): the red-black update runs row by row (no per-point index division or
+- Multigrid fine-level kernels: the red-black update runs row by row (no per-point index division or
   colour test), the prolongation keeps a fine point's terms in a stack buffer (no allocation per point), and the
   level loops step the multi-index instead of dividing; the same bits as before.
 - `mg::agglomerated_levels_injected` / `agglomerated_hierarchy_injected` (with `LevelBuild`): the agglomerated
@@ -34,7 +34,7 @@ API may still change, and it is not published (`publish = false`).
   `D^{-1/2} A D^{-1/2}` (Hermitian levels with a positive diagonal only; others are refused) or, when the caller
   asserts a real positive spectrum, by power iteration (`ChebyshevBound::Power`). `mg_bench smoother=cheb`, and
   `PDE_MA_SMOOTHER` for `pde-dist ma-scale`.
-- Monge-Ampère (PDE-MA-NEWTON1): `cases::monge_ampere::Spec::new` defaults Newton's relative tolerance to `1e-8`
+- Monge-Ampère: `cases::monge_ampere::Spec::new` defaults Newton's relative tolerance to `1e-8`
   on the 9-point scheme (was `1e-10`; the wide stencil keeps `1e-10`). From `n = 1023` on `1e-10` is below the
   rounding floor of the 9-point residual and the line search failed; `1e-8` converges up to `n = 4095`. `n = 8191`
   still needs `Spec::with_rtol(1e-7)` or looser. Results of `pde-dist ma` and of the 9-point cases change at the

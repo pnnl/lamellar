@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 /// Elements per round of [`TeamComm::allreduce_sum`]; longer buffers go in rounds of this many.
 pub(crate) const ROUND: usize = 1 << 16;
 
-/// The all-gather / reduce-scatter switch of [`CommOpts::legacy`] (the default before S1-PERF-GRAM1): buffers (or
+/// The all-gather / reduce-scatter switch of [`CommOpts::legacy`] (the earlier default): buffers (or
 /// rounds) of at most this many elements are reduced by an all-gather of every PE's contribution and a local left
 /// fold (one barrier, `P n` elements fetched per PE); longer ones by a reduce-scatter and an all-gather (two barriers,
 /// about `2 n` elements fetched per PE). Both give the same bits.
@@ -48,7 +48,7 @@ pub enum TreeSync {
 
 /// Options of [`TeamComm::with_opts`].
 ///
-/// The default (measured fastest in S1-PERF-GRAM1, at every P from 64 to 1024 PEs on ucx and libfabric): buffers of
+/// The default (measured fastest at every P from 64 to 1024 PEs on ucx and libfabric): buffers of
 /// at most [`TREE_MAX`] words by the tree with [`TreeSync::EpochFlag`] (timeout [`DEFAULT_FLAG_TIMEOUT_S`]), longer
 /// ones by the reduce-scatter and all-gather (`allgather_max` = [`TREE_MAX`], which applies only when the tree is
 /// switched off), by nodes as [`NodeAware::Auto`] decides. Every choice of options gives the same bits.
@@ -64,7 +64,7 @@ pub struct CommOpts {
     /// Rounds of at most this many words go by the all-gather, longer ones by the reduce-scatter and all-gather
     /// (the same bits either way). Default [`TREE_MAX`] (64); [`CommOpts::legacy`] has [`ALLGATHER_MAX`].
     pub allgather_max: usize,
-    /// The reduce-scatter and all-gather by nodes (S1-PERF-GRAM1). If the PEs of each host form equal contiguous
+    /// The reduce-scatter and all-gather by nodes. If the PEs of each host form equal contiguous
     /// rank ranges (checked at construction; otherwise the option has no effect), rounds above `allgather_max` go in
     /// two levels: each host's first PE (its leader) gathers its host's unsummed contributions, the leaders exchange
     /// them by segment (`N - 1` gets per leader for `N` hosts), each left-folds its segment in PE order, the leaders
@@ -118,7 +118,7 @@ impl CommOpts {
             node_aware: NodeAware::Off,
         }
     }
-    /// The default before S1-PERF-GRAM1: no tree, the all-gather up to [`ALLGATHER_MAX`] words, the reduce-scatter
+    /// The earlier default: no tree, the all-gather up to [`ALLGATHER_MAX`] words, the reduce-scatter
     /// above (the same bits as the default; slower from about 64 PEs on).
     #[must_use]
     pub fn legacy() -> Self {

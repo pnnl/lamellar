@@ -1,6 +1,6 @@
 # cargo-deny configuration of the lamellar-lseda workspace: lamellar-solvers/deny.toml (itself the runtime's
 # lamellar-runtime/deny.toml plus lamellar-solvers) plus this crate. Keep the three in step.
-# cargo-deny policy for the lamellar-runtime workspace (review item S-10).
+# cargo-deny policy for the lamellar-lseda workspace.
 # Run from lamellar-runtime/:  cargo deny --all-features check
 # It checks the committed Cargo.lock against the RustSec advisory database, the licence allow-list,
 # duplicate and wildcard dependencies, and the allowed sources.

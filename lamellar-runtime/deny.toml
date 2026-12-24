@@ -1,4 +1,4 @@
-# cargo-deny policy for the lamellar-runtime workspace (review item S-10).
+# cargo-deny policy for the lamellar-runtime workspace.
 # Run from lamellar-runtime/:  cargo deny --all-features check
 # It checks the committed Cargo.lock against the RustSec advisory database, the licence allow-list,
 # duplicate and wildcard dependencies, and the allowed sources.

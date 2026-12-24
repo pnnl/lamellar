@@ -5,13 +5,13 @@
 **Experimental.** lamellar-solvers 0.1 is published on crates.io with Lamellar 0.9.2 as an experimental preview. Its
 API may still change in 0.2.
 
-### Rayon pool affinity (RAYON-AFF1)
+### Rayon pool affinity
 
 - **The `solvers-dist` drivers build their rayon pool before the world**, so its threads keep the PE's cores instead
   of the one core the world builder pins the main thread to (1.9-3.2x on dense kernels at 16 PEs per node). The
   README's new section on threads per PE states the rule and the recommended PE shapes.
 
-### Faster default all-reduce (S1-PERF-GRAM1)
+### Faster default all-reduce
 
 - **`TeamComm`'s default all-reduce changed; the results are bitwise the same.** `CommOpts::default()` (and so
   `TeamComm::new`) now sends buffers of at most 64 words (`TREE_MAX`) by the binomial tree with epoch-flag
@@ -69,7 +69,7 @@ API may still change in 0.2.
   published vector without a `HaloPlan`, non-blocking: one batched load per owner PE (and piece of `get_piece`
   rows), all in flight at once, returned as an `IdsView` (`row`, `remote_row`, `ids`). A ticket not waited for is
   completed before the release barrier. Additive; `fetch_part` and `get` are unchanged.
-- `dist` (SOLV-LSEDA2): `Published::start_fetch_rows` / `fetch_rows`, the row-granular form of `start_fetch_ids`
+- `dist`: `Published::start_fetch_rows` / `fetch_rows`, the row-granular form of `start_fetch_ids`
   (same ticket, `wait_ids` and `IdsView`) for the element types of the sealed trait `RowFetchElem` (`f32`, `f64`,
   `u32`, `u64`): one active message per owner and piece carries a `u32` local row offset per row, and the owner
   returns the rows back to back. `start_fetch_ids` sends one index per element, which costs 2-3x for rows of 2 f32
