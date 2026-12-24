@@ -6,14 +6,17 @@
 //! - all its own indices, from a `Vec`, a slice, a reversed `Vec`, with duplicates, and a one-index batch;
 //! - its own indices of a sub-array (sub-array indices);
 //! - its own indices plus one index on another PE (mixed: the AM path);
-//! - the same on the array converted to a ReadOnlyArray, and an AtomicArray (always the AM path).
+//! - the same on the array converted to a ReadOnlyArray, and an AtomicArray (always the AM path);
+//! - LI-07-PERF1 (the locality pre-check): its own indices with one remote index at the start, middle and end,
+//!   only remote indices, and local and remote indices alternating, on the UnsafeArray and the ReadOnlyArray;
+//!   and a sweep of sub-arrays whose start and end fall at, before and after PE boundaries (including sub-arrays
+//!   shorter than the number of PEs), each loaded with its own indices and with a remote index at the start and end.
+//! - (LI-07-PERF1, deception) on a larger array, whose batches are split into several tasks: its own indices with one
+//!   remote index at the end, at the start and in the middle, alternating own and remote indices, only remote
+//!   indices, and own-remote-own, from a `Vec`, a slice and `.await`, and the same on a sub-array.
 //!
 //! Arrays: Block and Cyclic, with a length that does not divide evenly. Each PE prints one `batch_load_local ok` line
 //! when every check passed and exits non-zero otherwise.
-//!
-//! - (LI-07-PERF1) on a larger array, whose batches are split into several tasks: its own indices with one remote index
-//!   at the end, at the start and in the middle, alternating own and remote indices, and only remote indices, from a
-//!   `Vec` and a slice, and the same on a sub-array.
 //!
 //! Bench mode, `batch_load_local_test bench [N] [REPS] [CASES]` (default N = 100000, REPS = 20, CASES = local): each PE
 //! times `batch_load` on an UnsafeArray<usize> of N * num_pes elements, with a barrier before each call, and prints min
@@ -45,6 +48,42 @@ fn check(label: &str, got: &[usize], idx: &[usize], offset: usize, bad: &mut usi
             want.len()
         );
     }
+}
+
+// Remote indices of `array` (held by another PE), at most `max` of them.
+fn remote_indices<A: LamellarArray<usize>>(array: &A, my_pe: usize, max: usize) -> Vec<usize> {
+    (0..array.len())
+        .filter(|&i| array.pe_and_offset_for_global_index(i).map(|(pe, _)| pe) != Some(my_pe))
+        .take(max)
+        .collect()
+}
+
+// The mixed batches for the locality pre-check: `own` with `rm[0]` at the start, in the middle and at the end, only
+// remote indices, and local and remote alternating.
+fn mixed_cases(own: &[usize], rm: &[usize]) -> Vec<(&'static str, Vec<usize>)> {
+    let mut cases = Vec::new();
+    if rm.is_empty() {
+        return cases;
+    }
+    let mut v = vec![rm[0]];
+    v.extend_from_slice(own);
+    cases.push(("remote first", v));
+    let mut v = own.to_vec();
+    v.insert(own.len() / 2, rm[0]);
+    cases.push(("remote middle", v));
+    let mut v = own.to_vec();
+    v.push(rm[0]);
+    cases.push(("remote last", v));
+    cases.push(("all remote", rm.to_vec()));
+    let mut v = Vec::new();
+    for k in 0..own.len().max(rm.len()) {
+        if let Some(&i) = own.get(k) {
+            v.push(i);
+        }
+        v.push(rm[k % rm.len()]);
+    }
+    cases.push(("alternating", v));
+    cases
 }
 
 fn bench_indices(
@@ -269,6 +308,63 @@ fn main() {
         let r = world.block_on(unsafe { array.batch_load(own.clone()) });
         check(&format!("{d} unsafe await"), &r, &own, 0, &mut bad);
         drop(sub);
+        let rm = remote_indices(&array, my_pe, 50);
+        for (name, idx) in mixed_cases(&own, &rm) {
+            let r = unsafe { array.batch_load(idx.clone()) }.block();
+            check(&format!("{d} unsafe {name}"), &r, &idx, 0, &mut bad);
+            let r = unsafe { array.batch_load(&idx[..]) }.block();
+            check(&format!("{d} unsafe slice {name}"), &r, &idx, 0, &mut bad);
+        }
+        // sub-arrays starting and ending at, before and after PE boundaries, and shorter than the number of PEs
+        let per = len / num_pes;
+        let mut starts = vec![
+            0,
+            1,
+            5,
+            per.saturating_sub(1),
+            per,
+            per + 1,
+            len / 2,
+            len - 2,
+        ];
+        starts.dedup();
+        for &st in &starts {
+            for sl in [
+                1,
+                2,
+                num_pes.saturating_sub(1).max(1),
+                num_pes + 1,
+                per,
+                per + 3,
+                len,
+            ] {
+                let en = (st + sl).min(len);
+                if en <= st {
+                    continue;
+                }
+                let sub = array.sub_array(st..en);
+                let sub_own = own_indices(&sub, my_pe);
+                let r = unsafe { sub.batch_load(sub_own.clone()) }.block();
+                check(
+                    &format!("{d} unsafe sub {st}..{en}"),
+                    &r,
+                    &sub_own,
+                    st,
+                    &mut bad,
+                );
+                let sub_rm = remote_indices(&sub, my_pe, 3);
+                for (name, idx) in mixed_cases(&sub_own, &sub_rm).into_iter().take(3) {
+                    let r = unsafe { sub.batch_load(idx.clone()) }.block();
+                    check(
+                        &format!("{d} unsafe sub {st}..{en} {name}"),
+                        &r,
+                        &idx,
+                        st,
+                        &mut bad,
+                    );
+                }
+            }
+        }
         world.barrier();
 
         let ro = array.into_read_only().block();
@@ -280,10 +376,53 @@ fn main() {
             let r = ro.batch_load(mixed.clone()).block();
             check(&format!("{d} read-only mixed"), &r, &mixed, 0, &mut bad);
         }
+        for (name, idx) in mixed_cases(&own, &rm) {
+            let r = ro.batch_load(idx.clone()).block();
+            check(&format!("{d} read-only {name}"), &r, &idx, 0, &mut bad);
+        }
+        // starts one past the first PE boundary (half way on a single PE)
+        let rs = if num_pes > 1 { per + 1 } else { len / 2 };
+        let ro_sub = ro.sub_array(rs..len - 2);
+        let ro_sub_own = own_indices(&ro_sub, my_pe);
+        let r = ro_sub.batch_load(ro_sub_own.clone()).block();
+        check(
+            &format!("{d} read-only sub-array"),
+            &r,
+            &ro_sub_own,
+            rs,
+            &mut bad,
+        );
+        let ro_sub_rm = remote_indices(&ro_sub, my_pe, 3);
+        for (name, idx) in mixed_cases(&ro_sub_own, &ro_sub_rm) {
+            let r = ro_sub.batch_load(idx.clone()).block();
+            check(
+                &format!("{d} read-only sub-array {name}"),
+                &r,
+                &idx,
+                rs,
+                &mut bad,
+            );
+        }
+        drop(ro_sub);
         world.barrier();
         let at = ro.into_atomic().block();
         let r = at.batch_load(own.clone()).block();
         check(&format!("{d} atomic vec"), &r, &own, 0, &mut bad);
+        for (name, idx) in mixed_cases(&own, &rm) {
+            let r = at.batch_load(idx.clone()).block();
+            check(&format!("{d} atomic {name}"), &r, &idx, 0, &mut bad);
+        }
+        let at_sub = at.sub_array(5..len - 3);
+        let at_sub_own = own_indices(&at_sub, my_pe);
+        let r = at_sub.batch_load(at_sub_own.clone()).block();
+        check(
+            &format!("{d} atomic sub-array"),
+            &r,
+            &at_sub_own,
+            5,
+            &mut bad,
+        );
+        drop(at_sub);
         world.barrier();
         check_mixed(&world, dist, &mut bad);
     }
