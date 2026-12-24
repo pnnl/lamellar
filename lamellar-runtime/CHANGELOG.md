@@ -408,17 +408,20 @@ All of these still work as before and are to be removed in 0.10.
 - **libfabric collectives no longer grow linearly with the PE count.** libfabric's collective provider runs every
   all-gather as a ring of `P - 1` dependent steps and every broadcast as a scatter followed by that ring, and its
   all-reduce sends the whole buffer in every round. Memory region and array collectives on the libfabric backend now
-  choose by operation and size:
-  - small all-gathers (up to 4 KiB in all, 2 KiB on teams under 16 PEs) run as one bitwise-OR all-reduce over the
-    zero-padded result, `log2 P` rounds, with the same bits;
-  - larger all-gathers, every broadcast, and all-reduces from 16 KiB per PE (not in-place ones) run as the runtime's
-    own put/get algorithms. The all-reduce keeps the provider's recursive-doubling order, so float results
-    are the same bits;
+  choose by operation, size and team size:
+  - small all-gathers (up to 4 KiB in all, 2 KiB on teams under 16 PEs, and up to 64 B per PE on teams of 16 PEs or
+    more) run as one bitwise-OR all-reduce over the zero-padded result, `log2 P` rounds, with the same bits;
+  - every broadcast, all-reduces from 16 KiB per PE (not in-place ones), and larger all-gathers on teams of up to 64
+    PEs (up to 128 PEs for up to 1 KiB per PE) run as the runtime's own put/get algorithms. The all-reduce keeps the
+    provider's recursive-doubling order, so float results are the same bits;
+  - larger all-gathers on larger teams stay on the provider's ring: the put/get all-gather does `P` gets per PE, and
+    at 256 and 512 PEs it was up to 1.5x slower than the ring (LF-COLL3);
   - the put/get all-gather now issues its loads together instead of one PE after another (on every backend that uses
     it).
 
   At 2 nodes x 16 PEs: `gather_all` 8 B 141 -> 33 µs, `broadcast` 152 -> 41 µs, `sum_all` 32 KiB 633 -> 160 µs,
-  `gather_all` 32 KiB 2.4 -> 1.3 ms. `LAMELLAR_LIBFABRIC_COLL_MANUAL=none` restores the provider's algorithms, and a
+  `gather_all` 32 KiB 2.4 -> 1.3 ms. At 32 nodes x 16 PEs: `gather_all` 8 B 3.6 -> 0.3 ms and 64 B 3.6 -> 2.3 ms,
+  `broadcast` 3.6 -> 0.3 ms, `sum_all` 32 KiB 2.9 -> 1.3 ms; larger all-gathers as before. `LAMELLAR_LIBFABRIC_COLL_MANUAL=none` restores the provider's algorithms, and a
   list (for example `allgather,broadcast`) forces the put/get algorithm for those collectives. Two behaviour changes
   for the collectives that now take the put/get path: a blocking one no longer also waits for this PE's earlier puts
   and gets, as the libfabric provider path did in its default `fence` mode (`wait_all` is the documented fence); and

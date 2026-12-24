@@ -20,8 +20,8 @@
 ///   rounded up to a multiple of the number of PEs (default 1,1024,32768); timeout_s: watchdog (default 600); ops:
 ///   comma-separated collectives to run (default all). Only the collectives the backend runs natively may be given:
 ///   dropping a put/get ("Manual") collective part-way is a documented error (H-14) that panics every later one. On
-///   libfabric, broadcasts, larger all-gathers and all-reduces from 16 KiB per PE run as Manual by default (LF-COLL2):
-///   set `LAMELLAR_LIBFABRIC_COLL_MANUAL=none` to keep them on the provider.
+///   libfabric, broadcasts, larger all-gathers on teams of up to 128 PEs and all-reduces from 16 KiB per PE run as
+///   Manual by default (LF-COLL2, LF-COLL3): set `LAMELLAR_LIBFABRIC_COLL_MANUAL=none` to keep them on the provider.
 /// Each PE prints one PASS/FAIL line per collective and a summary; the process exits non-zero on any failure.
 /// -----------------------------------------------------------------------------------------------
 use lamellar::memregion::prelude::*;

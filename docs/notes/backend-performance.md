@@ -41,13 +41,16 @@ should not be multiplied together. Figures are rounded.
 
 libfabric's collective provider runs every all-gather as a ring of `P - 1` dependent steps, so its cost grew
 linearly with the PE count. Memory region and array collectives on the `libfabric` backend now choose an
-algorithm by operation and size:
+algorithm by operation, size and team size:
 
-- small all-gathers (up to 4 KiB in all; 2 KiB on teams under 16 PEs) run as one bitwise-OR all-reduce over the
-  zero-padded result, `log2 P` rounds, with the same bits;
-- larger all-gathers, every broadcast, and all-reduces from 16 KiB per PE (not in-place ones) run as the
-  runtime's own algorithms built on Lamellar puts and gets. The all-reduce keeps the provider's
-  recursive-doubling order, so floating-point results are the same bits.
+- small all-gathers (up to 4 KiB in all; 2 KiB on teams under 16 PEs; and up to 64 B per PE on teams of 16 PEs
+  or more) run as one bitwise-OR all-reduce over the zero-padded result, `log2 P` rounds, with the same bits;
+- every broadcast, all-reduces from 16 KiB per PE (not in-place ones), and larger all-gathers on teams of up to
+  64 PEs (up to 128 PEs for up to 1 KiB per PE) run as the runtime's own algorithms built on Lamellar puts and
+  gets. The all-reduce keeps the provider's recursive-doubling order, so floating-point results are the same
+  bits;
+- larger all-gathers on larger teams stay on the provider's ring. The put/get all-gather has every PE get from
+  every other PE, and at 256 and 512 PEs (16 per node) it was up to 1.5x slower than the ring.
 
 | Collective (2 nodes x 16 PEs) | Before | 0.9.2 |
 |---|---|---|
@@ -55,6 +58,9 @@ algorithm by operation and size:
 | `broadcast` | ~150 µs | ~41 µs |
 | `sum_all`, 32 KiB | ~630 µs | ~160 µs |
 | `gather_all`, 32 KiB | ~2.4 ms | ~1.3 ms |
+
+At 32 nodes x 16 PEs (512 PEs), `gather_all` 8 B goes from ~3.6 ms to ~0.3 ms and 64 B from ~3.6 ms to ~2.3 ms,
+and `broadcast` from ~3.6 ms to ~0.3 ms; all-gathers of 128 B per PE and more take the same time as before.
 
 `LAMELLAR_LIBFABRIC_COLL_MANUAL=none` restores the provider's algorithms; a list such as
 `allgather,broadcast` forces the put/get algorithm for those collectives at every size. A blocking collective

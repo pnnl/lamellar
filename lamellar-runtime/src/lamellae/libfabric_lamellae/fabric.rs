@@ -402,30 +402,186 @@ const POST_RETRY_WHAT: &str = "posting a libfabric operation (the provider keeps
 
 /// LF-BW1 study diagnostics: process-wide counts printed at teardown when `LAMELLAR_LF_DIAG` is set (one relaxed
 /// increment each; never read on a hot path).
-/// LF-COLL2: the largest all-gather (bytes in all, over the team) that the libfabric backend runs as a bitwise-OR
+/// LF-COLL2: the largest all-gather (bytes in all, over the team) that the libfabric backend always runs as a bitwise-OR
 /// all-reduce (`LibfabricAlloc::allgather_by_or`) instead of the provider's ring, on teams of at least
-/// [`COLL_MANUAL_TEAM`] PEs; smaller teams use [`COLL_ALLGATHER_OR_MAX_SMALL`]. Above it, memory region and array
-/// all-gathers run as the runtime's put/get algorithm (on smaller teams, from [`COLL_MANUAL_MIN_SMALL`] per PE).
+/// [`COLL_MANUAL_TEAM`] PEs; smaller teams use [`COLL_ALLGATHER_OR_MAX_SMALL`]. On teams of at least
+/// [`COLL_MANUAL_TEAM`] PEs, all-gathers of up to [`COLL_ALLGATHER_OR_PER_PE`] bytes per PE also run as the OR
+/// all-reduce, whatever their total (see [`allgather_algo`]).
 const COLL_ALLGATHER_OR_MAX: usize = 4096;
 /// LF-COLL2: [`COLL_ALLGATHER_OR_MAX`] on teams under [`COLL_MANUAL_TEAM`] PEs, where the ring has few steps (2 x 4
 /// PEs: 4 KiB in all 24.1 us by the ring, 24.7 us by the OR all-reduce; 512 B in all 20.0 against 12.5 us).
 const COLL_ALLGATHER_OR_MAX_SMALL: usize = 2048;
+/// LF-COLL3: on teams of at least [`COLL_MANUAL_TEAM`] PEs, the largest all-gather (bytes per PE) that runs as the OR
+/// all-reduce at any team size. The OR all-reduce costs about `log2 P` rounds of the whole `P x bytes` buffer and
+/// the ring `P - 1` steps, so both grow with `P` and the crossover is a per-PE size: with 16 PEs per node, 64 B per PE
+/// was 0.46-0.52x of the ring at 128, 192 and 256 PEs (16 KiB in all at 256 PEs: 865 against 1812 us) and 0.64x at
+/// 512 PEs, and 128 B was 0.96x at 128 PEs, 1.09x at 256 and 1.26x at 512.
+const COLL_ALLGATHER_OR_PER_PE: usize = 64;
 /// LF-COLL2: the team size from which the larger all-gather limits apply.
 const COLL_MANUAL_TEAM: usize = 16;
 /// LF-COLL2: on teams under [`COLL_MANUAL_TEAM`] PEs, the smallest all-gather (bytes per PE) that runs as the runtime's
 /// put/get algorithm (the provider's eager limit: above it, rxm segments every message).
 const COLL_MANUAL_MIN_SMALL: usize = 16384;
+/// LF-COLL3: the largest team on which every all-gather above the OR limits runs as the runtime's put/get algorithm.
+/// That algorithm has every PE get from every other PE, `P` gets per PE and `P^2` in all, so the network's message
+/// rate and incast make it slower per PE as the team grows, while each step of the provider's ring stays at about
+/// 6-8 us. With 16 PEs per node it was faster than the ring at every size at 32 and 64 PEs (except 32 KiB at 64 PEs,
+/// 0.97-1.01x), at 128 PEs only up to [`COLL_MANUAL_ALLGATHER_MID_MAX`] per PE (2-32 KiB: 0.92-1.05x), and at 192
+/// and 256 PEs it was slower than the ring at most sizes (32 KiB: 1.31x and 1.51x).
+const COLL_MANUAL_ALLGATHER_MAX_PES: usize = 64;
+/// LF-COLL3: teams of up to this many PEs, and above [`COLL_MANUAL_ALLGATHER_MAX_PES`], run all-gathers of up to
+/// [`COLL_MANUAL_ALLGATHER_MID_MAX`] bytes per PE above the OR limits as the put/get algorithm (128 PEs: 128 B-1 KiB
+/// per PE 0.81-0.94x of the ring); larger all-gathers and larger teams use the provider's ring.
+const COLL_MANUAL_ALLGATHER_MID_PES: usize = 128;
+/// LF-COLL3: see [`COLL_MANUAL_ALLGATHER_MID_PES`].
+const COLL_MANUAL_ALLGATHER_MID_MAX: usize = 1024;
 /// LF-COLL2: the smallest all-reduce (bytes per PE) that runs as the runtime's put/get algorithm, at every team size
 /// (4 KiB was faster at 2 x 16 PEs, 71 against 102 us, but slower at 2 x 12, 63.7 against 52.9 us, and at p99 on
 /// 8 x 16; 32 KiB is 2.4-4x faster at every measured size).
 const COLL_MANUAL_ALLREDUCE_MIN: usize = 16384;
 
-/// LF-COLL2: the largest all-gather (bytes in all) that runs as a bitwise-OR all-reduce on a team of `team_pes` PEs.
-pub(crate) fn allgather_or_max(team_pes: usize) -> usize {
+/// LF-COLL2: the largest all-gather (bytes in all) that always runs as a bitwise-OR all-reduce on a team of
+/// `team_pes` PEs.
+fn allgather_or_max(team_pes: usize) -> usize {
     if team_pes >= COLL_MANUAL_TEAM {
         COLL_ALLGATHER_OR_MAX
     } else {
         COLL_ALLGATHER_OR_MAX_SMALL
+    }
+}
+
+/// LF-COLL3: how the libfabric backend runs an all-gather by default ([`allgather_algo`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AllGatherAlgo {
+    /// One bitwise-OR all-reduce over the zero-padded result (`LibfabricAlloc::allgather_by_or`), `log2 P` rounds.
+    Or,
+    /// The runtime's put/get algorithm (memory regions and arrays; other callers use the provider).
+    Manual,
+    /// The provider's `fi_allgather` (a ring of `P - 1` steps).
+    Provider,
+}
+
+/// LF-COLL3: the default algorithm for an all-gather of `bytes` bytes per PE on a team of `team_pes` PEs; the same on
+/// every PE of the collective (it depends only on the size and the team). The thresholds were measured with 16 PEs
+/// per node at 2-32 nodes (see the constants):
+/// - OR all-reduce: up to [`allgather_or_max`] bytes in all, and, on teams of at least [`COLL_MANUAL_TEAM`] PEs, up
+///   to [`COLL_ALLGATHER_OR_PER_PE`] bytes per PE;
+/// - teams under [`COLL_MANUAL_TEAM`] PEs: put/get from [`COLL_MANUAL_MIN_SMALL`] bytes per PE, the provider below;
+/// - put/get on teams of up to [`COLL_MANUAL_ALLGATHER_MAX_PES`] PEs, and of up to [`COLL_MANUAL_ALLGATHER_MID_PES`]
+///   PEs for up to [`COLL_MANUAL_ALLGATHER_MID_MAX`] bytes per PE;
+/// - otherwise the provider's ring (LF-COLL2 ran these as put/get too, which was up to 1.5x slower than the ring at
+///   256 and 512 PEs).
+pub(crate) fn allgather_algo(bytes: usize, team_pes: usize) -> AllGatherAlgo {
+    let total = bytes.saturating_mul(team_pes);
+    if team_pes > 1
+        && (total <= allgather_or_max(team_pes)
+            || (team_pes >= COLL_MANUAL_TEAM && bytes <= COLL_ALLGATHER_OR_PER_PE))
+    {
+        AllGatherAlgo::Or
+    } else if team_pes < COLL_MANUAL_TEAM {
+        // below `COLL_MANUAL_TEAM` PEs the ring has few steps, and it is as fast as the put/get algorithm up to the
+        // provider's eager limit (2 x 4 PEs: 4 KiB per PE 33 against 36 us)
+        if bytes >= COLL_MANUAL_MIN_SMALL {
+            AllGatherAlgo::Manual
+        } else {
+            AllGatherAlgo::Provider
+        }
+    } else if team_pes <= COLL_MANUAL_ALLGATHER_MAX_PES
+        || (team_pes <= COLL_MANUAL_ALLGATHER_MID_PES && bytes <= COLL_MANUAL_ALLGATHER_MID_MAX)
+    {
+        AllGatherAlgo::Manual
+    } else {
+        AllGatherAlgo::Provider
+    }
+}
+
+#[cfg(test)]
+mod allgather_algo_tests {
+    use super::{AllGatherAlgo, AllGatherAlgo::*, allgather_algo};
+
+    #[test]
+    fn junction_grid() {
+        // (bytes per PE, team PEs, algorithm): the 16-PEs-per-node points the thresholds were measured at
+        let cases: &[(usize, usize, AllGatherAlgo)] = &[
+            (8, 32, Or),
+            (128, 32, Or), // 4 KiB in all
+            (256, 32, Manual),
+            (32768, 32, Manual),
+            (64, 64, Or),
+            (128, 64, Manual),
+            (32768, 64, Manual),
+            (32, 128, Or),
+            (64, 128, Or), // 8 KiB in all: by the per-PE limit
+            (128, 128, Manual),
+            (1024, 128, Manual),
+            (2048, 128, Provider),
+            (32768, 128, Provider),
+            (64, 192, Or),
+            (128, 192, Provider),
+            (512, 192, Provider),
+            (8, 256, Or),
+            (64, 256, Or), // 16 KiB in all
+            (128, 256, Provider),
+            (512, 256, Provider),
+            (4096, 256, Provider),
+            (32768, 256, Provider),
+            (64, 512, Or), // 32 KiB in all
+            (72, 512, Provider),
+            (512, 512, Provider),
+            (32768, 512, Provider),
+        ];
+        for &(bytes, pes, algo) in cases {
+            assert_eq!(
+                allgather_algo(bytes, pes),
+                algo,
+                "{bytes} B per PE on {pes} PEs"
+            );
+        }
+    }
+
+    #[test]
+    fn small_teams_unchanged() {
+        // under 16 PEs: OR up to 2 KiB in all, put/get from 16 KiB per PE, the provider in between (as in LF-COLL2);
+        // one PE never takes the OR all-reduce
+        assert_eq!(allgather_algo(8, 1), Provider);
+        assert_eq!(allgather_algo(16384, 1), Manual);
+        assert_eq!(allgather_algo(512, 4), Or);
+        assert_eq!(allgather_algo(520, 4), Provider);
+        assert_eq!(allgather_algo(16383, 15), Provider);
+        assert_eq!(allgather_algo(16384, 15), Manual);
+        assert_eq!(allgather_algo(0, 8), Or);
+    }
+
+    #[test]
+    fn same_as_lf_coll2_up_to_64_pes() {
+        // LF-COLL2's rule, which LF-COLL3 keeps on teams of up to 64 PEs
+        let old = |bytes: usize, pes: usize| {
+            let or_max = if pes >= 16 { 4096 } else { 2048 };
+            let total = bytes.saturating_mul(pes);
+            if pes > 1 && total <= or_max {
+                Or
+            } else if total > or_max && (pes >= 16 || bytes >= 16384) {
+                Manual
+            } else {
+                Provider
+            }
+        };
+        for pes in 1..=64 {
+            for bytes in (0..=40000).step_by(8).chain([usize::MAX / 2, usize::MAX]) {
+                assert_eq!(
+                    allgather_algo(bytes, pes),
+                    old(bytes, pes),
+                    "{bytes} B per PE on {pes} PEs"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn huge_sizes_saturate() {
+        assert_eq!(allgather_algo(usize::MAX, 256), Provider);
+        assert_eq!(allgather_algo(usize::MAX, 32), Manual);
+        assert_eq!(allgather_algo(usize::MAX, 1 << 20), Provider);
     }
 }
 
@@ -439,10 +595,9 @@ pub(crate) fn allgather_or_max(team_pes: usize) -> usize {
 /// buffers and slow for large ones (32 KiB: 625-740 us). The Manual algorithms issue all loads at once (all-gather,
 /// broadcast) or use one-sided gets per round (all-reduce). So, by default:
 /// - broadcast: always Manual;
-/// - all-gather: up to [`allgather_or_max`] bytes in all (4 KiB on teams of at least [`COLL_MANUAL_TEAM`] PEs, 2 KiB
-///   below), the provider's all-reduce (`allgather_by_or`, `log2 P` steps); above, Manual on teams of at least
-///   [`COLL_MANUAL_TEAM`] PEs, and on smaller teams from [`COLL_MANUAL_MIN_SMALL`] bytes per PE (the provider's ring
-///   in between);
+/// - all-gather: by [`allgather_algo`]: small ones as the provider's all-reduce (`allgather_by_or`, `log2 P` steps),
+///   Manual on teams of up to 64 PEs (up to 128 PEs for up to 1 KiB per PE; on teams under [`COLL_MANUAL_TEAM`] PEs
+///   from [`COLL_MANUAL_MIN_SMALL`] bytes per PE), the provider's ring otherwise;
 /// - all-reduce: Manual from [`COLL_MANUAL_ALLREDUCE_MIN`] bytes per PE. Its Manual algorithm is the provider's recursive doubling (same pairing and the same partner order), so the reduced values
 ///   are the same bits;
 /// - everything else: the provider.
@@ -473,10 +628,7 @@ pub(crate) fn collective_prefer_manual<T: 'static>(
             CollectiveOpKind::Broadcast => true,
             CollectiveOpKind::AllGather => {
                 let bytes = len.saturating_mul(std::mem::size_of::<T>());
-                // below `COLL_MANUAL_TEAM` PEs the ring has few steps, and it is as fast as the put/get algorithm up
-                // to the provider's eager limit (2 x 4 PEs: 4 KiB per PE 33 against 36 us)
-                bytes.saturating_mul(team_pes) > allgather_or_max(team_pes)
-                    && (team_pes >= COLL_MANUAL_TEAM || bytes >= COLL_MANUAL_MIN_SMALL)
+                allgather_algo(bytes, team_pes) == AllGatherAlgo::Manual
             }
             CollectiveOpKind::AllReduce(_) => {
                 len.saturating_mul(std::mem::size_of::<T>()) >= COLL_MANUAL_ALLREDUCE_MIN
@@ -6839,12 +6991,11 @@ impl LibfabricAlloc {
         blocking: bool,
         ticket: Option<Arc<Ticket>>,
     ) {
-        // LF-COLL2: a small all-gather as a bitwise-OR all-reduce (see `allgather_by_or`)
+        // LF-COLL2: a small all-gather as a bitwise-OR all-reduce (see `allgather_by_or`, `allgather_algo`)
         let total = std::mem::size_of_val(src) * self.num_pes();
         // (only with the default choice: an explicit LAMELLAR_LIBFABRIC_COLL_MANUAL, `none` included, keeps the
         // provider's own algorithms for everything it does not name)
-        if total <= allgather_or_max(self.num_pes())
-            && self.num_pes() > 1
+        if allgather_algo(std::mem::size_of_val(src), self.num_pes()) == AllGatherAlgo::Or
             && crate::env_var::libfabric_coll_manual() == crate::env_var::CollManual::Default
         {
             // SAFETY: forwards this function's contract: `result` is valid for `src.len() * num_pes` writes of `T`,
@@ -6882,8 +7033,8 @@ impl LibfabricAlloc {
     /// for 8 B per PE). Its all-reduce is recursive doubling, `log2 P` steps. So `result` is zeroed, this PE's block is
     /// copied to its place (team PE order, as `fi_allgather` lays the blocks out), and the zero-padded buffer is OR-reduced:
     /// every byte is the OR of one PE's byte and zeros, so the result is the gathered bytes exactly, for any `T`. Every
-    /// step carries the whole buffer, so this is used only up to [`allgather_or_max`] bytes in all; larger
-    /// all-gathers on memory regions and arrays run as the runtime's put/get algorithm (`collective_prefer_manual`).
+    /// step carries the whole buffer, so this is used only for small all-gathers ([`allgather_algo`]); larger ones run
+    /// as the runtime's put/get algorithm (memory regions and arrays on smaller teams) or the provider's ring.
     /// The words are `u64`, `u32` or `u8`, the widest the length and the alignment of `result` allow.
     ///
     /// # Safety
