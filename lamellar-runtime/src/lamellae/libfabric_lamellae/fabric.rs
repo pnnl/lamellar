@@ -414,8 +414,8 @@ const COLL_ALLGATHER_OR_MAX_SMALL: usize = 2048;
 /// LF-COLL3: on teams of at least [`COLL_MANUAL_TEAM`] PEs, the largest all-gather (bytes per PE) that runs as the OR
 /// all-reduce at any team size. The OR all-reduce costs about `log2 P` rounds of the whole `P x bytes` buffer and
 /// the ring `P - 1` steps, so both grow with `P` and the crossover is a per-PE size: with 16 PEs per node, 64 B per PE
-/// was 0.47-0.51x of the ring at 128, 192 and 256 PEs (16 KiB in all at 256 PEs: 865 against 1812 us), and 128 B was
-/// 0.96x at 128 PEs and 1.09x at 256 PEs.
+/// was 0.46-0.52x of the ring at 128, 192 and 256 PEs (16 KiB in all at 256 PEs: 865 against 1812 us) and 0.64x at
+/// 512 PEs, and 128 B was 0.96x at 128 PEs, 1.09x at 256 and 1.26x at 512.
 const COLL_ALLGATHER_OR_PER_PE: usize = 64;
 /// LF-COLL2: the team size from which the larger all-gather limits apply.
 const COLL_MANUAL_TEAM: usize = 16;
