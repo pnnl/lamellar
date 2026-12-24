@@ -80,7 +80,7 @@ use crate::comm::check_agreement;
 pub use crate::error::SolverError;
 use crate::error::{agree, fallible};
 use crate::kernels;
-pub use crate::outcome::{Outcome, Start};
+pub use crate::outcome::{KernelVariant, Outcome, Start};
 use crate::{CallbackError, c64};
 use std::convert::Infallible;
 use std::time::Instant;
@@ -270,6 +270,17 @@ pub struct KrylovOpts {
     /// Verify every step, by one extra all-reduce, that all PEs agree on the step size, the basis size, the number of
     /// outputs and `beta_0`; a mismatch returns [`KrylovFailure::Disagreement`] on every PE (default false).
     pub check_agreement: bool,
+    /// SIMD kernels (default true): the local dot products and norms of the Lanczos basis are summed in a fixed SIMD
+    /// lane order with fused multiply-adds (variant [`KernelVariant::Avx2Fma`]: AVX2 + FMA code, detected at run
+    /// time). The results are deterministic (independent of the thread count, `par` and the machine) and at least
+    /// as accurate as with `false`, but not bitwise those of `false`. `false` gives the default kernels, bitwise the
+    /// results of the earlier kernels. On a CPU without AVX2 or FMA the same sums run in a portable model
+    /// ([`KernelVariant::LanesFma`]: the same bits, slower, one warning per process). On x86_64 that model calls
+    /// `mul_add` per term (a library call, a software emulation without hardware FMA) and ran 2.5-3.5x slower than
+    /// `false`, so set `false` on an x86 CPU without AVX2 + FMA. The environment variable
+    /// `LAMELLAR_SOLVERS_SIMD` (`off`, `lanes`, `avx2`, `lanes-fma`, `avx2-fma`) overrides this option for every
+    /// solver; see [`kernel_variant`](Self::kernel_variant).
+    pub simd: bool,
 }
 
 impl KrylovOpts {
@@ -287,6 +298,7 @@ impl KrylovOpts {
             out_rtol: 1e-12,
             bisect_iters: 60,
             check_agreement: false,
+            simd: true,
         }
     }
     /// Set [`Self::m`].
@@ -339,6 +351,16 @@ impl KrylovOpts {
         self.check_agreement = on;
         self
     }
+    /// Set [`Self::simd`].
+    pub fn with_simd(mut self, on: bool) -> Self {
+        self.simd = on;
+        self
+    }
+    /// The kernels a run with these options uses in this process: `LAMELLAR_SOLVERS_SIMD` when set, else
+    /// [`Self::simd`] (`avx2-fma`, or `lanes-fma` without AVX2 + FMA), else `off`.
+    pub fn kernel_variant(&self) -> KernelVariant {
+        KernelVariant::of(kernels::lanes::resolve(self.simd, true, false))
+    }
 
     /// Check the options (the same answer on every PE, since every PE passes the same options). Every collective
     /// entry point calls it and agrees the result before its first communicating call.
@@ -372,6 +394,8 @@ pub struct KrylovStats {
     pub counts: KrylovCounts,
     /// seconds on this PE (informational)
     pub timings: KrylovTimings,
+    /// the local kernels of the run ([`KrylovOpts::simd`])
+    pub kernels: KernelVariant,
 }
 
 /// The deterministic counters of a run: identical on every PE and bitwise reproducible at tier 1; part of a
@@ -550,7 +574,7 @@ fn reduce<C: Comm + ?Sized>(
 
 /// Global squared norm of a distributed vector. **Collective** (one all-reduce).
 pub fn norm2<C: Comm + ?Sized>(comm: &mut C, x: &[c64], par: bool) -> Result<f64, CommError> {
-    let mut b = [kernels::local_norm2(x, par)];
+    let mut b = [kernels::local_norm2(kernels::env_sel(), x, par)];
     comm.allreduce_sum(&mut b)?;
     Ok(b[0])
 }
@@ -569,7 +593,7 @@ pub fn energy<Op: HermitianOperator, C: Comm + ?Sized>(
         e.map_err(KrylovError::Operator),
         !fallible::<Op::Error>(),
     )?;
-    let mut b = [e, kernels::local_norm2(x, par)];
+    let mut b = [e, kernels::local_norm2(kernels::env_sel(), x, par)];
     comm.allreduce_sum(&mut b)?;
     Ok((b[0], b[1]))
 }
@@ -695,6 +719,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
     {
         let opts = self.opts.clone();
         let par = opts.par;
+        let sel = kernels::lanes::resolve(opts.simd, true, comm.rank() == 0);
         let skip_op = !fallible::<Op::Error>();
         // argument checks, then one agreement, before any other collective call
         let nl = op.local_len();
@@ -731,11 +756,19 @@ impl<E: SymTridiagEigen> Evolver<E> {
                 KrylovStats {
                     counts: s.counts,
                     timings: KrylovTimings::default(),
+                    kernels: KernelVariant::of(sel),
                 },
                 s.cursor.t,
                 s.cursor.ti,
             ),
-            None => (KrylovStats::default(), 0.0f64, 0),
+            None => (
+                KrylovStats {
+                    kernels: KernelVariant::of(sel),
+                    ..KrylovStats::default()
+                },
+                0.0f64,
+                0,
+            ),
         };
         if fresh {
             while ti < times.len() && times[ti] <= 0.0 {
@@ -756,7 +789,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
         while ti < times.len() {
             // ---- the Krylov basis
             let t_n = Instant::now();
-            let mut b0 = [kernels::local_norm2(psi, par)];
+            let mut b0 = [kernels::local_norm2(sel, psi, par)];
             reduce(comm, &mut b0, &mut st)?;
             let beta0 = b0[0].sqrt();
             st.timings.orth += t_n.elapsed().as_secs_f64();
@@ -784,23 +817,23 @@ impl<E: SymTridiagEigen> Evolver<E> {
                 let nv = j + 1;
                 let bn = match opts.reorth {
                     Reorth::Full2 => {
-                        let mut h = kernels::local_dots(&v, w, par);
+                        let mut h = kernels::local_dots(sel, &v, w, par);
                         reduce(comm, &mut h, &mut st)?;
                         kernels::sub_comb(&v, &h, w, par);
-                        let mut h2 = kernels::local_dots(&v, w, par);
+                        let mut h2 = kernels::local_dots(sel, &v, w, par);
                         reduce(comm, &mut h2, &mut st)?;
                         kernels::sub_comb(&v, &h2, w, par);
                         alpha.push(h[2 * j] + h2[2 * j]);
-                        let mut nb = [kernels::local_norm2(w, par)];
+                        let mut nb = [kernels::local_norm2(sel, w, par)];
                         reduce(comm, &mut nb, &mut st)?;
                         nb[0].sqrt()
                     }
                     Reorth::Adaptive { eta } => {
-                        let mut h = kernels::local_dots_norm(&v, w, par);
+                        let mut h = kernels::local_dots_norm(sel, &v, w, par);
                         reduce(comm, &mut h, &mut st)?;
                         let before = h[2 * nv].sqrt();
                         kernels::sub_comb(&v, &h[..2 * nv], w, par);
-                        let mut h2 = kernels::local_dots_norm(&v, w, par);
+                        let mut h2 = kernels::local_dots_norm(sel, &v, w, par);
                         reduce(comm, &mut h2, &mut st)?;
                         let after = h2[2 * nv].sqrt();
                         if after >= eta * before {
@@ -810,7 +843,7 @@ impl<E: SymTridiagEigen> Evolver<E> {
                             st.counts.second_passes += 1;
                             kernels::sub_comb(&v, &h2[..2 * nv], w, par);
                             alpha.push(h[2 * j] + h2[2 * j]);
-                            let mut nb = [kernels::local_norm2(w, par)];
+                            let mut nb = [kernels::local_norm2(sel, w, par)];
                             reduce(comm, &mut nb, &mut st)?;
                             nb[0].sqrt()
                         }

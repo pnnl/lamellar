@@ -5,7 +5,7 @@ use super::solve::{Converged, Ctx, LinearOpts, Method, Orth, ensure_ws, entry, g
 use super::{LinearError, LinearFailure, LinearOperator, Preconditioner};
 use crate::comm::Comm;
 use crate::error::SolverError;
-use crate::kernels::{Host, Kernels};
+use crate::kernels::{Host, HostWith, Kernels};
 use crate::scalar::Scalar;
 
 fn breakdown<A, M>(what: &'static str, iter: u64) -> LinearError<A, M> {
@@ -160,7 +160,7 @@ where
 {
     entry(cx, a, m, b, x, opts, Method::Fgmres)?;
     let (n, par, mm) = (a.local_len(), cx.par, opts.restart);
-    let k = Host;
+    let k = HostWith(cx.sel);
     // V_0 .. V_m, Z_0 .. Z_{m-1}; the new direction is built and orthogonalized in V_{j+1} itself
     ensure_ws(ws, 2 * mm + 1, n);
     let (v, zs) = ws.split_at_mut(mm + 1);

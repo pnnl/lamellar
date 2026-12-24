@@ -1,4 +1,5 @@
-//! Fixed-lane-order reductions (feature `simd-kernels`, experimental, off by default).
+//! Fixed-lane-order reductions (the SIMD kernels; default of [`KrylovOpts::simd`](crate::krylov::KrylovOpts::simd)
+//! and [`LinearOpts::simd`](crate::linear::LinearOpts::simd) for GMRES).
 //!
 //! The default kernels sum each chunk in element order (one dependency chain per accumulator), which pins the bits but
 //! keeps a single reduction from using SIMD lanes. Here each chunk is summed instead in a fixed lane order that maps onto
@@ -18,9 +19,11 @@
 //! detection). With `fma`, each `acc + x y` is one fused multiply-add (`f64::mul_add` in the model, `vfmadd` in the
 //! AVX2 code: both correctly rounded, so again the same bits); without, a multiply then an add.
 //!
-//! Selection: `LAMELLAR_SOLVERS_SIMD` = `off` (the default kernels), `lanes` / `avx2` (the no-FMA sums: the AVX2 code
-//! when the CPU has it, else the model; same bits), `lanes-fma` / `avx2-fma` (the FMA sums: AVX2+FMA code or the
-//! `mul_add` model; same bits). Unset: `avx2`. Read once per process.
+//! Selection ([`resolve`]): `LAMELLAR_SOLVERS_SIMD`, when set, overrides every solver: `off` (the default kernels),
+//! `lanes` / `avx2` (the no-FMA sums: the AVX2 code when the CPU has it, else the model; same bits), `lanes-fma` /
+//! `avx2-fma` (the FMA sums: AVX2+FMA code or the `mul_add` model; same bits). Unset, each solver's `simd` option
+//! decides: Krylov propagation uses the FMA sums, GMRES the no-FMA sums, the other solvers the default kernels.
+//! Read once per process.
 
 #![forbid(unsafe_code)]
 
@@ -66,13 +69,75 @@ pub(crate) fn sel_named(name: &str) -> Option<Sel> {
     })
 }
 
-/// The process-wide selection (`LAMELLAR_SOLVERS_SIMD`, default `avx2`).
-pub(crate) fn selected() -> Option<Sel> {
-    static S: OnceLock<Option<Sel>> = OnceLock::new();
+/// The process-wide override `LAMELLAR_SOLVERS_SIMD`, read once: `None` when unset or empty, `Some(None)` for `off`,
+/// `Some(Some(sel))` for a named variant. An unknown name counts as `off` (with a warning on stderr, once).
+pub(crate) fn env_override() -> Option<Option<Sel>> {
+    static S: OnceLock<Option<Option<Sel>>> = OnceLock::new();
     *S.get_or_init(|| {
-        let v = std::env::var("LAMELLAR_SOLVERS_SIMD").unwrap_or_else(|_| "avx2".to_string());
-        sel_named(v.trim())
+        let v = std::env::var("LAMELLAR_SOLVERS_SIMD").ok()?;
+        let v = v.trim();
+        if v.is_empty() {
+            return None;
+        }
+        let sel = sel_named(v);
+        if sel.is_none() && v != "off" && warning_enabled() {
+            eprintln!(
+                "[LAMELLAR-SOLVERS WARNING] LAMELLAR_SOLVERS_SIMD={v} is not one of off, lanes, avx2, lanes-fma, \
+                 avx2-fma: using off (the default kernels)."
+            );
+        }
+        Some(sel)
     })
+}
+
+/// Whether the SIMD fallback warning is on (`LAMELLAR_SOLVERS_SIMD_WARNING=0` turns it off).
+fn warning_enabled() -> bool {
+    !matches!(
+        std::env::var("LAMELLAR_SOLVERS_SIMD_WARNING")
+            .as_deref()
+            .map(str::trim),
+        Ok("0" | "false" | "off")
+    )
+}
+
+/// The variant a solver runs with. Precedence: `LAMELLAR_SOLVERS_SIMD` when set, then the solver's `simd` option
+/// (`fma`: the FMA sums, else the no-FMA sums), then the default kernels (`None`). A requested AVX2 variant on a CPU
+/// without AVX2 (or FMA, for the FMA sums) runs the safe model of the same sums: the same bits, slower. The first
+/// such fallback in the process prints one warning on stderr when `announce` (rank 0 of the solver's team), unless
+/// `LAMELLAR_SOLVERS_SIMD_WARNING=0`.
+pub(crate) fn resolve(simd: bool, fma: bool, announce: bool) -> Option<Sel> {
+    let (sel, wanted_accel) = match env_override() {
+        Some(o) => {
+            let named = std::env::var("LAMELLAR_SOLVERS_SIMD").unwrap_or_default();
+            (o, named.trim().starts_with("avx2"))
+        }
+        None if simd => (
+            Some(Sel {
+                fma,
+                accel: accel_available(fma),
+            }),
+            true,
+        ),
+        None => (None, false),
+    };
+    if let Some(s) = sel
+        && wanted_accel
+        && !s.accel
+        && announce
+        && warning_enabled()
+    {
+        static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            let need = if s.fma { "AVX2 and FMA" } else { "AVX2" };
+            eprintln!(
+                "[LAMELLAR-SOLVERS WARNING] SIMD kernels requested but this CPU lacks {need}: using the portable \
+                 kernels (same results, slower). The portable FMA sums (Krylov) call `mul_add` per term and run \
+                 several times slower than the default kernels: set `simd` false in the solver options \
+                 (`KrylovOpts::with_simd(false)`) on such a CPU. Set LAMELLAR_SOLVERS_SIMD_WARNING=0 to silence this warning."
+            );
+        }
+    }
+    sel
 }
 
 /// `acc + a b`, fused or not.

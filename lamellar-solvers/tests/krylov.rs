@@ -736,3 +736,47 @@ fn layout_is_checked_at_entry() {
         ));
     }
 }
+
+/// `simd` (default true) against `false`: the same steps and accuracy, results within rounding, the variant recorded
+/// (unless `LAMELLAR_SOLVERS_SIMD` overrides both runs).
+#[test]
+fn simd_option_same_steps_within_rounding() {
+    let n = 3 * lamellar_solvers::VCHUNK + 77;
+    let mut op = Chain { n, j: 1.0, mu: 0.3 };
+    let psi0: Vec<c64> = (0..n)
+        .map(|i| c64::new((0.37 * i as f64).sin(), (0.11 * i as f64).cos()) / (n as f64).sqrt())
+        .collect();
+    let times = [0.0, 0.5, 2.0];
+    let on = KrylovOpts::new(20, 1e-11);
+    assert!(on.simd);
+    let off = on.clone().with_simd(false);
+    let mut a = psi0.clone();
+    let sa = evolve(
+        &mut op,
+        &mut SerialComm,
+        &mut a,
+        &times,
+        &on,
+        |_, _, _, _| Ok(()),
+    )
+    .unwrap();
+    let mut b = psi0.clone();
+    let sb = evolve(
+        &mut op,
+        &mut SerialComm,
+        &mut b,
+        &times,
+        &off,
+        |_, _, _, _| Ok(()),
+    )
+    .unwrap();
+    assert_eq!(sa.stats.kernels, on.kernel_variant());
+    assert_eq!(sb.stats.kernels, off.kernel_variant());
+    if std::env::var_os("LAMELLAR_SOLVERS_SIMD").is_none() {
+        assert_eq!(sb.stats.kernels, KernelVariant::Off);
+        assert_ne!(sa.stats.kernels, KernelVariant::Off);
+    }
+    assert_eq!(sa.stats.counts.steps.len(), sb.stats.counts.steps.len());
+    assert_eq!(sa.stats.counts.matvecs, sb.stats.counts.matvecs);
+    assert!(max_diff(&a, &b) <= 1e-12, "{:e}", max_diff(&a, &b));
+}

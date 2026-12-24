@@ -48,6 +48,7 @@ pub mod mg;
 mod precond;
 mod solve;
 
+pub use crate::outcome::KernelVariant;
 pub use ilu::BlockIlu0;
 pub use precond::{Identity, Jacobi, Preconditioner};
 pub use solve::{

@@ -112,15 +112,15 @@ fn krylov_case(g: &mut Gen, n: usize, k: usize, par: bool, special: bool) {
     let ctx = format!("n={n} k={k} par={par} special={special}");
     let (a, b) = (
         old::local_dots(&vr, &w, par),
-        super::local_dots(&vr, &w, par),
+        super::local_dots(None, &vr, &w, par),
     );
     assert_eq!(bits_f(&a), bits_f(&b), "local_dots {ctx}");
     let (a2, b2) = (
         old::local_dots_norm(&vr, &w, par),
-        super::local_dots_norm(&vr, &w, par),
+        super::local_dots_norm(None, &vr, &w, par),
     );
     assert_eq!(bits_f(&a2), bits_f(&b2), "local_dots_norm {ctx}");
-    let (a3, b3) = (old::local_norm2(&w, par), super::local_norm2(&w, par));
+    let (a3, b3) = (old::local_norm2(&w, par), super::local_norm2(None, &w, par));
     assert_eq!(cb(a3), cb(b3), "local_norm2 {ctx}");
     if let Some(v0) = v.first() {
         let (a4, b4) = (old::local_re_dot(v0, &w), super::local_re_dot(v0, &w));
@@ -246,7 +246,7 @@ fn pars() -> Vec<bool> {
     }
 }
 
-/// With `simd-kernels` and a lane variant selected the reductions give other bits by design: these tests then compare
+/// With `LAMELLAR_SOLVERS_SIMD` naming a lane variant the reductions give other bits by design: these tests then compare
 /// nothing (run them with `LAMELLAR_SOLVERS_SIMD=off`).
 fn simd_selected() -> bool {
     let on = super::simd().is_some();
@@ -338,7 +338,7 @@ fn blocked_kernels_thread_count_independent() {
     let vr: Vec<&[c64]> = v.iter().map(|x| x.as_slice()).collect();
     let w = cvec(&mut g, n, false);
     let s0 = (
-        super::local_dots_norm(&vr, &w, false),
+        super::local_dots_norm(None, &vr, &w, false),
         Host.local_norm2(&w, false),
     );
     for threads in [1, 2, 3, 7, 16] {
@@ -348,7 +348,7 @@ fn blocked_kernels_thread_count_independent() {
             .unwrap();
         let s1 = pool.install(|| {
             (
-                super::local_dots_norm(&vr, &w, true),
+                super::local_dots_norm(None, &vr, &w, true),
                 Host.local_norm2(&w, true),
             )
         });

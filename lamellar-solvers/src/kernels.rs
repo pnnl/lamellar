@@ -23,9 +23,8 @@ use rayon::prelude::*;
 mod bench;
 #[cfg(test)]
 mod diff_tests;
-#[cfg(feature = "simd-kernels")]
 pub(crate) mod lanes;
-#[cfg(all(test, feature = "simd-kernels"))]
+#[cfg(test)]
 mod lanes_tests;
 #[cfg(test)]
 mod reference;
@@ -37,29 +36,17 @@ const JB: usize = 4;
 /// Chunks swept side by side by a one-vector reduction.
 const CB: usize = 4;
 
-/// The fixed-lane-order variant of the reductions in use (feature `simd-kernels`, see `lanes`); `None`: the default
-/// kernels of this file.
-#[cfg(feature = "simd-kernels")]
-type Simd = Option<lanes::Sel>;
-/// Without the feature there is no variant: always `None`.
-#[cfg(not(feature = "simd-kernels"))]
-type Simd = Option<std::convert::Infallible>;
+/// The fixed-lane-order variant of the reductions (see `lanes`); `None`: the default kernels of this file.
+pub(crate) type Simd = Option<lanes::Sel>;
 
-/// The process-wide [`Simd`] selection.
+/// The selection of the solvers without a `simd` option: the `LAMELLAR_SOLVERS_SIMD` override when set, else the
+/// default kernels.
 #[inline]
 fn simd() -> Simd {
-    #[cfg(feature = "simd-kernels")]
-    {
-        lanes::selected()
-    }
-    #[cfg(not(feature = "simd-kernels"))]
-    {
-        None
-    }
+    lanes::env_override().flatten()
 }
 
 /// Chunk `b` of `0..n`.
-#[cfg(feature = "simd-kernels")]
 #[inline]
 fn chunk_range(b: usize, n: usize) -> std::ops::Range<usize> {
     b * VCHUNK..((b + 1) * VCHUNK).min(n)
@@ -395,7 +382,6 @@ where
 /// norm of `w` (summed as `.sum()` does) when `norm`.
 fn dots_chunk(v: &[&[c64]], w: &[c64], lo: usize, hi: usize, norm: bool, sel: Simd) -> Vec<f64> {
     let wc = &w[lo..hi];
-    #[cfg(feature = "simd-kernels")]
     if let Some(s) = sel {
         let mut h = vec![0.0f64; 2 * v.len() + usize::from(norm)];
         for (j, vj) in v.iter().enumerate() {
@@ -408,7 +394,6 @@ fn dots_chunk(v: &[&[c64]], w: &[c64], lo: usize, hi: usize, norm: bool, sel: Si
         }
         return h;
     }
-    let _ = sel;
     let mut s = vec![ZERO; v.len()];
     if few_large::<c64>(v.len(), w.len()) {
         dots_one_by_one(v, w, lo, hi, &mut s);
@@ -453,9 +438,9 @@ fn local_dots_impl(sel: Simd, v: &[&[c64]], w: &[c64], par: bool, norm: bool) ->
     h
 }
 
-/// Local parts of `h_j = <V_j, w>` for every vector of `v`, as interleaved (re, im).
-pub(crate) fn local_dots(v: &[&[c64]], w: &[c64], par: bool) -> Vec<f64> {
-    local_dots_impl(simd(), v, w, par, false)
+/// Local parts of `h_j = <V_j, w>` for every vector of `v`, as interleaved (re, im), in variant `sel`.
+pub(crate) fn local_dots(sel: Simd, v: &[&[c64]], w: &[c64], par: bool) -> Vec<f64> {
+    local_dots_impl(sel, v, w, par, false)
 }
 
 /// Squared norm of one chunk.
@@ -463,28 +448,32 @@ fn norm2_chunk(c: &[c64]) -> f64 {
     c.iter().map(|x| x.norm_sqr()).sum::<f64>()
 }
 
-/// Local squared norm `sum |w_i|^2`.
-pub(crate) fn local_norm2(w: &[c64], par: bool) -> f64 {
-    local_norm2_with(simd(), w, par)
+/// Local squared norm `sum |w_i|^2`, in variant `sel`.
+pub(crate) fn local_norm2(sel: Simd, w: &[c64], par: bool) -> f64 {
+    local_norm2_with(sel, w, par)
 }
 
 /// [`local_norm2`] in variant `sel`.
 fn local_norm2_with(sel: Simd, w: &[c64], par: bool) -> f64 {
-    #[cfg(feature = "simd-kernels")]
     if let Some(s) = sel {
         let parts = gen_map_chunks(w.len().div_ceil(VCHUNK), par, |b| {
             lanes::norm2(&w[chunk_range(b, w.len())], s)
         });
         return parts.iter().sum();
     }
-    let _ = sel;
     let parts = chunk_partials(w, w, sum_zero(), par, |x, _| x.norm_sqr());
     parts.iter().sum()
 }
 
 /// Local dots and the local squared norm of `w`, in one sweep (`Reorth::Adaptive`): `2 nv + 1` values.
-pub(crate) fn local_dots_norm(v: &[&[c64]], w: &[c64], par: bool) -> Vec<f64> {
-    local_dots_impl(simd(), v, w, par, true)
+pub(crate) fn local_dots_norm(sel: Simd, v: &[&[c64]], w: &[c64], par: bool) -> Vec<f64> {
+    local_dots_impl(sel, v, w, par, true)
+}
+
+/// The selection of the solvers without a `simd` option (the `LAMELLAR_SOLVERS_SIMD` override, else the default
+/// kernels).
+pub(crate) fn env_sel() -> Simd {
+    simd()
 }
 
 /// Local part of `Re <x, y>`, in chunk order.
@@ -495,7 +484,6 @@ pub(crate) fn local_re_dot(x: &[c64], y: &[c64]) -> f64 {
 /// [`local_re_dot`] in variant `sel`.
 fn local_re_dot_with(sel: Simd, x: &[c64], y: &[c64]) -> f64 {
     let n = x.len().min(y.len());
-    #[cfg(feature = "simd-kernels")]
     if let Some(s) = sel {
         let parts: Vec<f64> = (0..n.div_ceil(VCHUNK))
             .map(|b| {
@@ -505,7 +493,6 @@ fn local_re_dot_with(sel: Simd, x: &[c64], y: &[c64]) -> f64 {
             .collect();
         return parts.iter().sum();
     }
-    let _ = sel;
     let parts = chunk_partials(&x[..n], &y[..n], sum_zero(), false, |p, q| {
         (p.conj() * q).re
     });
@@ -583,9 +570,10 @@ pub(crate) fn combine_into_v0(
 
 // ------------------------------------------------------------------------------------------------ generic kernels
 
-/// The crate-private local kernels of the `linear` and `time` modules (design B of the GPU-genericity note): every
-/// local vector operation of those solvers goes through this trait, implemented for host slices by [`Host`]. Being
-/// private, it can change freely until a device implementation proves its shape.
+/// The crate-private local kernels of the `linear` and `time` modules: every local vector operation of those solvers
+/// goes through this trait, implemented for host slices by [`Host`] and [`HostWith`], so that a device
+/// implementation can be added later. Being private, it can change freely until such an implementation proves its
+/// shape.
 ///
 /// Reductions follow the krylov rule: partial sums over chunks of [`VCHUNK`] elements, added in chunk order, so the
 /// result does not depend on `par` or the thread count. Element-wise operations give the same bits either way.
@@ -622,9 +610,14 @@ pub(crate) trait Kernels<S: Scalar> {
     fn add_comb(&self, v: &[&[S]], c: &[S], x: &mut [S], par: bool);
 }
 
-/// The host implementation of [`Kernels`].
+/// The host implementation of [`Kernels`], for the solvers without a `simd` option: the reductions in the
+/// `LAMELLAR_SOLVERS_SIMD` override when it is set, else the default kernels.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct Host;
+
+/// The host implementation of [`Kernels`] with the reductions in a given variant (`None`: the default kernels).
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct HostWith(pub Simd);
 
 /// Run `work(b, chunk_b)` over the [`VCHUNK`] chunks of `out`, in parallel with `par`.
 fn gen_chunks_mut<S: Scalar>(
@@ -671,7 +664,6 @@ fn reduce_parts<T: Copy + std::ops::Add<Output = T>>(n: usize, zero: T, parts: V
 /// [`Kernels::local_dot`] (`conj`) or [`Kernels::local_dotu`] of [`Host`] in variant `sel`.
 fn gen_dot_with<S: Scalar>(sel: Simd, x: &[S], y: &[S], par: bool, conj: bool) -> S {
     let n = x.len();
-    #[cfg(feature = "simd-kernels")]
     if let Some(s) = sel {
         let y = &y[..n];
         let parts = gen_map_chunks(n.div_ceil(VCHUNK), par, |b| {
@@ -684,7 +676,6 @@ fn gen_dot_with<S: Scalar>(sel: Simd, x: &[S], y: &[S], par: bool, conj: bool) -
         });
         return reduce_parts(n, S::zero(), parts);
     }
-    let _ = sel;
     let parts = if conj {
         chunk_partials(x, y, S::zero(), par, |p, q| p.conj() * q)
     } else {
@@ -696,14 +687,12 @@ fn gen_dot_with<S: Scalar>(sel: Simd, x: &[S], y: &[S], par: bool, conj: bool) -
 /// [`Kernels::local_norm2`] of [`Host`] in variant `sel`.
 fn gen_norm2_with<S: Scalar>(sel: Simd, x: &[S], par: bool) -> f64 {
     let n = x.len();
-    #[cfg(feature = "simd-kernels")]
     if let Some(s) = sel {
         let parts = gen_map_chunks(n.div_ceil(VCHUNK), par, |b| {
             lanes::norm2(&x[chunk_range(b, n)], s)
         });
         return reduce_parts(n, 0.0, parts);
     }
-    let _ = sel;
     let parts = chunk_partials(x, x, 0.0, par, |p, _| p.abs2());
     reduce_parts(n, 0.0, parts)
 }
@@ -716,14 +705,12 @@ fn gen_dots_with<S: Scalar>(sel: Simd, v: &[&[S]], w: &[S], par: bool, out: &mut
     let v = &v[..k];
     let chunk = |lo: usize, hi: usize| -> Vec<S> {
         let mut s = vec![S::zero(); k];
-        #[cfg(feature = "simd-kernels")]
         if let Some(sl) = sel {
             for (sj, vj) in s.iter_mut().zip(v) {
                 *sj = lanes::dot(&vj[lo..hi], &w[lo..hi], sl);
             }
             return s;
         }
-        let _ = sel;
         if few_large::<S>(k, n) {
             // the loop of the generic kernels before the blocking, as it was written
             for (j, sj) in s.iter_mut().enumerate() {
@@ -751,7 +738,7 @@ fn gen_dots_with<S: Scalar>(sel: Simd, v: &[&[S]], w: &[S], par: bool, out: &mut
     out[..k].copy_from_slice(&total);
 }
 
-impl<S: Scalar> Kernels<S> for Host {
+impl<S: Scalar> Kernels<S> for HostWith {
     fn alloc(&self, len: usize) -> Vec<S> {
         vec![S::zero(); len]
     }
@@ -833,16 +820,16 @@ impl<S: Scalar> Kernels<S> for Host {
         });
     }
     fn local_dot(&self, x: &[S], y: &[S], par: bool) -> S {
-        gen_dot_with(simd(), x, y, par, true)
+        gen_dot_with(self.0, x, y, par, true)
     }
     fn local_dotu(&self, x: &[S], y: &[S], par: bool) -> S {
-        gen_dot_with(simd(), x, y, par, false)
+        gen_dot_with(self.0, x, y, par, false)
     }
     fn local_norm2(&self, x: &[S], par: bool) -> f64 {
-        gen_norm2_with(simd(), x, par)
+        gen_norm2_with(self.0, x, par)
     }
     fn local_dots(&self, v: &[&[S]], w: &[S], par: bool, out: &mut [S]) {
-        gen_dots_with(simd(), v, w, par, out)
+        gen_dots_with(self.0, v, w, par, out)
     }
     fn sub_comb(&self, v: &[&[S]], c: &[S], w: &mut [S], par: bool) {
         gen_chunks_mut(w, par, |(b, wc)| {
@@ -853,6 +840,55 @@ impl<S: Scalar> Kernels<S> for Host {
         gen_chunks_mut(x, par, |(b, xc)| {
             comb_blocked::<S, true>(v, c, xc, b * VCHUNK)
         });
+    }
+}
+
+/// [`Host`] is [`HostWith`] in the process-wide selection.
+impl<S: Scalar> Kernels<S> for Host {
+    fn alloc(&self, len: usize) -> Vec<S> {
+        <HostWith as Kernels<S>>::alloc(&HostWith(None), len)
+    }
+    fn fill(&self, x: &mut [S], v: S, par: bool) {
+        HostWith(None).fill(x, v, par)
+    }
+    fn copy(&self, dst: &mut [S], src: &[S], par: bool) {
+        HostWith(None).copy(dst, src, par)
+    }
+    fn axpy(&self, a: S, x: &[S], y: &mut [S], par: bool) {
+        HostWith(None).axpy(a, x, y, par)
+    }
+    fn xpay(&self, x: &[S], a: S, y: &mut [S], par: bool) {
+        HostWith(None).xpay(x, a, y, par)
+    }
+    fn affine_chain(&self, chain: &[(S, S)], x: &[S], y: &mut [S], par: bool) {
+        HostWith(None).affine_chain(chain, x, y, par)
+    }
+    fn scale_real(&self, a: f64, x: &mut [S], par: bool) {
+        HostWith(None).scale_real(a, x, par)
+    }
+    fn mul_into(&self, d: &[S], x: &[S], out: &mut [S], par: bool) {
+        HostWith(None).mul_into(d, x, out, par)
+    }
+    fn rsub(&self, b: &[S], r: &mut [S], par: bool) {
+        HostWith(None).rsub(b, r, par)
+    }
+    fn local_dot(&self, x: &[S], y: &[S], par: bool) -> S {
+        HostWith(simd()).local_dot(x, y, par)
+    }
+    fn local_dotu(&self, x: &[S], y: &[S], par: bool) -> S {
+        HostWith(simd()).local_dotu(x, y, par)
+    }
+    fn local_norm2(&self, x: &[S], par: bool) -> f64 {
+        HostWith(simd()).local_norm2(x, par)
+    }
+    fn local_dots(&self, v: &[&[S]], w: &[S], par: bool, out: &mut [S]) {
+        HostWith(simd()).local_dots(v, w, par, out)
+    }
+    fn sub_comb(&self, v: &[&[S]], c: &[S], w: &mut [S], par: bool) {
+        HostWith(None).sub_comb(v, c, w, par)
+    }
+    fn add_comb(&self, v: &[&[S]], c: &[S], x: &mut [S], par: bool) {
+        HostWith(None).add_comb(v, c, x, par)
     }
 }
 
@@ -886,8 +922,9 @@ mod tests {
                     .num_threads(threads)
                     .build()
                     .unwrap();
-                let (a, b) = pool.install(|| (local_dots(&vr, w, true), local_norm2(w, true)));
-                let (c, d) = (local_dots(&vr, w, false), local_norm2(w, false));
+                let (a, b) =
+                    pool.install(|| (local_dots(None, &vr, w, true), local_norm2(None, w, true)));
+                let (c, d) = (local_dots(None, &vr, w, false), local_norm2(None, w, false));
                 assert_eq!(
                     a.iter().map(|x| x.to_bits()).collect::<Vec<_>>(),
                     c.iter().map(|x| x.to_bits()).collect::<Vec<_>>()

@@ -2,12 +2,12 @@
 //! from in-cache to DRAM-bound, interleaved repetitions. Not a correctness test; run it by name:
 //!
 //! ```text
-//! K2_SIZES=1000,1000000 K2_KS=1,16 K2_REPS=10 K2_THREADS=1 \
+//! KBENCH_SIZES=1000,1000000 KBENCH_KS=1,16 KBENCH_REPS=10 KBENCH_THREADS=1 \
 //!   cargo test --profile release-dev --lib kernels::bench -- --ignored --nocapture
 //! ```
 //!
-//! One line per measurement: `K2BENCH kernel=.. n=.. k=.. thr=.. variant=.. rep=.. ns=.. bytes=..` (`ns` per call,
-//! `bytes` the compulsory traffic of one call). `K2_THREADS` > 1 runs every kernel with `par` on a pool of that size.
+//! One line per measurement: `KBENCH kernel=.. n=.. k=.. thr=.. variant=.. rep=.. ns=.. bytes=..` (`ns` per call,
+//! `bytes` the compulsory traffic of one call). `KBENCH_THREADS` > 1 runs every kernel with `par` on a pool of that size.
 
 use super::reference as old;
 use super::{Host, Kernels};
@@ -34,15 +34,10 @@ fn env_strs(name: &str, default: &str) -> Vec<String> {
         .collect()
 }
 
-/// The benchmark variants: `ref` (before the rewrite), `a` (the default kernels) and, with `simd-kernels`, `b-lanes`,
-/// `b-avx2`, `b-fma` (see `call_simd`).
+/// The benchmark variants: `ref` (before the rewrite), `a` (the default kernels), `b-lanes`, `b-avx2`, `b-fma` (see
+/// `call_simd`).
 fn variants() -> Vec<String> {
-    let all = if cfg!(feature = "simd-kernels") {
-        "ref,a,b-lanes,b-avx2,b-fma"
-    } else {
-        "ref,a"
-    };
-    env_strs("K2_VARIANTS", all)
+    env_strs("KBENCH_VARIANTS", "ref,a,b-lanes,b-avx2,b-fma")
 }
 
 /// Seconds of `f` per call: calibrated to about `target` seconds per sample.
@@ -76,7 +71,7 @@ fn data(n: usize, k: usize) -> Data {
     let val = |i: usize, j: usize| {
         ((i.wrapping_mul(7919) ^ j.wrapping_mul(104_729)) % 1999) as f64 / 1999.0 - 0.5
     };
-    let pad = env_list("K2_PAD", "0")[0];
+    let pad = env_list("KBENCH_PAD", "0")[0];
     let v: Vec<Vec<c64>> = (0..k)
         .map(|j| {
             std::iter::repeat_n(c64::new(0.0, 0.0), pad * (j + 1))
@@ -123,21 +118,21 @@ fn call(
             black_box(if r {
                 old::local_dots(vr, w, par)
             } else {
-                super::local_dots(vr, w, par)
+                super::local_dots(None, vr, w, par)
             });
         }
         "dots_norm" => {
             black_box(if r {
                 old::local_dots_norm(vr, w, par)
             } else {
-                super::local_dots_norm(vr, w, par)
+                super::local_dots_norm(None, vr, w, par)
             });
         }
         "norm2" => {
             black_box(if r {
                 old::local_norm2(w, par)
             } else {
-                super::local_norm2(w, par)
+                super::local_norm2(None, w, par)
             });
         }
         "re_dot" => {
@@ -267,9 +262,8 @@ fn call(
     Some(())
 }
 
-/// The fixed-lane-order variants (feature `simd-kernels`): `b-lanes` (safe model, no FMA), `b-avx2` (AVX2 code, no
+/// The fixed-lane-order variants: `b-lanes` (safe model, no FMA), `b-avx2` (AVX2 code, no
 /// FMA), `b-fma` (AVX2+FMA code); reductions only.
-#[cfg(feature = "simd-kernels")]
 fn call_simd(
     kernel: &str,
     variant: &str,
@@ -314,11 +308,6 @@ fn call_simd(
     Some(())
 }
 
-#[cfg(not(feature = "simd-kernels"))]
-fn call_simd(_: &str, _: &str, _: &Ins<'_>, _: &mut [c64], _: &mut [f64], _: bool) -> Option<()> {
-    None
-}
-
 /// Compulsory bytes moved by one call.
 fn bytes(kernel: &str, n: usize, k: usize) -> usize {
     let (c, f) = (16 * n, 8 * n);
@@ -350,14 +339,14 @@ fn multi(kernel: &str) -> bool {
 #[test]
 #[ignore = "benchmark: run by name with --ignored --nocapture"]
 fn kernel_bench() {
-    let sizes = env_list("K2_SIZES", "1000,10000,100000,1000000,10000000");
-    let ks = env_list("K2_KS", "1,4,16,64");
-    let reps = env_list("K2_REPS", "10")[0];
-    let threads = env_list("K2_THREADS", "1")[0].max(1);
-    let max_elems = env_list("K2_MAX_ELEMS", "200000000")[0];
+    let sizes = env_list("KBENCH_SIZES", "1000,10000,100000,1000000,10000000");
+    let ks = env_list("KBENCH_KS", "1,4,16,64");
+    let reps = env_list("KBENCH_REPS", "10")[0];
+    let threads = env_list("KBENCH_THREADS", "1")[0].max(1);
+    let max_elems = env_list("KBENCH_MAX_ELEMS", "200000000")[0];
     let target = 0.02;
     let kernels = env_strs(
-        "K2_KERNELS",
+        "KBENCH_KERNELS",
         "dots,dots_norm,norm2,re_dot,sub_comb,g_dot_c,g_dot_f,g_norm2_f,g_dots_f,g_add_comb_c,g_add_comb_f,g_axpy_c,g_axpy_f,g_xpay_c,stream_read,stream_triad",
     );
     let vars = variants();
@@ -401,7 +390,7 @@ fn kernel_bench() {
                             }
                             let t = time_per_call(&mut || _ = run(v), iters);
                             println!(
-                                "K2BENCH kernel={kernel} n={n} k={} thr={threads} variant={v} rep={rep} ns={:.1} bytes={}",
+                                "KBENCH kernel={kernel} n={n} k={} thr={threads} variant={v} rep={rep} ns={:.1} bytes={}",
                                 if multi(kernel) { k } else { 1 },
                                 t * 1e9,
                                 bytes(kernel, n, if multi(kernel) { k } else { 1 })

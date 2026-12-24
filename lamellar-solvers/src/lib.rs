@@ -195,7 +195,7 @@ pub mod optim;
 pub mod outcome;
 pub mod scalar;
 pub mod seed;
-#[cfg(all(feature = "simd-kernels", target_arch = "x86_64"))]
+#[cfg(target_arch = "x86_64")]
 mod simd_avx2;
 pub mod sparse;
 pub mod time;

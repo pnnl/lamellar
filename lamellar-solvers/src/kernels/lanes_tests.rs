@@ -1,4 +1,4 @@
-//! Tests of the fixed-lane-order reductions (feature `simd-kernels`): the AVX2 code equals the safe model bit for bit
+//! Tests of the fixed-lane-order reductions (the SIMD kernels): the AVX2 code equals the safe model bit for bit
 //! (with and without FMA), the model equals a direct statement of the lane order, the results do not depend on the
 //! thread count, and they agree with the default kernels to rounding. The ignored `simd_accuracy` prints the error of
 //! each variant against a double-double reference (a measurement, not a test).
@@ -286,6 +286,43 @@ fn selection_by_name() {
     assert!(!a.fma && a.accel == lanes::accel_available(false));
 }
 
+/// The solver options decide unless `LAMELLAR_SOLVERS_SIMD` is set: `simd` false gives the default kernels, true the
+/// requested sums, on AVX2 when the CPU has it; the recorded variant names follow.
+#[test]
+fn selection_by_option() {
+    use crate::outcome::KernelVariant;
+    if let Some(o) = lanes::env_override() {
+        for (simd, fma) in [(false, false), (true, false), (true, true)] {
+            assert_eq!(lanes::resolve(simd, fma, false), o, "the override wins");
+        }
+        return;
+    }
+    assert_eq!(lanes::resolve(false, true, false), None);
+    assert_eq!(lanes::resolve(false, false, false), None);
+    let k = lanes::resolve(true, true, false).unwrap();
+    assert!(k.fma && k.accel == lanes::accel_available(true));
+    let g = lanes::resolve(true, false, false).unwrap();
+    assert!(!g.fma && g.accel == lanes::accel_available(false));
+    assert_eq!(KernelVariant::of(None).as_str(), "off");
+    assert_eq!(KernelVariant::of(Some(MODEL)).as_str(), "lanes");
+    assert_eq!(KernelVariant::of(Some(MODEL_FMA)).as_str(), "lanes-fma");
+    let names = ["off", "lanes", "lanes-fma", "avx2", "avx2-fma"];
+    for n in names {
+        let v = KernelVariant::of(lanes::sel_named(n));
+        // a named AVX2 variant runs the model (and is recorded so) on a CPU without AVX2
+        assert!(
+            v.as_str() == n || (n.starts_with("avx2") && v.as_str() == n.replace("avx2", "lanes"))
+        );
+    }
+    let opts = crate::krylov::KrylovOpts::new(30, 1e-10);
+    assert!(opts.simd);
+    assert_eq!(opts.kernel_variant(), KernelVariant::of(Some(k)));
+    assert_eq!(opts.with_simd(false).kernel_variant(), KernelVariant::Off);
+    let lin = crate::linear::LinearOpts::default();
+    assert!(lin.simd);
+    assert_eq!(lin.gmres_kernel_variant(), KernelVariant::of(Some(g)));
+}
+
 // ------------------------------------------------------------------------------------------------ accuracy study
 
 /// `a + b = s + e` exactly.
@@ -361,7 +398,7 @@ fn simd_accuracy() {
             }
             for (k, (name, _)) in variants.iter().enumerate() {
                 println!(
-                    "K2ACC n={n} data={dname} trials={trials} variant={name} dot_relerr={:.3e} dot_err_over_abs={:.3e} norm_relerr={:.3e} norm_err_over_abs={:.3e} diff_vs_a_over_abs={:.3e}",
+                    "KACC n={n} data={dname} trials={trials} variant={name} dot_relerr={:.3e} dot_err_over_abs={:.3e} norm_relerr={:.3e} norm_err_over_abs={:.3e} diff_vs_a_over_abs={:.3e}",
                     m[k][0], m[k][1], m[k][2], m[k][3], m[k][4]
                 );
             }

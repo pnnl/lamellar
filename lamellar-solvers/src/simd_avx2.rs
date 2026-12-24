@@ -1,4 +1,4 @@
-//! AVX2 (and AVX2+FMA) forms of the fixed-lane-order chunk sums of `kernels::lanes` (feature `simd-kernels`,
+//! AVX2 (and AVX2+FMA) forms of the fixed-lane-order chunk sums of `kernels::lanes` (the SIMD kernels,
 //! x86-64 only). They compute exactly the sums of the safe model there, lane for lane, so their bits equal the model's;
 //! the kernel tests check that. The only `unsafe` code of the crate's kernels: unaligned loads from the two input
 //! slices, and calls of `#[target_feature]` functions after runtime detection.
