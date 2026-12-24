@@ -1196,6 +1196,15 @@ impl UcxBasicWorld {
             "mem handle count: {} remote keys cnt: {}",
             mem_handles_cnt, remote_keys_cnt
         );
+        // Every allocation handle holds a clone of the handle table, so a count above one is a handle still alive at the
+        // teardown (UCX-LFBW-TD1).
+        if mem_handles_cnt > 1 {
+            crate::warnings::RuntimeWarning::LiveAllocsAtUcxTeardown(
+                self.my_pe,
+                mem_handles_cnt - 1,
+            )
+            .print();
+        }
         // self.remote_keys.lock().unwrap().clear();
         // self.mem_handles.lock().unwrap().clear();
         self.pmi_barrier();
@@ -1258,10 +1267,13 @@ pub(crate) struct UcxBasicAlloc {
     same_node_segments: Arc<Vec<Option<Arc<ShmemSegment>>>>,
     fabric_ref_cnt_offset: usize,
     rt_ref_cnt_offset: usize,
+    // Declared, and so dropped, before `context`, `worker` and `endpoints`: `ucp_rkey_destroy` returns each rkey to the
+    // memory pool of the worker it was unpacked on, so when a handle is the last owner of both, its rkeys must be
+    // released first (UCX-LFBW-TD1).
+    remote_keys: Arc<HashMap<usize, RemoteAddressInfo>>,
     context: Arc<Context>,
     worker: Arc<Worker>,
     endpoints: Arc<Vec<Arc<Endpoint>>>,
-    remote_keys: Arc<HashMap<usize, RemoteAddressInfo>>,
     alloc_table: AllocTable,
     ucc_team: Option<Arc<UccTeam>>,
 }

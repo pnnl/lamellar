@@ -1628,6 +1628,15 @@ impl UcxWorld {
             "mem handle count: {} remote keys cnt: {}",
             mem_handles_cnt, remote_keys_cnt
         );
+        // Every allocation handle holds a clone of the handle table, so a count above one is a handle still alive at the
+        // teardown (UCX-LFBW-TD1).
+        if mem_handles_cnt > 1 {
+            crate::warnings::RuntimeWarning::LiveAllocsAtUcxTeardown(
+                self.my_pe,
+                mem_handles_cnt - 1,
+            )
+            .print();
+        }
         // self.remote_keys.lock().unwrap().clear();
         // self.mem_handles.lock().unwrap().clear();
         self.pmi_barrier();
@@ -1840,6 +1849,13 @@ pub(crate) struct UcxAlloc {
     same_node_segments: Arc<Vec<Option<Arc<ShmemSegment>>>>,
     fabric_ref_cnt_offset: usize,
     rt_ref_cnt_offset: usize,
+    // Flat table indexed by (global) PE id instead of a HashMap: PE ids are dense
+    // 0..num_pes, so this avoids a hash per RDMA/atomic op on the hot path (D6/U5).
+    //
+    // Declared, and so dropped, before `context`, `worker` and `endpoints`: `ucp_rkey_destroy` returns each rkey to the
+    // memory pool of the worker it was unpacked on, so when a handle is the last owner of both, its rkeys must be
+    // released first (UCX-LFBW-TD1).
+    remote_keys: Arc<Vec<Option<RemoteAddressInfo>>>,
     context: Arc<Context>,
     worker: Arc<Worker>,
     endpoints: Arc<Vec<Arc<Endpoint>>>,
@@ -1847,9 +1863,6 @@ pub(crate) struct UcxAlloc {
     extra_shards: Arc<Vec<Shard>>,
     /// Ordering-critical allocs (barrier, key exchange, UCC OOB) always use shard 0.
     pub(crate) pinned: bool,
-    // Flat table indexed by (global) PE id instead of a HashMap: PE ids are dense
-    // 0..num_pes, so this avoids a hash per RDMA/atomic op on the hot path (D6/U5).
-    remote_keys: Arc<Vec<Option<RemoteAddressInfo>>>,
     /// Added to every `remote_keys[pe].addr`.  A sub-allocation shares its parent's key table and records its offset into the
     /// parent here, instead of copying the table with every address shifted.  That copy (a `Vec` of `num_pes` entries, one
     /// reference count cloned per peer, all freed again on drop) was made for EVERY runtime allocation, that is on every message,
