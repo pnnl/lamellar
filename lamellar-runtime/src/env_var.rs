@@ -669,6 +669,79 @@ pub(crate) fn libfabric_collective_wait_own() -> bool {
     })
 }
 
+/// LF-COLL2: `LAMELLAR_LIBFABRIC_COLL_MANUAL` (libfabric backend), read through [`libfabric_coll_manual`].
+#[allow(dead_code)] // read only by the libfabric backend, feature-gated out of other builds
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CollManual {
+    /// Unset: the backend's default choice (`libfabric_lamellae::fabric::collective_prefer_manual`).
+    Default,
+    /// Exactly these collectives run as the runtime's put/get ("Manual") algorithms, at every size: a bit mask over the
+    /// `CollectiveOpKind` indices of `collective_avail` (bit 0 barrier ... bit 8 gather). `none` is the empty mask, so
+    /// every collective the provider has stays on it (the behaviour before LF-COLL2).
+    Mask(u32),
+}
+
+/// LF-COLL2: `LAMELLAR_LIBFABRIC_COLL_MANUAL` (libfabric backend) chooses which memory region and array collectives
+/// run as the runtime's put/get ("Manual") algorithms instead of the libfabric collective provider: unset for the
+/// default choice; `none` for the provider wherever it has the collective; or a list, separated by `,`, `:`, `+` or
+/// spaces, of `barrier`, `broadcast`, `alltoall`, `allreduce`, `allgather`, `reducescatter`, `reduce`, `scatter`,
+/// `gather`, or `all`, which run as Manual at every size (the others on the provider). Read once; panics on an unknown
+/// name, so a typo is not silently taken for the default.
+#[allow(dead_code)] // read only by the libfabric backend, feature-gated out of other builds
+pub(crate) fn libfabric_coll_manual() -> CollManual {
+    static MODE: OnceLock<CollManual> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        parse_coll_manual(
+            std::env::var("LAMELLAR_LIBFABRIC_COLL_MANUAL")
+                .ok()
+                .as_deref(),
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+/// The parser of [`libfabric_coll_manual`]: `None` (unset) or only whitespace is [`CollManual::Default`].
+#[allow(dead_code)]
+pub(crate) fn parse_coll_manual(value: Option<&str>) -> Result<CollManual, String> {
+    const NAMES: [&str; 9] = [
+        "barrier",
+        "broadcast",
+        "alltoall",
+        "allreduce",
+        "allgather",
+        "reducescatter",
+        "reduce",
+        "scatter",
+        "gather",
+    ];
+    let names: Vec<String> = value
+        .unwrap_or("")
+        .split([',', ':', '+', ' '])
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if names.is_empty() {
+        return Ok(CollManual::Default);
+    }
+    let mut mask = 0u32;
+    for name in &names {
+        match name.as_str() {
+            "none" => {}
+            "all" => mask |= (1 << NAMES.len()) - 1,
+            n => match NAMES.iter().position(|x| *x == n) {
+                Some(i) => mask |= 1 << i,
+                None => {
+                    return Err(format!(
+                        "LAMELLAR_LIBFABRIC_COLL_MANUAL: unknown collective {n:?} (expected none, all or a list of {})",
+                        NAMES.join(", ")
+                    ));
+                }
+            },
+        }
+    }
+    Ok(CollManual::Mask(mask))
+}
+
 /// The one rule for boolean environment variables: `1`, `true`, `on`, `yes` are on; `0`, `false`, `off`, `no` and the
 /// empty string are off (case-insensitive, surrounding whitespace ignored); anything else is not a boolean.
 pub fn parse_flag(value: &str) -> Option<bool> {
@@ -929,12 +1002,29 @@ pub fn config() -> &'static Config {
 #[cfg(test)]
 mod tests {
     use super::{
-        AUTO_THREADS_BY_DEFAULT, DEFAULT_IDLE_PARK_MAX_US, DEFAULT_IDLE_SPIN_US, ThreadsRequest,
-        available_backends, default_backend, parse_collective_wait, parse_flag,
-        parse_idle_park_max, parse_idle_spin, parse_size, parse_threads, select_default_backend,
-        threads_request_from,
+        AUTO_THREADS_BY_DEFAULT, CollManual, DEFAULT_IDLE_PARK_MAX_US, DEFAULT_IDLE_SPIN_US,
+        ThreadsRequest, available_backends, default_backend, parse_coll_manual,
+        parse_collective_wait, parse_flag, parse_idle_park_max, parse_idle_spin, parse_size,
+        parse_threads, select_default_backend, threads_request_from,
     };
     use std::time::Duration;
+
+    #[test]
+    fn coll_manual_values() {
+        assert_eq!(parse_coll_manual(None), Ok(CollManual::Default));
+        assert_eq!(parse_coll_manual(Some(" ")), Ok(CollManual::Default));
+        assert_eq!(parse_coll_manual(Some("none")), Ok(CollManual::Mask(0)));
+        assert_eq!(parse_coll_manual(Some("all")), Ok(CollManual::Mask(0x1ff)));
+        assert_eq!(
+            parse_coll_manual(Some("AllGather+broadcast")),
+            Ok(CollManual::Mask(0b1_0010))
+        );
+        assert_eq!(
+            parse_coll_manual(Some("allreduce, gather:barrier")),
+            Ok(CollManual::Mask(0b1_0000_1001))
+        );
+        assert!(parse_coll_manual(Some("allgather,bcast")).is_err());
+    }
 
     #[test]
     fn idle_spin_values() {

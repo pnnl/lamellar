@@ -135,6 +135,24 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
 
 ### Performance
 
+- **libfabric collectives no longer grow linearly with the PE count.** libfabric's collective provider runs every
+  all-gather as a ring of `P - 1` dependent steps and every broadcast as a scatter followed by that ring, and its
+  all-reduce sends the whole buffer in every round. Memory region and array collectives on the libfabric backend now
+  choose by operation and size:
+  - small all-gathers (up to 4 KiB in all) run as one bitwise-OR all-reduce over the zero-padded result, `log2 P`
+    rounds, with the same bits;
+  - larger all-gathers, every broadcast, and all-reduces from 4 KiB per PE (16 KiB on teams under 16 PEs) run as the
+    runtime's own put/get algorithms. The all-reduce keeps the provider's recursive-doubling order, so float results
+    are the same bits;
+  - the put/get all-gather now issues its loads together instead of one PE after another (on every backend that uses
+    it).
+
+  At 2 nodes x 16 PEs: `gather_all` 8 B 141 -> 33 µs, `broadcast` 152 -> 41 µs, `sum_all` 32 KiB 633 -> 160 µs,
+  `gather_all` 32 KiB 2.4 -> 1.3 ms. `LAMELLAR_LIBFABRIC_COLL_MANUAL=none` restores the provider's algorithms, and a
+  list (for example `allgather,broadcast`) forces the put/get algorithm for those collectives. One behaviour change:
+  a blocking collective that now takes the put/get path no longer also waits for this PE's earlier puts and gets, as
+  the libfabric provider path did in its default `fence` mode; `wait_all` is the documented fence (LF-COLL2).
+
 - **libfabric active-message latency no longer grows with the PE count.** Every allocation and sub-allocation used
   to copy a per-PE table of remote regions, several times per message: about 1 µs per PE per round trip. They now
   share one table. A single-target 8 B AM now takes about 25 µs at 2 to 64 PEs on 2 nodes (before: 29 µs at 2 PEs,

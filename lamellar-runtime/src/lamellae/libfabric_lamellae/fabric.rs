@@ -402,6 +402,84 @@ const POST_RETRY_WHAT: &str = "posting a libfabric operation (the provider keeps
 
 /// LF-BW1 study diagnostics: process-wide counts printed at teardown when `LAMELLAR_LF_DIAG` is set (one relaxed
 /// increment each; never read on a hot path).
+/// LF-COLL2: the largest all-gather (bytes in all, over the team) that the libfabric backend runs as a bitwise-OR
+/// all-reduce (`LibfabricAlloc::allgather_by_or`) instead of the provider's ring; above it, memory region and array
+/// all-gathers run as the runtime's put/get algorithm.
+pub(crate) const COLL_ALLGATHER_OR_MAX: usize = 4096;
+
+/// LF-COLL2: the smallest all-reduce (bytes per PE) that runs as the runtime's put/get algorithm on a team of at least
+/// [`COLL_MANUAL_ALLREDUCE_TEAM`] PEs (below it, the provider's recursive doubling, one message per round, is faster).
+const COLL_MANUAL_ALLREDUCE_MIN: usize = 4096;
+/// LF-COLL2: the team size from which [`COLL_MANUAL_ALLREDUCE_MIN`] applies; smaller teams switch at
+/// [`COLL_MANUAL_ALLREDUCE_MIN_SMALL`] (the provider's eager limit: above it, rxm segments every message).
+const COLL_MANUAL_ALLREDUCE_TEAM: usize = 16;
+const COLL_MANUAL_ALLREDUCE_MIN_SMALL: usize = 16384;
+
+/// LF-COLL2: which collectives the memory region and array collectives run as the runtime's put/get ("Manual")
+/// algorithms although the libfabric collective provider has them (`CommInfo::collective_prefer_manual`).
+///
+/// The provider (`prov/coll`, the software collectives over rxm) runs every all-gather as a ring of `P - 1` dependent
+/// steps and every broadcast as a scatter followed by that ring, at every size, so their latency grows linearly with the
+/// team (about 3-6 us per step at 2 nodes x 16 PEs: gather_all of 8 B 140-200 us, broadcast 150-210 us, against 8 and
+/// 2 us on UCX). Its all-reduce is recursive doubling with the whole buffer in every round, which is fast for small
+/// buffers and slow for large ones (32 KiB: 625-740 us). The Manual algorithms issue all loads at once (all-gather,
+/// broadcast) or use one-sided gets per round (all-reduce). So, by default:
+/// - broadcast: always Manual;
+/// - all-gather: up to [`COLL_ALLGATHER_OR_MAX`] bytes in all, the provider's all-reduce (`allgather_by_or`, `log2 P`
+///   steps); above, Manual on teams of at least [`COLL_MANUAL_ALLREDUCE_TEAM`] PEs, and on smaller teams from
+///   [`COLL_MANUAL_ALLREDUCE_MIN_SMALL`] bytes per PE (the provider's ring in between);
+/// - all-reduce: Manual from [`COLL_MANUAL_ALLREDUCE_MIN`] bytes per PE on teams of at least
+///   [`COLL_MANUAL_ALLREDUCE_TEAM`] PEs, and from [`COLL_MANUAL_ALLREDUCE_MIN_SMALL`] on smaller teams. Its Manual
+///   algorithm is the provider's recursive doubling (same pairing and the same partner order), so the reduced values
+///   are the same bits;
+/// - everything else: the provider.
+///
+/// `LAMELLAR_LIBFABRIC_COLL_MANUAL` overrides this: `none` keeps every collective on the provider's own algorithms (the
+/// behaviour before LF-COLL2, including the ring all-gather), and a list of names runs exactly those as Manual at every
+/// size and the others on the provider's own algorithms (see [`crate::env_var::libfabric_coll_manual`]).
+pub(crate) fn collective_prefer_manual<T: 'static>(
+    op: &CollectiveOpKind,
+    len: usize,
+    team_pes: usize,
+) -> bool {
+    use crate::env_var::CollManual;
+    let op_index = match op {
+        CollectiveOpKind::Barrier => 0,
+        CollectiveOpKind::Broadcast => 1,
+        CollectiveOpKind::AllToAll => 2,
+        CollectiveOpKind::AllReduce(_) => 3,
+        CollectiveOpKind::AllGather => 4,
+        CollectiveOpKind::ReduceScatter(_) => 5,
+        CollectiveOpKind::Reduce(_) => 6,
+        CollectiveOpKind::Scatter => 7,
+        CollectiveOpKind::Gather => 8,
+    };
+    match crate::env_var::libfabric_coll_manual() {
+        CollManual::Mask(mask) => mask & (1 << op_index) != 0,
+        CollManual::Default => match op {
+            CollectiveOpKind::Broadcast => true,
+            CollectiveOpKind::AllGather => {
+                let bytes = len.saturating_mul(std::mem::size_of::<T>());
+                // below `COLL_MANUAL_ALLREDUCE_TEAM` PEs the ring has few steps, and it is as fast as the put/get
+                // algorithm up to the provider's eager limit (2 x 4 PEs: 4 KiB per PE 33 against 36 us)
+                bytes.saturating_mul(team_pes) > COLL_ALLGATHER_OR_MAX
+                    && (team_pes >= COLL_MANUAL_ALLREDUCE_TEAM
+                        || bytes >= COLL_MANUAL_ALLREDUCE_MIN_SMALL)
+            }
+            CollectiveOpKind::AllReduce(_) => {
+                let bytes = len.saturating_mul(std::mem::size_of::<T>());
+                let min = if team_pes >= COLL_MANUAL_ALLREDUCE_TEAM {
+                    COLL_MANUAL_ALLREDUCE_MIN
+                } else {
+                    COLL_MANUAL_ALLREDUCE_MIN_SMALL
+                };
+                bytes >= min
+            }
+            _ => false,
+        },
+    }
+}
+
 pub(crate) mod lf_diag {
     use std::sync::atomic::{AtomicU64, Ordering};
     /// EAGAIN retries of a post, plus the spins of blocking collective waits that share `post_retry_tick`.
@@ -6749,6 +6827,19 @@ impl LibfabricAlloc {
         blocking: bool,
         ticket: Option<Arc<Ticket>>,
     ) {
+        // LF-COLL2: a small all-gather as a bitwise-OR all-reduce (see `allgather_by_or`)
+        let total = std::mem::size_of_val(src) * self.num_pes();
+        // (only with the default choice: an explicit LAMELLAR_LIBFABRIC_COLL_MANUAL, `none` included, keeps the
+        // provider's own algorithms for everything it does not name)
+        if total <= COLL_ALLGATHER_OR_MAX
+            && self.num_pes() > 1
+            && crate::env_var::libfabric_coll_manual() == crate::env_var::CollManual::Default
+        {
+            // SAFETY: forwards this function's contract: `result` is valid for `src.len() * num_pes` writes of `T`,
+            // which is `total` bytes, until the collective completes, and is not `src` (which is in this allocation).
+            unsafe { self.allgather_by_or(src, result.cast::<u8>(), total, blocking, ticket) };
+            return;
+        }
         // let res = unsafe {&mut *(result as *mut [T] as *mut [OFI])};
         // let buf = unsafe { std::mem::transmute::<&[T], &[OFI]>(src) };
         let cg = &self.ofi.comm_group;
@@ -6770,6 +6861,60 @@ impl LibfabricAlloc {
                 ctx,
             )
         });
+    }
+
+    /// LF-COLL2: an all-gather of `total` bytes in all (this PE's `src` and every other PE's block of the same size) as
+    /// one in-place bitwise-OR all-reduce over `result`.
+    ///
+    /// The provider's `fi_allgather` is a ring of `P - 1` dependent steps, at every size (2 nodes x 16 PEs: 130-200 us
+    /// for 8 B per PE). Its all-reduce is recursive doubling, `log2 P` steps. So `result` is zeroed, this PE's block is
+    /// copied to its place (team PE order, as `fi_allgather` lays the blocks out), and the zero-padded buffer is OR-reduced:
+    /// every byte is the OR of one PE's byte and zeros, so the result is the gathered bytes exactly, for any `T`. Every
+    /// step carries the whole buffer, so this is used only up to [`COLL_ALLGATHER_OR_MAX`] bytes in all; larger
+    /// all-gathers on memory regions and arrays run as the runtime's put/get algorithm (`collective_prefer_manual`).
+    /// The words are `u64`, `u32` or `u8`, the widest the length and the alignment of `result` allow.
+    ///
+    /// # Safety
+    /// `result` is valid for `total` byte writes until the collective completes and does not overlap `src`; `total` is
+    /// `size_of_val(src) * num_pes()`.
+    unsafe fn allgather_by_or<T: 'static>(
+        &self,
+        src: &[T],
+        result: *mut u8,
+        total: usize,
+        blocking: bool,
+        ticket: Option<Arc<Ticket>>,
+    ) {
+        let bytes = std::mem::size_of_val(src);
+        // SAFETY: the caller guarantees `total` writable bytes at `result`, disjoint from `src`; this PE's block, at
+        // `team_pe() * bytes`, lies inside them (`team_pe() < num_pes()`).
+        unsafe {
+            std::ptr::write_bytes(result, 0, total);
+            std::ptr::copy_nonoverlapping(
+                src.as_ptr().cast::<u8>(),
+                result.add(self.team_pe() * bytes),
+                bytes,
+            );
+        }
+        let op = AllReduceOp::BitOr;
+        let addr = result as usize;
+        if total.is_multiple_of(8) && addr.is_multiple_of(std::mem::align_of::<u64>()) {
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "the branch condition checks that `result` is aligned for u64"
+            )]
+            let words = result.cast::<u64>();
+            self.allreduce_raw(&op, words.cast_const(), total / 8, words, blocking, ticket);
+        } else if total.is_multiple_of(4) && addr.is_multiple_of(std::mem::align_of::<u32>()) {
+            #[expect(
+                clippy::cast_ptr_alignment,
+                reason = "the branch condition checks that `result` is aligned for u32"
+            )]
+            let words = result.cast::<u32>();
+            self.allreduce_raw(&op, words.cast_const(), total / 4, words, blocking, ticket);
+        } else {
+            self.allreduce_raw(&op, result.cast_const(), total, result, blocking, ticket);
+        }
     }
 
     pub(crate) fn alltoall_inner<T: 'static>(
