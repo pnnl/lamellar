@@ -164,7 +164,7 @@ fn within<T: Send + 'static>(secs: u64, f: impl FnOnce() -> T + Send + 'static) 
 }
 
 #[test]
-fn s1_no_progress_errors_instead_of_hanging() {
+fn no_progress_errors_instead_of_hanging() {
     // an unreachable tolerance at a large t: the bisection's step underflows t + tau == t
     let r = within(60, || {
         let mut op = Chain {
@@ -194,7 +194,7 @@ fn s1_no_progress_errors_instead_of_hanging() {
 }
 
 #[test]
-fn m1_underflows_unless_exact() {
+fn underflows_unless_exact() {
     let mut op = Chain {
         n: 10,
         j: 1.0,
@@ -217,8 +217,8 @@ fn m1_underflows_unless_exact() {
 
 /// H on C^3 with the Lanczos tridiagonal [[a, b, 0], [b, a, c], [0, c, d]] from e_1: with m = 2 the last
 /// coefficient is -i e^{-i a tau} sin(b tau), which vanishes at tau = pi / b although the true error does not.
-struct S4;
-impl DistOperator for S4 {
+struct VanishingCoefficient;
+impl DistOperator for VanishingCoefficient {
     fn global_len(&self) -> u64 {
         3
     }
@@ -227,7 +227,7 @@ impl DistOperator for S4 {
     }
 }
 
-impl HermitianOperator for S4 {
+impl HermitianOperator for VanishingCoefficient {
     type Error = std::convert::Infallible;
     fn apply(&mut self, x: &[c64], y: &mut [c64]) -> Result<(), Self::Error> {
         let (a, b, c, d) = (0.2, 1.0, 0.8, -0.5);
@@ -239,7 +239,7 @@ impl HermitianOperator for S4 {
 }
 
 #[test]
-fn s4_coefficient_zero_guarded() {
+fn coefficient_zero_guarded() {
     let t = std::f64::consts::PI; // pi / b with b = 1
     let exact = {
         let a = vec![
@@ -257,9 +257,14 @@ fn s4_coefficient_zero_guarded() {
     };
     // m = 2 needs steps of about tol / |c'| here, so a loose tolerance keeps the guarded run short
     let tol = 1e-4;
-    let (lead, st_l) = run(&mut S4, &unit(3, 0), &[t], KrylovOpts::new(2, tol));
+    let (lead, st_l) = run(
+        &mut VanishingCoefficient,
+        &unit(3, 0),
+        &[t],
+        KrylovOpts::new(2, tol),
+    );
     let (guard, st_g) = run(
-        &mut S4,
+        &mut VanishingCoefficient,
         &unit(3, 0),
         &[t],
         KrylovOpts::new(2, tol).with_estimate(ErrorEstimate::Guarded),
@@ -278,7 +283,7 @@ fn s4_coefficient_zero_guarded() {
 }
 
 #[test]
-fn s5_nan_is_reported() {
+fn nan_is_reported() {
     struct NanAt(usize, usize);
     impl DistOperator for NanAt {
         fn global_len(&self) -> u64 {

@@ -134,7 +134,7 @@ fn exp_rhs_continuation() {
 }
 
 #[test]
-fn s2_rule() {
+fn rough_case_rule() {
     for e in [Exact::Degenerate, Exact::Singular] {
         assert!(CaseProblem::serial(&Spec::new(15, e, MaScheme::NinePoint)).is_err());
         let (err, _) = solve(&Spec::new(31, e, MaScheme::NinePoint).with_eps(1e-2));
