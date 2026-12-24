@@ -48,7 +48,7 @@ is published on [crates.io](https://crates.io/crates/lamellar) as the `lamellar`
 |---|---|
 | Install Lamellar, pick a backend and launch a job | [Getting started](getting-started.md) |
 | Understand the programming model | [Concepts](concepts.md) |
-| Learn hands-on | [Tutorials](tutorials.md) |
+| Learn hands-on | [Tutorials](tutorials/index.md) |
 | See the formal API definitions | [docs.rs/lamellar](https://docs.rs/lamellar) |
 | Use numerical solvers, PDE discretisations or data analysis on Lamellar | [Packages](packages/index.md) |
 | Cite Lamellar, or read its papers and watch its talks | [Papers and talks](papers/index.md) |
