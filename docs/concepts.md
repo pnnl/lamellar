@@ -77,9 +77,15 @@ fine-grained, irregular access patterns.
 
 ## Collectives
 
-Besides `barrier`, arrays provide reductions and data movement collectives such as `sum`, `prod`,
-`all_reduce`, `broadcast`, `gather`, `scatter` and `alltoall`. Like every collective operation, they
-must be called by all PEs of the owning team.
+Arrays offer two kinds of reduction. The array-wide reductions such as `sum`, `prod`, `min` and `max`
+are one-sided: any single PE can call them and get the result for the whole array.
+
+Besides `barrier`, arrays also provide team collectives that work on a range of each PE's local segment:
+reductions (`sum_all`, `prod_all`, `sum_at_pe`, ...) and data movement (`broadcast_from_pe`,
+`gather_all`, `gather_at_pe`, `scatter_from_pe` and `alltoall`). These must be called by all PEs of the
+owning team, in the same order and with compatible ranges. They are `unsafe` because the caller must
+keep conflicting accesses away from those elements until the operation completes; see the Safety
+sections on [docs.rs](https://docs.rs/lamellar/latest/lamellar/array/index.html).
 
 ## Memory regions
 
