@@ -30,6 +30,15 @@
 //! `n = 4095` (4 Newton steps; the error `|u_h - u|_∞` is the discretization error, unchanged in its leading digits
 //! from `1e-10` where both converge). At `n = 8191` `1e-8` is below the floor too and the line search fails: such
 //! grids need `Spec::with_rtol(1e-7)` or looser. A tighter tolerance on small grids is `Spec::with_rtol(1e-10)`.
+//!
+//! The wide stencil keeps `1e-10`, and here the tolerance is not what limits large grids. Its semismooth Newton
+//! (the active direction pair changes between steps) needs more steps as `n` grows: 19 at `n = 255` and 49 at
+//! `n = 511` (smooth case, `w = 2`, 32 PEs; `1e-8` saves 2-3 steps). From `n = 1023` on it reaches the limit of 60
+//! steps with `|F|` far above either tolerance (about `0.1` at `n = 1023`, `0.65` at `n = 2047`), so `1e-10` and
+//! `1e-8` fail alike. The loosest tolerances that converge within 60 steps were `1e-4` at `n = 1023` and `1e-3` at
+//! `n = 2047`. The wide stencil's error is set by its angular resolution (about `7.5e-4` for `w = 2` in the smooth
+//! case, flat in `h`), so such a loose tolerance costs little accuracy (`7.6e-4` and `8.4e-4`). Treat it as a
+//! workaround to set explicitly with `Spec::with_rtol`; it is not a default.
 //! The report ([`run`]) records the error `|u_h - u|_∞` at the grid points, the Newton and inner iterations, and
 //! checks that Newton converged; the order in `h` is checked across sizes by the tests. It also records the discrete
 //! convexity of the result ([`MongeAmpere9::convexity`]): `nonconvex_nodes` and `min_hess_eig`, and a `convex` check
