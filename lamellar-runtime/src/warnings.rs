@@ -84,6 +84,14 @@ pub(crate) enum RuntimeWarning<'a> {
     /// TEAM-DROP-WARN1: the world's drop has waited this many seconds for the given number of other handles to the world
     /// team (teams, arrays, Darcs, memory regions) to be dropped on this PE.
     WorldDropWaiting(f64, usize),
+    /// UCX-LFBW-TD1: (this PE, number of UCX allocation handles still alive at the UCX teardown). Such a handle keeps the
+    /// workers, remote keys and, for global allocations, the UCC team past the teardown; its later drop runs on whichever
+    /// thread holds it.
+    #[cfg_attr(
+        not(any(feature = "enable-ucx", feature = "enable-ucx-basic")),
+        allow(dead_code)
+    )]
+    LiveAllocsAtUcxTeardown(usize, usize),
 }
 
 /// TEAM-DROP-WARN1: the team handles alive on a PE when its last `LamellarWorld` handle is dropped.
@@ -226,7 +234,8 @@ impl<'a> RuntimeWarning<'a> {
                 RuntimeWarning::BarrierTimeout(elapsed) => {
                     elapsed > &config().deadlock_warning_timeout
                 }
-                RuntimeWarning::LiveTeamsAtWorldDrop(_) => team_drop_warning_enabled(),
+                RuntimeWarning::LiveTeamsAtWorldDrop(_)
+                | RuntimeWarning::LiveAllocsAtUcxTeardown(_, _) => team_drop_warning_enabled(),
                 RuntimeWarning::WorldDropWaiting(elapsed, _) => {
                     team_drop_warning_enabled()
                         && config().deadlock_warning_timeout > 0.0
@@ -255,6 +264,8 @@ impl<'a> RuntimeWarning<'a> {
             | RuntimeWarning::FiProviderWithoutOffColl(_)
             // a wait that may still end (a handle dropped on another thread), like the barrier timeout
             | RuntimeWarning::WorldDropWaiting(_, _)
+            // reported at process teardown, where a panic would only hide it
+            | RuntimeWarning::LiveAllocsAtUcxTeardown(_, _)
             // a deprecated backend still works as before in 0.9.x: `runtime-warnings-panic` must not stop it
             | RuntimeWarning::DeprecatedBackend(_) => {}
             _ => panic!("{msg}
@@ -314,6 +325,11 @@ impl<'a> RuntimeWarning<'a> {
                     The world's drop waits until it is dropped. Drop it before the world, or end the thread that holds it.
                     The timeout is LAMELLAR_DEADLOCK_WARNING_TIMEOUT ({} s); set LAMELLAR_TEAM_DROP_WARNING=0 to disable this warning.",
                         if refs == 1 { "" } else { "s" }, config().deadlock_warning_timeout)
+                }
+                RuntimeWarning::LiveAllocsAtUcxTeardown(pe, n) => {
+                    format!("[LAMELLAR WARNING] PE {pe}: {n} UCX allocation handle{} still alive at the UCX teardown: an array, Darc, memory region or other object created from the world outlived it.
+                    It keeps UCX workers and remote keys (and, for global allocations, the UCC team) past the teardown, which can crash or hang at exit. Drop such objects before the world.
+                    Set LAMELLAR_TEAM_DROP_WARNING=0 to disable this warning.", if n == 1 { "" } else { "s" })
                 }
                 RuntimeWarning::BarrierTimeout(_) => {
                     format!("[LAMELLAR WARNING][{:?}] You have encountered a barrier timeout. Potential deadlock detected.
