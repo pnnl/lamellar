@@ -756,6 +756,18 @@ impl<'a, T: Dist + std::fmt::Debug> std::fmt::Debug for AtomicElementRef<'a, T> 
 /// the same node whose memory the backend maps through its on-node shared memory: it is applied directly, with the same CPU
 /// atomic the owning PE uses (so it stays coherent; no NIC atomics are involved). `LAMELLAR_ATOMIC_ARRAY_DIRECT=off` sends
 /// those to the owning PE as well.
+///
+/// # Performance: remote single-element atomics
+/// An operation on an element owned by another PE runs on the owner PE's CPU, sent there as an active message, so that it
+/// is coherent with the owner's local accesses on every backend. A blocking `fetch_add` or `compare_exchange` on one
+/// remote element therefore costs an active-message round trip (we measured 50-85 µs for a `u64` `fetch_add` with `ucx`
+/// on InfiniBand, 1-2 nodes at 16 PEs x 4 threads per node). Operations on the calling PE's own elements, the
+/// `local_data()` accessors and the batched operations are fast. For integer arrays whose time goes to single-element
+/// remote atomics (counters, flags, slot reservations), a [NetworkAtomicArray][crate::array::NetworkAtomicArray] performs
+/// them as network atomics (about 5 µs in the same test) and has the same operation API; read
+/// [choosing between AtomicArray and NetworkAtomicArray](crate::array#choosing-between-atomicarray-and-networkatomicarray)
+/// for its restrictions first. In 0.8, `AtomicArray::new` picked network atomics when the backend had them; since 0.9.0 it
+/// never does.
 #[enum_dispatch(LamellarArray<T>,LamellarEnv,ArrayExecAm<T>,LamellarArrayPrivate<T>)]
 // #[enum_dispatch(LamellarArray<T>,LamellarEnv,LamellarArrayInternalGet<T>,LamellarArrayInternalPut<T>,ArrayExecAm<T>,LamellarArrayPrivate<T>)]
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
@@ -1176,6 +1188,11 @@ impl<T: Dist + ArrayOps + std::default::Default + 'static> AtomicArray<T> {
     ///
     /// # Collective Operation
     /// Requires all PEs associated with the `team` to enter the constructor call otherwise deadlock will occur (i.e. team barriers are being called internally)
+    ///
+    /// Operations on remote elements of the array run as active messages on the owner PE, never as network atomics; for an
+    /// integer array dominated by single-element remote atomics consider a
+    /// [NetworkAtomicArray][crate::array::NetworkAtomicArray] (see
+    /// [choosing between AtomicArray and NetworkAtomicArray](crate::array#choosing-between-atomicarray-and-networkatomicarray)).
     ///
     /// # Examples
     ///```
