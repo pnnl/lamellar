@@ -5,6 +5,27 @@
 **Experimental.** lamellar-solvers ships with the Lamellar 0.9.x repository and release tag as an experimental
 preview. Its API may still change, and it is not published on crates.io until the API is final.
 
+### Faster vector kernels
+
+- **The local kernels of the Krylov, linear and time solvers (dot products, norms, `w -= sum_j c_j v_j`
+  combinations) are faster by default, with the same bits.** They sweep up to four vectors per pass over each chunk
+  of 8192 elements and four chunks side by side for one-vector reductions; every partial sum keeps its order (the
+  differential tests compare every kernel bit for bit with the earlier code, special values included). Long vectors
+  in blocks are offset against each other to avoid address aliasing, and fewer than eight vectors that do not fit in
+  cache are swept one at a time as before. Measured on one node, 16 PEs x 4 threads, 10 interleaved runs per side:
+  Krylov propagation (complex, 30 basis vectors) 0.72-0.80x of the earlier time at 2^19 - 2^23 elements per PE and
+  just above, except 2^21 elements per PE (1.02x; the same with the earlier loop shapes, so not from the blocking);
+  GMRES (real, restart 30) 0.71-0.75x at 2^21 and 5% above each power of two, 0.96x and 0.88x at 2^22 and 2^23. All
+  digests, oracle bits and two-node results are unchanged.
+- `simd-kernels` (new feature, experimental, off by default): the local dot products and norms in a fixed SIMD lane
+  order (AVX2 and FMA with runtime detection, else a safe-Rust model with the same bits), a further 1.2-1.5x on the
+  reductions over the default at memory-bound sizes. The results do not depend on the thread count or the machine,
+  but they are **not** the default kernels' bits: some solver digests change (4 of 30 solvers-dist cases, 6 of 21
+  pde-dist cases). The accuracy is never worse than the default's (measured against a double-double reference; norms
+  5-10x more accurate). `LAMELLAR_SOLVERS_SIMD=off|lanes|avx2|lanes-fma|avx2-fma` selects the kernels (default
+  `avx2`; `off` gives the default bits, the `-fma` forms other bits again). The AVX2 code is the crate's only
+  `unsafe` (one module, each block with a SAFETY comment).
+
 ### Faster default all-reduce (S1-PERF-GRAM1)
 
 - **`TeamComm`'s default all-reduce changed; the results are bitwise the same.** `CommOpts::default()` (and so

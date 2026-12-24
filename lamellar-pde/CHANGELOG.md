@@ -9,6 +9,9 @@ API may still change, and it is not published (`publish = false`).
   Schrödinger and wave equations, non-homogeneous Dirichlet data, checkpoints that resume on another PE count or
   decomposition, geometric multigrid, and the 2-D Monge-Ampère equation (9-point and wide stencils, a BFO initial
   guess, a discrete convexity check and tabulated-data cases), with verified cases including Painlevé I.
+- The CG, Lanczos and time-stepping solves go through the faster default kernels of lamellar-solvers (same bits;
+  see its changelog). Built with `lamellar-solvers/simd-kernels`, 6 of the 21 pde-dist digests change, with
+  accuracy never worse.
 - Multigrid coarse levels: `mg::agglomerated_hierarchy` / `agglomerated_levels` agglomerate the coarse levels onto
   a sub-team, and then one PE, once a level would have fewer than 8³ points per PE (`Agglomeration`: `min_local`
   512, `target_local` 512), coarsen serially to the end and solve the coarsest grid with a dense LU
