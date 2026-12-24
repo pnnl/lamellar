@@ -1,0 +1,61 @@
+# Lamellar documentation site (GitHub Pages, "deploy from a branch": master, /docs).
+# Built by GitHub Pages' own Jekyll 3.10 (github-pages gem); only whitelisted plugins are used.
+title: Lamellar
+description: >-
+  An asynchronous tasking and PGAS runtime for high-performance computing, written in Rust.
+url: "https://pnnl.github.io"
+baseurl: "/lamellar"
+repository: pnnl/lamellar
+
+# Latest published lamellar release; update here (only here) when a release is tagged.
+lamellar_version: "0.9.1"
+
+remote_theme: just-the-docs/just-the-docs@v0.10.2
+
+plugins:
+  - jekyll-remote-theme
+  - jekyll-seo-tag
+  - jekyll-sitemap
+  - jekyll-relative-links
+  - jekyll-include-cache
+
+relative_links:
+  enabled: true
+  collections: false
+
+markdown: kramdown
+kramdown:
+  input: GFM
+
+search_enabled: true
+heading_anchors: true
+color_scheme: light
+
+callouts:
+  note:
+    title: Note
+    color: blue
+
+aux_links:
+  "GitHub":
+    - "https://github.com/pnnl/lamellar"
+  "docs.rs":
+    - "https://docs.rs/lamellar"
+aux_links_new_tab: true
+
+gh_edit_link: true
+gh_edit_link_text: "Edit this page on GitHub"
+gh_edit_repository: "https://github.com/pnnl/lamellar"
+gh_edit_branch: "master"
+gh_edit_source: docs
+gh_edit_view_mode: "tree"
+
+footer_content: >-
+  Lamellar is developed at Pacific Northwest National Laboratory. BSD-style license; see
+  <a href="https://github.com/pnnl/lamellar/blob/master/LICENSE">LICENSE</a>.
+
+exclude:
+  - Gemfile
+  - Gemfile.lock
+  - README.md
+  - vendor
