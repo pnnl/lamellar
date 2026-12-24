@@ -52,9 +52,6 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
 - **UCX world teardown frees the on-node shared-memory heaps in parallel.** Before, the freeing of the heaps on a
   node was serialized. Each PE now closes its peers' segments first and its own last, so the heaps on a node are
   freed in parallel: world drop at 2 nodes x 16 PEs fell from 5.8 s to 3.0 s (UCX-TEARDOWN-MR1).
-- **UCX world teardown frees the on-node shared-memory heaps in parallel.** Before, the freeing of the heaps on a
-  node was serialized. Each PE now closes its peers' segments first and its own last, so the heaps on a node are
-  freed in parallel: world drop at 2 nodes x 16 PEs fell from 5.8 s to 3.0 s (UCX-TEARDOWN-MR1).
 - **A dropped, unpolled AM handle no longer leaks the Darcs in its result.** If an `AmHandle`, `MultiAmHandle` or
   task-group handle received its result and was then dropped without being polled, the Darc references serialized
   in that result were never given back, so the owner's Darc drop never finished. They are now released
@@ -76,6 +73,20 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
   mapped. World drop at 2 nodes x 16 PEs fell from 8.9-9.2 s to 1.9-2.0 s (LF-TEARDOWN1).
 - **ucx-basic flush and request clean-up.** A pending flush is freed when its state or its request is dropped
   (UCX-HARD2).
+- **A memory registration that fails on one PE fails the collective on every PE.** When one PE could not allocate
+  or register memory during a collective allocation or registration, it panicked (ucx) or returned early on its own
+  (libfabric, rofi_c), and the other PEs waited in the key exchange forever. Every PE now takes part in the exchange: a
+  PE that failed sends a failed-entry marker, and every PE of the collective releases what it registered and returns
+  the error (the `try_*` calls, such as `try_register_external_shared_mem_region`). `alloc_shared_mem_region` and the
+  array constructors, which have no fallible form, abort on every PE with the message, where before one PE panicked
+  and the others hung (REG-ERR1).
+- **lamellar-openshmem: collectives on a `SHMEM_SYMMETRIC_VA` heap on the single-node backends.** With
+  `SHMEM_SYMMETRIC_VA` on the `shmem` and `shmem-dist-emu` backends, the symmetric heap is an external registration,
+  which has no runtime memory-region collectives, so a reduction, broadcast or gather panicked inside the C shim and
+  aborted the program (also with lamellar 0.9.1 from crates.io). The shim now uses its own pull-based collectives
+  there; `ucx`, `libfabric` and the non-VA heap are unchanged. In this repository the shim builds against the in-tree
+  runtime, with its own `ci/local-checks.sh`, and its README now states the OpenSHMEM 1.4 subset it implements, the
+  Rust versions (1.95 for the published crate, 1.100 inside this repository) and the bundled libfabric 2.8.0.
 
 ### Changed
 
@@ -156,6 +167,21 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
   `pmi_leak_check` (feature `pmi`), and opt-in libfabric counters (`LAMELLAR_LF_DIAG=1`) (UCX-HARD1, UCX-RO1, LF-BW1,
   PMI-LEAK1). The `am_latency`, `coll_latency` and `rdma_op_latency` benchmarks gain environment knobs for target PE,
   message-size and iteration caps; their defaults are unchanged (BE-CMP1).
+- **A warning when the world is dropped while team handles are alive.** When the last `LamellarWorld` handle is
+  dropped while a team handle (a `world.team()` clone, a sub-team) or another object created from the world is still
+  alive on the PE, the world's teardown waits for it, which hangs if that object is only dropped later on the same
+  thread. The world now names the live handles before its collective teardown, and warns again when the wait passes
+  `LAMELLAR_DEADLOCK_WARNING_TIMEOUT`. `LAMELLAR_TEAM_DROP_WARNING=0` silences both; with the `runtime-warnings-panic`
+  feature the first warning panics, so the hang becomes an exit. Teardown itself is unchanged (TEAM-DROP-WARN1).
+- **`LAMELLAR_UCX_LOW_MEMORY`: smaller UCX receive queues (opt-in).** Each UCX worker holds about 130 MB of resident
+  memory on mlx5 InfiniBand, mostly receive queues, so about 0.5 GB per PE with the default 4 workers.
+  `LAMELLAR_UCX_LOW_MEMORY=1`, or `LamellarWorldBuilder::with_ucx_low_memory(true)`, sets the rc, dc and ud receive
+  queues to 256 entries and the send- and receive-buffer pool growth to 64; a `UCX_*` variable set in the environment
+  keeps its value. It must be the same on every PE. With 4 workers, resident memory per PE fell from 1014 MB to 658 MB,
+  with no measurable slowdown over 40 metrics on 2 nodes and on a 16-node subset. Caveat: Lamellar uses UCX for RMA and
+  atomics only, which take no receive-queue entries; a program that adds heavy UCX active-message traffic of its own,
+  or that runs with AM-emulated RMA, may be slower with it. `ucx` backend only; the default is unchanged
+  (UCX-THREAD-MEM1).
 
 ### Performance
 
@@ -175,6 +201,23 @@ its own CHANGELOG. They are not published on crates.io until their APIs are fina
   to copy a per-PE table of remote regions, several times per message: about 1 µs per PE per round trip. They now
   share one table. A single-target 8 B AM now takes about 25 µs at 2 to 64 PEs on 2 nodes (before: 29 µs at 2 PEs,
   88 µs at 64 PEs) and about 32 µs at 512 PEs (before: about 570 µs) (AM-LAT-LF1).
+- **libfabric gets are faster, small and large.** The backend opens its domain with `FI_THREAD_DOMAIN` and serializes
+  its own libfabric calls under one process-wide lock (a spin lock by default; `LAMELLAR_LF_FABLOCK=parking_lot` or
+  `std` selects another), so a thread posting an operation no longer contends with the receive loop's completion reads
+  on the provider's endpoint lock. A get into an unregistered destination of at least `LAMELLAR_LF_OPREG_MIN` bytes
+  (default 1 MiB; 0 always stages) registers the destination for that one operation, so the data lands in place
+  without a staging copy. Completion-queue reads take up to `LAMELLAR_LF_CQ_BATCH` entries at a time (default 32). On
+  2 nodes over verbs, `rdma_op_latency` get went from 3.56 to 3.43 µs and put from 3.17 to 3.04 µs; with 32 gets in
+  flight, an 8 B get took 1.77 µs instead of 2.74 µs and 4 KiB gets reached 2.33 GB/s instead of 1.36 GB/s; a single
+  4 MiB get reached 11.3 GB/s instead of 6.1 GB/s. `LAMELLAR_LF_THREADING=safe` restores `FI_THREAD_SAFE`
+  (LF-GET-SMALL1).
+- **Large libfabric gets into unregistered memory use bounded staging, and a multi-PE `get_buffer` lands once.** A
+  staged get larger than `LAMELLAR_RDMA_STAGING_MAX` (16 MiB on libfabric) used to take one exact-size block of the
+  runtime heap, or, when the heap could not supply one, went straight into the unregistered buffer. It now goes
+  through pooled staging blocks of at most `LAMELLAR_RDMA_STAGING_MAX` bytes, two in flight, each copied out as soon as
+  its piece completes. A large get from this PE or a same-node PE is a plain copy. `get_buffer` over a range on several
+  PEs builds its result once, at its final size: for a 512 MiB result at 2 nodes x 1 PE, peak memory fell from 1022 MiB
+  to 512 MiB (LI-14).
 - **Local `batch_load` is about 2.5x faster.** On an `UnsafeArray` or `ReadOnlyArray`, when every index is local, the
   values are copied directly instead of going through active messages to the calling PE: 100k indices take about
   0.4 ms instead of 1.0 ms (LI-07).
