@@ -38,5 +38,5 @@ into APA or BibTeX. If you describe the runtime's design, please also cite the S
 ## BibTeX
 
 All entries above are in [`lamellar.bib`](https://github.com/pnnl/lamellar/blob/master/docs/papers/lamellar.bib).
-For hands-on material, see the [Tutorials](../tutorials.md); for design notes, the
+For hands-on material, see the [Tutorials](../tutorials/index.md); for design notes, the
 [Technical notes](../notes/index.md).

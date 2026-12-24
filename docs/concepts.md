@@ -90,4 +90,4 @@ with one-sided `put` and `get`. This interface is `unsafe`: prefer LamellarArray
 
 - [Runtime guide](https://github.com/pnnl/lamellar/blob/master/lamellar-runtime/README.md) in the repository
 - [Examples](https://github.com/pnnl/lamellar/tree/master/lamellar-runtime/examples)
-- [Tutorials](tutorials.md)
+- [Tutorials](tutorials/index.md)
