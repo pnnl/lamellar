@@ -8,7 +8,7 @@
 use super::{DenseError, Mat, MatRef, SUM_BLOCK, nrm2, recip};
 use crate::scalar::Scalar;
 
-/// `+1` for `x >= 0` **and for `-0.0`**, `-1` otherwise (N2: the reflector never branches on the sign of a zero).
+/// `+1` for `x >= 0` **and for `-0.0`**, `-1` otherwise (the reflector never branches on the sign of a zero).
 #[inline]
 pub(crate) fn sgn(x: f64) -> f64 {
     if x < 0.0 { -1.0 } else { 1.0 }
@@ -115,7 +115,7 @@ pub(crate) fn geqr2<S: Scalar>(a: &mut [S], k: usize, n: usize) -> Vec<S> {
 }
 
 /// The `n x n` R of a factored `k x n` leaf: its upper trapezoid, zero rows below `min(k, n)` (a leaf or PE with
-/// zero rows gives the zero matrix, N4).
+/// zero rows gives the zero matrix).
 pub(crate) fn leaf_r<S: Scalar>(a: &[S], k: usize, n: usize) -> Vec<S> {
     let mut r = vec![S::zero(); n * n];
     for i in 0..k.min(n) {

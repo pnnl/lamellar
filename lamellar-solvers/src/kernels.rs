@@ -182,9 +182,10 @@ pub(crate) fn combine_into_v0(
 
 // ------------------------------------------------------------------------------------------------ generic kernels
 
-/// The crate-private local kernels of the `linear` and `time` modules (design B of the GPU-genericity note): every
-/// local vector operation of those solvers goes through this trait, implemented for host slices by [`Host`]. Being
-/// private, it can change freely until a device implementation proves its shape.
+/// The crate-private local kernels of the `linear` and `time` modules (a private trait, so that a device backend can be
+/// added later without changing the public API): every local vector operation of those solvers goes through this trait,
+/// implemented for host slices by [`Host`]. Being private, it can change freely until a device implementation proves
+/// its shape.
 ///
 /// Reductions follow the krylov rule: partial sums over chunks of [`VCHUNK`] elements, added in chunk order, so the
 /// result does not depend on `par` or the thread count. Element-wise operations give the same bits either way.

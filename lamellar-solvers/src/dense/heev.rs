@@ -184,7 +184,7 @@ pub fn eigh<S: Scalar>(h: MatRef<'_, S>) -> Result<(Vec<f64>, Mat<S>), DenseErro
     for v in vals.iter_mut() {
         *v = unscale(*v, red.k);
     }
-    // column-major real Z_T -> row-major Z (A4), then Z <- Q Z, Q = H_0 ... H_{d-2}
+    // column-major real Z_T -> row-major Z, then Z <- Q Z, Q = H_0 ... H_{d-2}
     let mut z = vec![S::zero(); d * d];
     for r in 0..d {
         for c in 0..d {

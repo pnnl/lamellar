@@ -1,5 +1,5 @@
 //! The propagator against exact answers and its contract (serial): accuracy for `Unitary` and `Diffusive`, norm
-//! conservation, time reversal, lucky breakdown, the error variants (S1 no-progress, S4 coefficient zero, S5 NaN,
+//! conservation, time reversal, lucky breakdown, the error variants (no progress, a zero last coefficient, NaN,
 //! operator and callback errors), determinism across rayon pools and `par`, and resumability at every step.
 
 mod common;

@@ -227,7 +227,7 @@ fn coupled_product_converges_with_both_retractions() {
     );
 }
 
-// ------------------------------------------------------------------------------------------------ failures (T1a)
+// ------------------------------------------------------------------------------------------------ failures
 
 fn assert_on_manifold<S: Scalar>(m: &StiefelProduct<S>, x: &ProductVec<S>) {
     let d = defect(m, x);
@@ -376,7 +376,7 @@ fn noise_floor_is_a_stop_not_a_failure() {
 
 #[test]
 fn gradient_floor_follows_a_growing_gradient() {
-    // ||G|| grows about 100x from a random start to the optimum: the floor is recomputed every iteration (N4)
+    // ||G|| grows about 100x from a random start to the optimum: the floor is recomputed every iteration
     let n = 10000;
     let f = Factor::new(n as u64, 1);
     let mut a = vec![0.0; n];
@@ -403,7 +403,7 @@ fn gradient_floor_follows_a_growing_gradient() {
     assert!((out.result.f + 1e4).abs() < 1e-8);
 }
 
-// ------------------------------------------------------------------------------------------------ N3, N6, M2, T2
+// ------------------------------------------------------------------------------------------------ orbits, pairs, rate
 
 #[test]
 fn orbit_weights_reproduce_the_full_iteration() {

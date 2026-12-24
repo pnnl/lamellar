@@ -12,7 +12,7 @@
 //! | [`Problem::pencil`] (opaque operators) | LOBPCG (Jacobi of `A + delta B` when both give their diagonals) | — |
 //!
 //! **Singular `B`** ([`BKind::Semidefinite`]): the problem is the pencil on `range(B)`, under the hypothesis
-//! **`A(ker B) ⊆ ker B`** (for example `ker B ⊆ ker A`, as in every W1 case: `A` factors through `V` where
+//! **`A(ker B) ⊆ ker B`** (for example `ker B ⊆ ker A`, as when `A` factors through `V` where
 //! `B = V^T V`). The block reduction checks it (`||T^H A N||_F` against the rounding level, `N` the dropped null
 //! vectors of the blocks of `B`) and refuses with `Unsupported("ker B not invariant under A")`; LOBPCG in the
 //! `B`-seminorm assumes it (it needs `ker B ⊆ ker A` for the residual to vanish). A general singular pencil (the
@@ -370,7 +370,7 @@ pub enum EigenMode {
         /// basis size
         ncv: usize,
     },
-    /// no stored basis (PDE §4.5): not provided by this version (`Unsupported`)
+    /// no stored basis: not provided by this version (`Unsupported`)
     LowMemory {
         /// basis size
         ncv: usize,

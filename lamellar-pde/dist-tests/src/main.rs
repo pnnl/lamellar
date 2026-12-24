@@ -1010,7 +1010,7 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// The redistributing restart (design §10.2), in two launches:
+/// The redistributing restart (a checkpoint resumed on another decomposition), in two launches:
 ///
 /// - `restart DIR write` (P = 4 in the drivers): an uninterrupted run (its gathered result saved as `ref.bin`) and
 ///   a run killed after 2 checkpoints, on the balanced decomposition.

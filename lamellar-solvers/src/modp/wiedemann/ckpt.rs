@@ -1,5 +1,5 @@
 //! Checkpoint / resume of the Wiedemann sequence: the iterate on the crate's [`Checkpointer`] (`write_blocks` /
-//! `load_blocks`), the terms in an append-only, CRC-checked log `seq.bin` (design §8 and the BM design note §7).
+//! `load_blocks`), the terms in an append-only, CRC-checked log `seq.bin`.
 //!
 //! # What is stored
 //!

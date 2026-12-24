@@ -510,9 +510,10 @@ impl RankOperatorOpts {
     }
 }
 
-/// The preconditioned square operator whose generator gives `rank(A)` (design §5.2), serial ([`RankOperator::serial`])
-/// or over a distributed product (`RankOperator::new`, feature `lamellar`). For an `m x n` matrix with `m <= n` the
-/// operator has size `m` (else the roles of `A` and `A^T` swap; no padding):
+/// The preconditioned square operator whose generator gives `rank(A)` (see the [`wiedemann`](crate::modp::wiedemann)
+/// module docs), serial ([`RankOperator::serial`]) or over a distributed product (`RankOperator::new`, feature
+/// `lamellar`). For an `m x n` matrix with `m <= n` the operator has size `m` (else the roles of `A` and `A^T` swap; no
+/// padding):
 ///
 /// ```text
 /// Diagonal (default):  B = D1 A D2 A^T

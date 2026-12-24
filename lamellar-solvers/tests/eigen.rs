@@ -931,7 +931,7 @@ fn lanczos_resume_is_bitwise() {
 
 #[test]
 fn backward_and_absolute_tolerances_agree() {
-    // T1 (e): Backward(r) against Absolute(r ||A||) on one standard case, for every method; ||A|| = 8 on the torus
+    // Backward(r) against Absolute(r ||A||) on one standard case, for every method; ||A|| = 8 on the torus
     let a = torus(9, 7);
     let n = 63;
     let mut op = CsrOperator::serial(csr(n, &a), HERM).unwrap();

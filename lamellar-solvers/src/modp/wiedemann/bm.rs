@@ -8,7 +8,7 @@
 //! minimal basis form the matrix generator.
 //!
 //! One order step per sequence term, so the computation runs online on the root as the terms arrive. Cost per step
-//! about `(b_u + b_v) b_u b_v deg` field operations, about `4 b N^2` in all for `b_u = b_v = b` (review M11).
+//! about `(b_u + b_v) b_u b_v deg` field operations, about `4 b N^2` in all for `b_u = b_v = b`.
 
 use super::poly::{Poly, PolyMat, trim};
 use crate::modp::field::PrimeField;

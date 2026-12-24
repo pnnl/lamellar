@@ -1,5 +1,5 @@
 //! Chinese remaindering, the symmetric lift and rational reconstruction (scalar and vector with a common
-//! denominator), for integer kernel vectors (design §4.7).
+//! denominator), for integer kernel vectors.
 
 use num_bigint::{BigInt, BigUint, Sign};
 use num_integer::Integer;
@@ -187,9 +187,9 @@ pub enum Accepted {
     RejectedPivots,
 }
 
-/// Incremental vector CRT with a common denominator, for kernel vectors (design §4.7). Vectors mod `p` must be in
+/// Incremental vector CRT with a common denominator, for kernel vectors. Vectors mod `p` must be in
 /// the RREF normalisation (1 at the vector's free coordinate) so that every prime describes the same rational
-/// vector. Pivot rule (M14): the reference pivot set is the lexicographically earliest among the primes of maximal
+/// vector. Pivot rule: the reference pivot set is the lexicographically earliest among the primes of maximal
 /// rank seen so far.
 #[derive(Clone, Debug)]
 pub struct VectorCrt {
@@ -286,8 +286,9 @@ impl VectorCrt {
         Some((nums, d))
     }
 
-    /// The rational vector `numerators / denom` if every entry reconstructs with one common denominator and the
-    /// result is unchanged by the last `confirm` primes (a heuristic stop: verify the result exactly, §4.8).
+    /// The rational vector `numerators / denom` if every entry reconstructs with one common denominator and the result
+    /// is unchanged by the last `confirm` primes (a heuristic stop: verify the result exactly, for example with a
+    /// `modp::cert` kernel certificate).
     pub fn try_reconstruct(&self, confirm: usize) -> Option<(Vec<BigInt>, BigUint)> {
         let k = self.primes.len();
         if k == 0 || confirm >= k {

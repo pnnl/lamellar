@@ -6,7 +6,7 @@
 //!     s_d = x_d - a_d cos ωt,   p_d = -a_d ω sin ωt,   θ(t) = -D ω t / 2 - |a|^2 ω sin(2ωt) / 4.
 //! ```
 //!
-//! # References and rules (S8)
+//! # References and rules
 //!
 //! - **Spatial error:** against the exact `u` (the coherent state). The semi-discrete propagator is unitary, so
 //!   the spatial error obeys `|e(t)| <= ∫_0^t |τ(s)| ds <= t max_s |τ(s)|` with the truncation residual

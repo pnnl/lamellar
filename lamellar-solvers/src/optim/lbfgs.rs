@@ -85,7 +85,7 @@ pub trait Objective<S: Scalar> {
         curve.point_into(t, scratch);
         self.value(comm, m, scratch)
     }
-    /// An absolute bound on the rounding error of a computed value near `x`, if known (§6.2).
+    /// An absolute bound on the rounding error of a computed value near `x`, if known.
     fn value_noise(&self) -> Option<f64> {
         None
     }
@@ -111,7 +111,7 @@ pub struct LbfgsResult {
     pub iterations: u64,
     /// why it stopped
     pub stop: Stop,
-    /// the rounding floor of `||grad f||_w` at the end (§6.1)
+    /// the rounding floor of `||grad f||_w` at the end
     pub grad_floor: f64,
     /// fresh `max_i ||x_i^H x_i - I||_max` at the end
     pub ortho_defect: f64,
@@ -574,7 +574,7 @@ where
 /// **Collective.** [`minimize`], caller-driven resumable: `ckpt(obj, comm, step)` is called after every iteration
 /// (the caller decides the cadence). To resume, pass the `start` of a checkpoint, `x` as saved and the `history` as
 /// saved (`2 * pairs` vectors, `s` then `y` per pair, oldest first), or an empty history with a cursor whose history
-/// was dropped (a warm restart). A full resume continues bitwise (§10).
+/// was dropped (a warm restart). A full resume continues bitwise.
 #[allow(clippy::too_many_arguments)]
 pub fn minimize_resumable<S, O, C>(
     comm: &mut C,
@@ -1146,7 +1146,7 @@ impl<S: Scalar> Run<'_, S> {
             slope = -(*gn * *gn);
             self.clear_history();
         }
-        // the oldest pair is not needed again (the note's rule): its slots take the new pair
+        // the oldest pair is not needed again: its slots take the new pair
         if self.hist.len() >= opts.memory
             && let Some(p) = self.hist.pop_front()
         {
@@ -1261,7 +1261,7 @@ impl<S: Scalar> Run<'_, S> {
             PairTransport::Embedded => None,
         };
         let mut xn = xn;
-        // 6. re-orthonormalisation on schedule, before the pair and the gradient (review D1)
+        // 6. re-orthonormalisation on schedule, before the pair and the gradient
         let mut fg = fg;
         if opts.reorth_every > 0 && iter % opts.reorth_every == opts.reorth_every - 1 {
             let tr = Instant::now();
@@ -1624,7 +1624,7 @@ pub struct Loaded<S> {
     pub remapped: bool,
 }
 
-/// Checkpoints of an L-BFGS run (§10 of the design, with the 22 Dec decisions): **x only** (production: the resume
+/// Checkpoints of an L-BFGS run: **x only** (production: the resume
 /// is a warm restart with an empty history, recorded in the counts) or **full** (x and the history in its storage
 /// precision, as f64 words: a bitwise resume; a test feature). One block file per PE through
 /// [`Checkpointer::write_blocks_multi`] (no gather copy), regions [`PieceRegions`] so that a checkpoint loads under

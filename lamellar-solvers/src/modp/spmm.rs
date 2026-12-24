@@ -16,7 +16,7 @@ pub(crate) mod sealed {
     impl Sealed for u64 {}
 }
 
-/// A stored value that can multiply an element of `F` inside the lazy kernels. Sealed (review M4):
+/// A stored value that can multiply an element of `F` inside the lazy kernels. Sealed:
 ///
 /// - concrete impls for each field's element type: `ModpValue<Barrett31> for u32`, `ModpValue<Mont64> for u64`,
 ///   `ModpValue<Mersenne61> for u64` (the value is an element of that field, in its representation);

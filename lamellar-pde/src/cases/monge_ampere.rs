@@ -10,13 +10,13 @@
 //!   corners).
 //! - [`Exact::EguchiHanson`]: the toric Eguchi-Hanson potential in log coordinates `ξ = (log|z_1|², log|z_2|²)`,
 //!   `φ(ξ) = K(e^{ξ_1} + e^{ξ_2})` with `K(s) = R + a² log(s / (a² + R))`, `R = √(s² + a⁴)`. Then `K' = R / s` and
-//!   `K'(K' + s K'') = 1`, so `det D²φ = e^{ξ_1 + ξ_2}` exactly (Ricci-flat): the 2-D closed-form acceptance case
-//!   (Q1), on an interior box with Dirichlet data from `φ`. An oracle file ([`EhOracle`]) may give `a`, the box and
+//!   `K'(K' + s K'') = 1`, so `det D²φ = e^{ξ_1 + ξ_2}` exactly (Ricci-flat): the 2-D closed-form acceptance case,
+//!   on an interior box with Dirichlet data from `φ`. An oracle file ([`EhOracle`]) may give `a`, the box and
 //!   reference values; without one the closed form is evaluated in the crate.
 //!
 //! Schemes ([`MaScheme`]): the central 9-point [`MongeAmpere9`] (GMRES with the rediscretized GMG cycle) or the wide
-//! stencil [`MongeAmpereWide`] (GMRES with [`BlockIlu0`]). The S2 rule: `Degenerate` and `Singular` are refused on
-//! the 9-point scheme unless [`Spec::eps`] `> 0` (the run then solves `det D²u = f + eps`, whose error against `u`
+//! stencil [`MongeAmpereWide`] (GMRES with [`BlockIlu0`]). The rough-case rule: `Degenerate` and `Singular` are refused
+//! on the 9-point scheme unless [`Spec::eps`] `> 0` (the run then solves `det D²u = f + eps`, whose error against `u`
 //! is reported, not bounded).
 //!
 //! Every run starts from the Poisson initial guess (`Δ_h u = 2 √f`) and solves with Newton-Krylov (backtracking) to
@@ -597,7 +597,7 @@ impl Spec {
         Grid::<2>::cube(self.n, lo, hi, Boundary::Dirichlet)
     }
 
-    /// The S2 rule and the parameters (local).
+    /// The rough-case rule (module docs) and the parameters (local).
     pub fn validate(&self) -> Result<(), PdeLocalError> {
         let rough = matches!(self.exact, Exact::Degenerate | Exact::Singular);
         let positive = self.eps > 0.0;

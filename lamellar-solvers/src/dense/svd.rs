@@ -177,7 +177,7 @@ fn jacobi<S: Scalar>(a: MatRef<'_, S>, opts: &SvdOpts) -> Result<Svd<S>, DenseEr
             sweeps: 0,
         });
     }
-    // column-major working copy, scaled by a power of two (N3; none for an all-zero input, N1)
+    // column-major working copy, scaled by a power of two (exact; none for an all-zero input)
     let k = pow2_exp(a.max_word());
     let mut w: Vec<S> = vec![S::zero(); n * n];
     for i in 0..n {

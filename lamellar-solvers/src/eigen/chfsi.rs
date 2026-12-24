@@ -39,7 +39,7 @@ use crate::tsqr::DistTallMat;
 const BOUND_STREAM: u64 = 1 << 41;
 
 /// The upper bound on `lambda_max` from `steps` Lanczos steps with full reorthogonalisation (twice): the largest
-/// Ritz value plus `|beta_m s_m|` plus `1e-12 |theta_max|` (N3).
+/// Ritz value plus `|beta_m s_m|` plus `1e-12 |theta_max|`.
 pub(crate) fn lanczos_bound<S: Scalar, A: LinearOperator<S>, C: Comm + ?Sized, E2, E3>(
     run: &mut Run<'_, C>,
     a: &mut A,
@@ -242,7 +242,7 @@ where
                 run.tsqr(&mut st.x, b)?;
                 continue;
             }
-            // N3: a Ritz value above the bound proves the bound wrong
+            // a Ritz value above the bound proves the bound wrong
             let top = st.theta[b - 1];
             if top > st.bup {
                 let span = (top - st.theta[0])
@@ -286,7 +286,7 @@ where
             run.counts.growths += 1;
             continue;
         }
-        // convergence at half the tolerance (T2), then the fresh verification at the tolerance
+        // convergence at half the tolerance, then the fresh verification at the tolerance
         if (0..nev).all(|j| st.res[j] <= 0.5 * tols[j]) {
             let t0 = std::time::Instant::now();
             ax.resize(n * b, S::zero());
@@ -353,7 +353,7 @@ fn filter_step<S: Scalar, A: LinearOperator<S>, C: Comm + ?Sized, E2, E3>(
     let (n, b) = (run.n, st.b);
     let mut lo = st.theta[b - 1];
     let a0 = st.theta[0];
-    // N2: an invariant block or a degenerate interval: raise the bound instead of dividing by zero
+    // an invariant block or a degenerate interval: raise the bound instead of dividing by zero
     let tiny = 64.0 * UNIT_ROUNDOFF * st.bup.abs().max(lo.abs());
     if (st.bup - lo).partial_cmp(&tiny) != Some(std::cmp::Ordering::Greater) {
         let span = (lo - a0).max(lo.abs() * 1e-3).max(f64::MIN_POSITIVE);

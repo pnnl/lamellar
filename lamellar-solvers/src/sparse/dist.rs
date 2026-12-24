@@ -1,5 +1,5 @@
 //! A row-distributed sparse matrix ([`DistCsr`]) with local column renumbering and ghost runs, its repartition
-//! (a variable-size all-to-all by one-sided gets, M8), an nnz-balanced row layout and the redistribution of dense
+//! (a variable-size all-to-all by one-sided gets), an nnz-balanced row layout and the redistribution of dense
 //! blocks between layouts. Every exchange is a [`Halo`] publication (publish, barrier, gets, release); no AMs.
 //!
 //! Layouts are [`Partition`]s (arbitrary offsets, one range per PE).
@@ -229,7 +229,7 @@ impl<V: SparseValue + HaloElem> DistCsr<V> {
         m
     }
 
-    /// **Collective** (M8). Move the rows to the layout `new_rows` (same global row count, same team): each PE
+    /// **Collective**. Move the rows to the layout `new_rows` (same global row count, same team): each PE
     /// publishes its rows' global entry offsets, column indices and values; every PE gets the contiguous entry range
     /// of its new rows (a few runs per source); then the ghost runs are rebuilt. No AMs. Peak memory: the old and
     /// new local rows together. All PEs or none.

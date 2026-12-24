@@ -3,7 +3,7 @@
 //!
 //! - `A X`: the ghost runs of `X` are fetched by one-sided gets from one publication ([`Halo`], width `b`), then the
 //!   local product runs on `[X_own | ghosts]`.
-//! - `A^T Y` (`Transpose::ScatterAdd`, M9a): each PE computes the partial sums of every column its rows touch;
+//! - `A^T Y` (`Transpose::ScatterAdd`): each PE computes the partial sums of every column its rows touch;
 //!   owned columns go straight into its output, ghost columns into a publish buffer laid out like its ghost buffer
 //!   (same runs, width `b`). Each owner gets, from every PE with ghost runs in its column range, those runs (the run
 //!   lists are exchanged once at [`DistSpmv::new`]) and adds them in source-PE order. No AMs.
@@ -36,7 +36,7 @@ pub enum Transpose {
     None,
     /// `A^T` formed once and distributed by `cols`. **Not implemented in 0.1** (refused by [`DistSpmv::new`]).
     Stored,
-    /// Run-based slots, the reverse of the forward halo (M9a; default).
+    /// Run-based slots, the reverse of the forward halo (default).
     ScatterAdd,
 }
 

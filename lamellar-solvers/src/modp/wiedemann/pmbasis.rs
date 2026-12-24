@@ -6,9 +6,9 @@
 //! `G2 = [x^{d1} .. x^{d-1}] (G P1)`, `P2 = pmbasis(G2, d - d1, s1)`, `P = P1 P2`. The leaf makes exactly the
 //! choices of `MBasis::push` (columns by `(shifted degree, index)`, eliminations in that order, the first nonzero
 //! residual entry as pivot, pivot columns times `x`), so by the transitivity lemma the result equals the iterative
-//! basis exactly, not only up to a unimodular factor (design note §1.3).
+//! basis exactly, not only up to a unimodular factor.
 //!
-//! # Memory (design note §8)
+//! # Memory
 //!
 //! - The top-level `G = [S | -I]` is held as `S` alone (`b_u x b_v`); `G P1 = S P1_top - P1_bottom`.
 //! - Subproblems take views (prefixes) of their parent's `G`, never copies; a residual `G2` is owned by its
@@ -21,7 +21,7 @@ use super::pmat::{MulCfg, OverBudget, PMat, PRef, mul_range};
 use crate::modp::field::PrimeField;
 
 /// Order steps at or below which the leaf runs, for a basis of size `n = b_u + b_v` (measured on one node,
-/// 20 Dec 2026, design §8.1: 32 is best at `n = 16`, 8-16 at `n = 64`).
+/// 20 Dec 2026: 32 is best at `n = 16`, 8-16 at `n = 64`).
 pub(crate) fn leaf_size(n: usize) -> usize {
     (512 / n.max(1)).clamp(8, 64)
 }
