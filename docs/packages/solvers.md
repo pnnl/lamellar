@@ -11,7 +11,7 @@ threads) and distributed over a Lamellar team.
 {: .fs-5 .fw-300 }
 
 Source: [`lamellar-solvers/`](https://github.com/pnnl/lamellar/tree/master/lamellar-solvers) ·
-API: [docs.rs/lamellar-solvers](https://docs.rs/lamellar-solvers) (from the first crates.io release, 0.1.0) ·
+API: [docs.rs/lamellar-solvers](https://docs.rs/lamellar-solvers) (from the 0.9.2 release) ·
 [CHANGELOG](https://github.com/pnnl/lamellar/blob/master/lamellar-solvers/CHANGELOG.md)
 
 {: .note }
@@ -45,8 +45,18 @@ The calling conventions of both families are compared side by side in
 | `lamellar` | no | Distributed parts (`TeamComm`, `dist`) |
 | `modp` | no | The exact-arithmetic family |
 
+```sh
+cargo add lamellar-solvers --features lamellar
+cargo add lamellar --features enable-ucx      # the application picks the backend
+```
+
+or in `Cargo.toml`:
+
 ```toml
 [dependencies]
 lamellar-solvers = { version = "0.1", features = ["lamellar"] }
 lamellar = { version = "{{ site.lamellar_version }}", features = ["enable-ucx"] }
 ```
+
+The kernels behind the Krylov and GMRES solvers are described in
+[SIMD kernels in lamellar-solvers](../notes/simd-kernels.md).

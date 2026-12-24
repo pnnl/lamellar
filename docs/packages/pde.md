@@ -10,11 +10,11 @@ Structured-grid PDE discretisations on Lamellar, built on [lamellar-solvers](sol
 {: .fs-5 .fw-300 }
 
 Source: [`lamellar-pde/`](https://github.com/pnnl/lamellar/tree/master/lamellar-pde) ·
-API: [docs.rs/lamellar-pde](https://docs.rs/lamellar-pde) (from the first crates.io release, 0.1.0) ·
 [CHANGELOG](https://github.com/pnnl/lamellar/blob/master/lamellar-pde/CHANGELOG.md)
 
 {: .note }
-Experimental. The API may still change.
+Experimental, and available from the repository only (not published on crates.io). The API may still change.
+Build its API documentation from a clone with `cargo doc --open` in `lamellar-pde/`.
 
 ## Modules
 

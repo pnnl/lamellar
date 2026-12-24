@@ -5,8 +5,7 @@ nav_order: 4
 
 # Tutorials
 
-The tutorials live in the [`tutorials/`](https://github.com/pnnl/lamellar/tree/master/tutorials) folder of the repository. Each one is a standalone Cargo
-workspace with its own pinned Lamellar version, so it keeps working as the runtime changes. Every Lamellar part
+The tutorials live in the [`tutorials/`](https://github.com/pnnl/lamellar/tree/master/tutorials) folder of the repository. Each one is a standalone Cargo workspace with its own pinned Lamellar version, so it keeps working as the runtime changes. Every Lamellar part
 runs on a single machine with several PEs over the shared-memory backend; no cluster is needed.
 
 | Tutorial | Contents |
@@ -20,9 +19,8 @@ Start with each part's `TUTORIAL_README.md`, which walks through the exercises i
 ## Container images
 
 `July_2026` and `Sept_2026` each include a `Dockerfile` that installs the toolchain and native
-dependencies and pre-builds the exercises. Prebuilt images are published under
-`ghcr.io/pnnl/lamellar-tutorial` when a tutorial is released, tagged by tutorial (for example
-`sept2026-<version>`). To build one yourself from a clone of the repository:
+dependencies and pre-builds the exercises. Prebuilt images will be available under
+`ghcr.io/pnnl/lamellar-tutorial` when published. To build one yourself from a clone of the repository:
 
 ```sh
 docker build -t lamellar-tutorial:sept2026 tutorials/Sept_2026

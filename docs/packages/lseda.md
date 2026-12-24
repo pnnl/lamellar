@@ -11,11 +11,19 @@ from a k-nearest-neighbour (kNN) graph.
 {: .fs-5 .fw-300 }
 
 Source: [`lamellar-lseda/`](https://github.com/pnnl/lamellar/tree/master/lamellar-lseda) ·
-API: [docs.rs/lamellar-lseda](https://docs.rs/lamellar-lseda) (from the first crates.io release, 0.1.0)
+API: [docs.rs/lamellar-lseda](https://docs.rs/lamellar-lseda) (from the 0.9.2 release)
 
 {: .note }
-Experimental; it ships as an example crate and its API may change in any release. ("EDA" means exploratory
+Experimental; its API may change in any release. ("EDA" means exploratory
 data analysis, not electronic design automation.)
+
+## Install
+
+```sh
+cargo add lamellar-lseda --features lamellar   # `lamellar` enables the distributed stages
+```
+
+The application selects Lamellar's backend and launcher features; the crate never does.
 
 ## How it works
 
