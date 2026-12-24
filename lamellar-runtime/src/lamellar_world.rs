@@ -44,6 +44,14 @@ pub(crate) static MAIN_THREAD: LazyLock<std::thread::ThreadId> =
 /// A LamellarWorld instance can launch and await the result of [active messages][ActiveMessaging],
 /// can create distributed [memory regions][RemoteMemoryRegion] and [LamellarArrays][array],
 /// create [sub teams][LamellarWorld::create_team_from_arch] of PEs, and be used to construct [LamellarTaskGroups][crate::lamellar_task_group::LamellarTaskGroup].
+///
+/// # Shutdown
+///
+/// Dropping the last `LamellarWorld` handle on a PE shuts the runtime down collectively. Every object created from the
+/// world (arrays, Darcs, memory regions, sub-teams and team handles) must be dropped before it. An object that outlives
+/// the world, for example one kept in a `static`, leaked, or owned by a thread that is not joined, keeps the world
+/// team alive, and the program does not exit: the PEs wait in the shutdown, with a barrier or world-drop warning after
+/// `LAMELLAR_DEADLOCK_WARNING_TIMEOUT` seconds. In 0.9.x this is a known limitation.
 #[derive(Debug)]
 pub struct LamellarWorld {
     team: ManuallyDrop<Arc<LamellarTeam>>,

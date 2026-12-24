@@ -297,6 +297,15 @@ For both environments, build your application as normal
 
 ```cargo build (--release)```
 
+### Shutdown: drop distributed objects before the world
+
+Dropping the last `LamellarWorld` handle (normally at the end of `main`) shuts the runtime down collectively. Drop every
+array, Darc, memory region and team created from the world before that point. An object that outlives the world (kept
+in a `static` or `OnceLock`, leaked with `Box::leak` or `std::mem::forget`, or owned by a thread that is not joined)
+keeps the world team alive, and the program does not exit: the PEs wait in the shutdown and, after
+`LAMELLAR_DEADLOCK_WARNING_TIMEOUT` seconds, print a barrier or world-drop warning. This is a known limitation of
+0.9.x.
+
 ## Release Profiles
 Lamellar's `Cargo.toml` defines three release profiles, tuned for different stages of development:
 
