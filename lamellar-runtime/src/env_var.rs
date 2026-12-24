@@ -102,9 +102,26 @@
 //!     - `LAMELLAR_RDMA_STAGING_MIN` / `LAMELLAR_RDMA_STAGING_MAX` - the range of buffer sizes in bytes that are staged
 //!       through the shared pool. Defaults: ucx and ucx-basic 512 B and 1 MiB (smaller buffers are copied by UCX itself;
 //!       larger ones are registered by UCX for the transfer because the extra copy costs more than the registration);
-//!       libfabric backends 1 B and 16 MiB (larger buffers are staged in an exact-size block of the runtime heap).
+//!       libfabric backends 1 B and 16 MiB. On the `libfabric` backend a larger get into unregistered memory goes
+//!       through pooled staging pieces of at most `LAMELLAR_RDMA_STAGING_MAX` bytes, two in flight, each copied into
+//!       the destination once its get completes, so the staging memory stays bounded (LI-14). A non-blocking
+//!       `get_into_buffer` of at least `LAMELLAR_LF_OPREG_MIN` bytes is registered for the operation instead.
 //!     - `LAMELLAR_RDMA_STAGING_POOL` - the most registered memory in bytes the staging pool may hold. Default: ucx and
 //!       ucx-basic 256 MiB; libfabric backends half of `LAMELLAR_HEAP_SIZE`
+//! - `LAMELLAR_LF_THREADING` - (libfabric backend) `safe` asks the provider for `FI_THREAD_SAFE` and lets it do its
+//!   own locking. Default (unset or any other value): `FI_THREAD_DOMAIN`, with the backend's own lock around every
+//!   provider call, which is faster for small operations.
+//! - `LAMELLAR_LF_FABLOCK` - (libfabric backend) the kind of that lock: `spin` (default), `parking_lot` or `std`.
+//! - `LAMELLAR_LF_OPREG_MIN` - (libfabric backend) the smallest unregistered destination, in bytes, of a
+//!   non-blocking `get_into_buffer` that is registered for the one operation (the get then lands in the caller's
+//!   buffer, with no copy out) instead of being staged. Default 1 MiB; 0 turns it off and every unregistered
+//!   destination is staged. Pinned memory is bounded by the operations in flight.
+//! - `LAMELLAR_LF_CQ_BATCH` - (libfabric backend) the most completion-queue entries one progress call reads, 1 to 64.
+//!   Default 32; 1 is the behaviour before 0.9.2.
+//! - `LAMELLAR_LF_BG_DEFER` - (libfabric backend) the most background progress passes in a row that are skipped while
+//!   this PE keeps issuing operations. Default 0: read the completion queue on every pass.
+//! - `LAMELLAR_LF_DIAG` - (libfabric backend) when set, print per-PE diagnostic counters (posts and retries,
+//!   completion-queue reads, per-operation registrations) at shutdown. For debugging only.
 //! - `LAMELLAR_LF_MR_RELAXED_ORDERING` - (libfabric backend) `0`, `1` or `auto`: whether the backend registers its
 //!   memory with PCIe relaxed ordering (`FI_MR_RELAXED_ORDERING`; the verbs provider maps it to
 //!   `IBV_ACCESS_RELAXED_ORDERING`, other providers ignore it). `auto` turns it on for the CPUs on which UCX turns it on

@@ -11,7 +11,7 @@ preview. Its API may still change, and it is not published on crates.io until th
   `TeamComm::new`) now sends buffers of at most 64 words (`TREE_MAX`) by the binomial tree with epoch-flag
   synchronization (no barriers) and longer ones by the reduce-scatter and all-gather (`allgather_max` = 64, a new
   field). Before, every buffer up to 4096 words went by an all-gather (`P n` words fetched per PE, `P - 1` gets). Every path keeps the
-  left fold in PE order. Measured (deception, 16 PEs per node): LOBPCG on the 7-point Laplacian (n = 368,640,
+  left fold in PE order. Measured (InfiniBand cluster, 16 PEs per node): LOBPCG on the 7-point Laplacian (n = 368,640,
   k = 16) 17.9 -> 10.6 s at 128 PEs and 50.4 -> 14.6 s at 512 PEs on ucx, 16.6 -> 11.2 s and 54.2 -> 25.5 s on
   libfabric. `CommOpts::legacy()` gives the old choice, and `CommOpts::tree()` keeps its old meaning (barrier sync, 4096 switch). A flag
   wait that lasts `DEFAULT_FLAG_TIMEOUT_S` (3600 s) returns `CommError::Runtime` on that PE (a barrier waited for
@@ -21,7 +21,7 @@ preview. Its API may still change, and it is not published on crates.io until th
   all-gather through one leader per host (`2 (N - 1)` inter-host gets per host instead of `2 (P - 1)` per PE), still
   the left fold in PE order. `CommOpts::node_aware` (new, `NodeAware::{Off, On, Auto}`, default `Auto`): with `Auto`
   every such buffer goes by nodes from `NODE_AWARE_HOSTS` (8) hosts on, and with 2-7 hosts only buffers of at most
-  `NODE_AWARE_SMALL` (1152) words (the measured crossover). Measured (deception, 16 PEs per node, the LOBPCG case
+  `NODE_AWARE_SMALL` (1152) words (the measured crossover). Measured (InfiniBand cluster, 16 PEs per node, the LOBPCG case
   above, against the flat reduce-scatter): 14.5 -> 4.0 s at 512 PEs and 41.8 -> 4.9 s at 1024 PEs on ucx, 22.2 ->
   4.6 s and 139 -> 7.6 s on libfabric. `TeamComm::new` exchanges host-name hashes once (one all-reduce of `4 P`
   words) and, on more than one host, allocates `2 (g + 1) 8192` words per PE for `g` PEs per host (2.2 MB at
