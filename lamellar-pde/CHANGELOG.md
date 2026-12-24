@@ -34,3 +34,13 @@ API may still change, and it is not published (`publish = false`).
   `D^{-1/2} A D^{-1/2}` (Hermitian levels with a positive diagonal only; others are refused) or, when the caller
   asserts a real positive spectrum, by power iteration (`ChebyshevBound::Power`). `mg_bench smoother=cheb`, and
   `PDE_MA_SMOOTHER` for `pde-dist ma-scale`.
+- Monge-Ampère (PDE-MA-NEWTON1): `cases::monge_ampere::Spec::new` defaults Newton's relative tolerance to `1e-8`
+  on the 9-point scheme (was `1e-10`; the wide stencil keeps `1e-10`). From `n = 1023` on `1e-10` is below the
+  rounding floor of the 9-point residual and the line search failed; `1e-8` converges up to `n = 4095`. `n = 8191`
+  still needs `Spec::with_rtol(1e-7)` or looser. Results of `pde-dist ma` and of the 9-point cases change at the
+  tolerance level (the error is the discretization error either way). `ChebyshevBound::Power` is documented as the
+  caller-asserted real-spectrum bound for non-Hermitian levels.
+- `pde-dist ma-scale N [RTOL|-] [nine|wide1|wide2]` also runs the wide stencil and prints the final residual. The
+  wide stencil's Newton tolerance stays `1e-10`: measured from `n = 255` to `2047`, `1e-10` and `1e-8` behave alike.
+  From `n = 1023` on, its semismooth Newton reaches the 60-step limit whatever the tolerance; the documentation
+  records the loosest tolerances that converge (`1e-4` at `n = 1023`, `1e-3` at `n = 2047`).
