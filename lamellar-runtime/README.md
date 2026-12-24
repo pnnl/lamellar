@@ -89,7 +89,7 @@ reference implementation for debugging and for measuring what the optimizations 
     - Both are always compiled in (no feature).
 - `rofi_c` - used for multi-PE (multi system, multi-process) distributed development, based on the Rust OpenFabrics Interface Transport Layer (ROFI) (<https://github.com/pnnl/lamellar/tree/master/communication_frameworks/rofi>).
     - Enabled by adding ```features = ["enable-rofi-c"]``` to the lamellar entry in your `Cargo.toml` file. This builds against ROFI's default PMI-1 backend; add the `rofi-pmix` feature to use ROFI's PMIx backend instead (ROFI has no PMI-2 client, so PMI-1/PMIx are the only choices), `rofi-shared` to link ROFI and libfabric as shared libraries, and `rofi-cxi` to build for the CXI (Slingshot) provider. The modifiers each switch ROFI on by themselves and combine freely.
-    - Choosing the ROFI version: the ROFI C library comes from the `rofisys` crate. `rofisys` 0.5.2 on crates.io has the ROFI of lamellar 0.9.1; the fixed ROFI of this branch is not on crates.io yet. Builds inside the repository use it automatically (a `[patch.crates-io]` in `lamellar-runtime/Cargo.toml`, which also points `lamellar-libfabric-sys`, `lamellar-libfabric-src` (the bundled libfabric 2.8.0) and `lamellar-libfabric` at the checkout); in your own application add the `rofisys`, `lamellar-libfabric-sys`, `lamellar-libfabric-src` and `lamellar-libfabric` lines under `[patch.crates-io]` (see "Using your clone from your own application" below). To use a ROFI you built yourself, set `ROFI_DIR` to its install prefix. `cargo tree -i rofisys` shows which one a build uses. Details in the [ROFI and libfabric guide](docs/rofi-and-libfabric.md).
+    - Choosing the ROFI version: the ROFI C library comes from the `rofisys` crate. `rofisys` 0.5.3 on crates.io has the ROFI of lamellar 0.9.2, built against `lamellar-libfabric-sys` 0.2 (the bundled libfabric 2.8.0). Builds inside the repository use the checkout's copies through a `[patch.crates-io]` in `lamellar-runtime/Cargo.toml`; to use a clone from your own application, add the same lines (see "Using your clone from your own application" below). To use a ROFI you built yourself, set `ROFI_DIR` to its install prefix. `cargo tree -i rofisys` shows which one a build uses. Details in the [ROFI and libfabric guide](docs/rofi-and-libfabric.md).
 - `libfabric`, `libfabric-basic`, `libfabric-safe-basic` - used for multi-PE distributed development directly against [libfabric](https://ofiwg.github.io/libfabric/).
     - Enabled by adding ```features = ["enable-libfabric"]``` (or `enable-libfabric-basic`, `enable-libfabric-safe-basic`) to the lamellar entry in your `Cargo.toml` file
     - **Recommended:** `ucx` on InfiniBand/verbs. Of the libfabric-based backends, use `libfabric` over `rofi_c`: it is faster on small one-sided puts/gets, network atomics and collectives, slightly slower on single active-message round trips on 4 nodes (equal within run-to-run variation on 2 nodes), and it is the maintained one (measurements: [Performance: ucx, libfabric and rofi_c](docs/rofi-and-libfabric.md#performance-ucx-libfabric-and-rofi_c-on-infiniband)). CXI/Slingshot is not yet tested with `libfabric` in this release.
@@ -282,13 +282,13 @@ The default features also build PMIx, PRRTE, libevent and hwloc from source. The
 Lamellar is capable of running on single node workstations as well as distributed HPC systems.
 For a workstation, simply copy the following to the dependency section of you Cargo.toml file:
 
-``` lamellar = "0.9.1" ```
+``` lamellar = "0.9.2" ```
 
 If planning to use within a distributed HPC system copy the following to your Cargo.toml file:
 
-```lamellar = { version = "0.9.1", features = ["enable-libfabric"]}``` # you can also use "enable-ucx", "enable-rofi-c" instead/in addition too
+```lamellar = { version = "0.9.2", features = ["enable-libfabric"]}``` # you can also use "enable-ucx", "enable-rofi-c" instead/in addition too
 
-NOTE: on a Slurm cluster you can skip building PRRTE (the slowest of the bundled builds) with ```lamellar = { version = "0.9.1", default-features = false, features = ["srun-launcher", "enable-libfabric"] }``` — jobs are then launched with `srun`. See [Choosing the launcher](#choosing-the-launcher-prterun-or-srun).
+NOTE: on a Slurm cluster you can skip building PRRTE (the slowest of the bundled builds) with ```lamellar = { version = "0.9.2", default-features = false, features = ["srun-launcher", "enable-libfabric"] }``` — jobs are then launched with `srun`. See [Choosing the launcher](#choosing-the-launcher-prterun-or-srun).
 
 NOTE: as of Lamellar 0.6.1 It is no longer necessary to manually install Libfabric, the build process will now try to automatically build libfabric for you.
 If this process fails, it is still possible to pass in a manual libfabric installation via the OFI_DIR envrionment variable.

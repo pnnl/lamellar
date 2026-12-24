@@ -1,6 +1,6 @@
 [package]
 name = "lamellar_main"
-version = "0.1.2"
+version = "0.1.3"
 edition.workspace = true
 rust-version.workspace = true
 authors = ["Ryan D. Friese <ryan.friese@pnnl.gov>"]
@@ -12,7 +12,7 @@ keywords = ["hpc", "runtime", "launcher", "distributed", "prterun"]
 categories = ["asynchronous", "concurrency", "network-programming", "science"]
 
 [dependencies]
-lamellar_main_impl = { version = "0.1.1", path = "../lamellar_main_impl" }
+lamellar_main_impl = { version = "0.1.2", path = "../lamellar_main_impl" }
 hpc_launch = { version = "0.1.1", default-features = false }
 
 [features]

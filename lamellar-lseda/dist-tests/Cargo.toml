@@ -17,7 +17,7 @@ srun = ["lamellar/srun-launcher"]
 lamellar-lseda = { path = "..", features = ["lamellar", "rayon"] }
 lamellar-solvers = { path = "../../lamellar-solvers", default-features = false, features = ["lamellar"] }
 # default features: the vendored prterun launcher and the shmem backend
-lamellar = { version = "0.9.1", path = "../../lamellar-runtime" }
+lamellar = { version = "0.9.2", path = "../../lamellar-runtime" }
 rayon = "1.12.0"
 serde_json = "1"
 

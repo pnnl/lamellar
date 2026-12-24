@@ -24,7 +24,7 @@ lamellar-solvers = { path = "../lamellar-solvers", default-features = false }
 num-complex = { version = "0.4.6", default-features = false, features = ["std"] }
 rayon = { version = "1.12.0", optional = true }
 # The published 0.9.1 API only. In this repository the path is used; when published, the version.
-lamellar = { version = "0.9.1", path = "../lamellar-runtime", default-features = false, optional = true }
+lamellar = { version = "0.9.2", path = "../lamellar-runtime", default-features = false, optional = true }
 
 [workspace]
 resolver = "3"
@@ -49,3 +49,4 @@ lamellar-ucx-sys = { path = "../communication_frameworks/lamellar-ucx-sys" }
 lamellar-libfabric-src = { path = "../communication_frameworks/libfabric-src" }
 lamellar-libfabric = { path = "../communication_frameworks/libfabric" }
 pmi = { path = "../process_management/pmi" }
+hpc_launch_codegen = { path = "../process_management/hpc_launch_codegen" }

@@ -16,7 +16,7 @@ srun = ["lamellar/srun-launcher"]
 [dependencies]
 lamellar-solvers = { path = "..", features = ["lamellar", "modp"] }
 # default features: the vendored prterun launcher and the shmem backend
-lamellar = { version = "0.9.1", path = "../../lamellar-runtime" }
+lamellar = { version = "0.9.2", path = "../../lamellar-runtime" }
 rayon = "1.12.0"
 
 [[bin]]

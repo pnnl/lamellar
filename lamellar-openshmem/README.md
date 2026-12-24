@@ -9,7 +9,7 @@ Tested: on Lamellar 0.9.x (the in-tree runtime), the backends `libfabric` (the p
 `LAMELLAR_THREADS=4`), `ucx` (the same layout), and `shmem` and `shmem-dist-emu` (1 node). The CTest suite and every
 test program pass on all four; see [Testing and benchmarking](#testing-and-benchmarking).
 
-This crate is versioned on its own (not with `lamellar`): version 0.2.1 builds against `lamellar` 0.9.1, the version in
+This crate is versioned on its own (not with `lamellar`): version 0.2.2 builds against `lamellar` 0.9.2, the version in
 `Cargo.toml`. Inside this repository it builds against the in-tree `lamellar-runtime` (a path dependency, with the
 runtime's own `[patch.crates-io]` lines), so its tests exercise the runtime it is checked out with; `ci/local-checks.sh`
 runs them.
