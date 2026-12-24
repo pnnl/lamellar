@@ -20,6 +20,7 @@ use crate::{
         collective::{ReduceOp, RootOrLamellarBuffer, RootSrcOrLamellarBuffer},
     },
 };
+use futures_util::StreamExt;
 use tracing::debug;
 
 /// Panics unless an into-buffer reduce's result buffer holds exactly the `len` reduced elements (BE-COLL5).
@@ -1329,24 +1330,37 @@ pub(crate) async fn do_all_gather_impl<A, T>(
         .skip(2)
         .for_each(|elem| elem.store(0, std::sync::atomic::Ordering::SeqCst)); // initialize sync array to 0
     let mut chk = CollCheck::new(&array, scheduler, &sync_alloc, sync_slice);
-    chk.barrier(&array).await; // ensure all PEs have written the index before starting the gather
+    // Every PE has stored its index (slot 0) before this barrier and leaves its data untouched until the last one, so
+    // one barrier is enough before the loads (LF-COLL2: a second one used to follow here, with nothing between them).
+    chk.barrier(&array).await;
 
-    chk.barrier(&array).await; // ensure all PEs have published their offsets before starting the gather
-
-    for i in 0..num_pes {
+    // LF-COLL2: the loads of all PEs are in flight together, at most `ALL_GATHER_WINDOW` at a time, instead of one PE
+    // after another (a blocking index read and a data load per PE, each a full round trip). `buffered` yields them in
+    // PE order, so the result is written exactly as before.
+    let sync_alloc_ref = &sync_alloc;
+    let array_ref = &array;
+    let mut loads = futures_util::stream::iter((0..num_pes).map(|i| async move {
         // SAFETY: slot 0 (a `usize`) of PE `i`'s sync allocation: `team size + 3` `AtomicUsize`s per PE, allocated with
         // their alignment for this region's team, so it is in range and aligned; `world_pe` maps the team rank to a PE
         // of that allocation. `i` stored its index there before the algorithm's first barrier and does not change it
         // during this call.
         let remote_index: usize =
-            unsafe { sync_alloc.blocking_get(scheduler, array.world_pe(i), 0) };
-        let tmp = ManualCollectiveSource::batch_load(&array, i, num_pes, remote_index, count).await;
-
-        res.write(i * count, &tmp); // copy data from neighbor into correct location in result array
+            unsafe { sync_alloc_ref.get::<usize>(scheduler, None, array_ref.world_pe(i), 0) }.await;
+        ManualCollectiveSource::batch_load(array_ref, i, num_pes, remote_index, count).await
+    }))
+    .buffered(ALL_GATHER_WINDOW);
+    let mut i = 0;
+    while let Some(tmp) = loads.next().await {
+        res.write(i * count, &tmp); // copy data from PE `i` into its place in the result
+        i += 1;
     }
+    drop(loads);
 
     chk.last_barrier(&array).await; // ensure all PEs have received their data before returning
 }
+
+/// LF-COLL2: how many PEs' loads a put/get all-gather keeps in flight at once.
+const ALL_GATHER_WINDOW: usize = 64;
 
 fn round_up_power_of_two(mut val: usize) -> usize {
     if (val == 0) || (val & (val - 1) == 0) {

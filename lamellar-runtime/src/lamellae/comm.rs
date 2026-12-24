@@ -782,6 +782,20 @@ pub(crate) trait CommInfo {
         AtomicDomain::Cpu
     }
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool;
+    /// LF-COLL2: whether a collective this backend has natively (`collective_avail`) should still run as the runtime's
+    /// put/get ("Manual") algorithms, for `len` elements of `T` per PE on a team of `team_pes` PEs. Asked only by the
+    /// memory region and array collectives that can run those algorithms (`RegionCollective`). Default: never.
+    fn collective_prefer_manual<T: 'static>(
+        &self,
+        _op: &CollectiveOpKind,
+        _len: usize,
+        _team_pes: usize,
+    ) -> bool
+    where
+        Self: Sized,
+    {
+        false
+    }
 }
 
 /// OP-REPOST1: the panic of a handle used after its `poll` returned `Ready` (see the module docs, "Each op is posted
