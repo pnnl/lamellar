@@ -1,7 +1,9 @@
 /// Collective latency benchmark: world barrier, sum_all (all-reduce), gather_all (all-gather) and, with COLL_BCAST=1,
 /// broadcast_from_pe on a SharedMemoryRegion<u64>. Reports avg/min/max/p50/p99 per op in microseconds (PE 0 prints).
 /// Results are checked on every PE. Knobs: COLL_MAX_BYTES, COLL_ITERS_MAX, COLL_ITERS (exact iterations per size),
-/// COLL_BCAST=1, COLL_DIGEST=1 (bit digests of f64 all-reduces, to compare two implementations).
+/// COLL_BCAST=1, COLL_DIGEST=1 (bit digests of f64 all-reduces, to compare two implementations), COLL_OPS (a comma list of
+/// barrier, sum_all, gather_all, broadcast: run only those; default all of them, broadcast only with COLL_BCAST=1) and
+/// COLL_SIZES (a comma list of sizes in bytes, multiples of 8; default 8 B times powers of 8 up to COLL_MAX_BYTES).
 use lamellar::memregion::prelude::*;
 use std::time::Instant;
 
@@ -20,7 +22,35 @@ fn main() {
         .and_then(|v| v.parse::<usize>().ok())
         .map(|b| (b / 8).clamp(1, 1 << 17))
         .unwrap_or(1 << 17);
-    let bcast = std::env::var("COLL_BCAST").is_ok_and(|v| v == "1");
+    // LF-COLL3 harness knob: COLL_OPS runs only the named ops (unset: all, as before)
+    let ops = std::env::var("COLL_OPS").ok();
+    let want = |op: &str| {
+        ops.as_deref()
+            .is_none_or(|l| l.split(',').any(|o| o.trim() == op))
+    };
+    let bcast =
+        want("broadcast") && (ops.is_some() || std::env::var("COLL_BCAST").is_ok_and(|v| v == "1"));
+    // LF-COLL3 harness knob: COLL_SIZES lists the sizes in bytes (unset: 8 B times powers of 8 up to COLL_MAX_BYTES)
+    let sizes: Vec<usize> = match std::env::var("COLL_SIZES") {
+        Ok(l) => l
+            .split(',')
+            .map(|b| {
+                let b: usize = b
+                    .trim()
+                    .parse()
+                    .expect("COLL_SIZES: a comma list of byte counts");
+                assert!(
+                    b >= 8 && b.is_multiple_of(8),
+                    "COLL_SIZES: sizes are multiples of 8 bytes"
+                );
+                b / 8
+            })
+            .collect(),
+        Err(_) => std::iter::successors(Some(1usize), |e| Some(e * 8))
+            .take_while(|e| *e <= max_elems)
+            .collect(),
+    };
+    let max_elems = sizes.iter().copied().fold(max_elems, usize::max);
     let mr: SharedMemoryRegion<u64> = world.alloc_shared_mem_region(max_elems * num_pes).block();
 
     let report = |name: &str, bytes: usize, t: &mut Vec<f64>| {
@@ -40,16 +70,17 @@ fn main() {
     };
 
     world.barrier();
-    let mut t = Vec::new();
-    for _ in 0..5000 {
-        let s = Instant::now();
-        world.barrier();
-        t.push(s.elapsed().as_secs_f64() * 1e6);
+    if want("barrier") {
+        let mut t = Vec::new();
+        for _ in 0..5000 {
+            let s = Instant::now();
+            world.barrier();
+            t.push(s.elapsed().as_secs_f64() * 1e6);
+        }
+        report("barrier", 0, &mut t);
     }
-    report("barrier", 0, &mut t);
 
-    let mut elems = 1;
-    while elems <= max_elems {
+    for &elems in &sizes {
         let bytes = elems * 8;
         // A/B harness knob: COLL_ITERS_MAX caps the iterations per size (default: no cap, as before)
         let iters = iters_for(bytes).min(
@@ -63,51 +94,55 @@ fn main() {
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(iters);
-        let mut t = Vec::with_capacity(iters);
-        for it in 0..iters {
-            unsafe {
-                for (i, x) in mr.as_mut_slice()[..elems].iter_mut().enumerate() {
-                    *x = (my_pe + i + it) as u64;
+        if want("sum_all") {
+            let mut t = Vec::with_capacity(iters);
+            for it in 0..iters {
+                unsafe {
+                    for (i, x) in mr.as_mut_slice()[..elems].iter_mut().enumerate() {
+                        *x = (my_pe + i + it) as u64;
+                    }
                 }
-            }
-            let s = Instant::now();
-            let res = unsafe { mr.sum_all(0, elems).block() };
-            t.push(s.elapsed().as_secs_f64() * 1e6);
-            if it == 0 || it + 1 == iters {
-                let base = (num_pes * (num_pes - 1) / 2) as u64;
-                for (i, r) in res.iter().enumerate() {
-                    let exp = base + (num_pes * (i + it)) as u64;
-                    assert_eq!(*r, exp, "sum_all mismatch pe {my_pe} elems {elems} i {i}");
-                }
-            }
-        }
-        report("sum_all", bytes, &mut t);
-
-        let mut t = Vec::with_capacity(iters);
-        for it in 0..iters {
-            unsafe {
-                for (i, x) in mr.as_mut_slice()[..elems].iter_mut().enumerate() {
-                    *x = (my_pe * 1_000_000 + i + it) as u64;
-                }
-            }
-            let s = Instant::now();
-            let res = unsafe { mr.gather_all(0, elems).block() };
-            t.push(s.elapsed().as_secs_f64() * 1e6);
-            if it == 0 || it + 1 == iters {
-                assert_eq!(res.len(), elems * num_pes);
-                for pe in 0..num_pes {
-                    for i in 0..elems {
-                        let exp = (pe * 1_000_000 + i + it) as u64;
-                        assert_eq!(
-                            res[pe * elems + i],
-                            exp,
-                            "gather_all mismatch pe {my_pe} src {pe} i {i}"
-                        );
+                let s = Instant::now();
+                let res = unsafe { mr.sum_all(0, elems).block() };
+                t.push(s.elapsed().as_secs_f64() * 1e6);
+                if it == 0 || it + 1 == iters {
+                    let base = (num_pes * (num_pes - 1) / 2) as u64;
+                    for (i, r) in res.iter().enumerate() {
+                        let exp = base + (num_pes * (i + it)) as u64;
+                        assert_eq!(*r, exp, "sum_all mismatch pe {my_pe} elems {elems} i {i}");
                     }
                 }
             }
+            report("sum_all", bytes, &mut t);
         }
-        report("gather_all", bytes, &mut t);
+
+        if want("gather_all") {
+            let mut t = Vec::with_capacity(iters);
+            for it in 0..iters {
+                unsafe {
+                    for (i, x) in mr.as_mut_slice()[..elems].iter_mut().enumerate() {
+                        *x = (my_pe * 1_000_000 + i + it) as u64;
+                    }
+                }
+                let s = Instant::now();
+                let res = unsafe { mr.gather_all(0, elems).block() };
+                t.push(s.elapsed().as_secs_f64() * 1e6);
+                if it == 0 || it + 1 == iters {
+                    assert_eq!(res.len(), elems * num_pes);
+                    for pe in 0..num_pes {
+                        for i in 0..elems {
+                            let exp = (pe * 1_000_000 + i + it) as u64;
+                            assert_eq!(
+                                res[pe * elems + i],
+                                exp,
+                                "gather_all mismatch pe {my_pe} src {pe} i {i}"
+                            );
+                        }
+                    }
+                }
+            }
+            report("gather_all", bytes, &mut t);
+        }
 
         // LF-COLL2: COLL_BCAST=1 adds `broadcast_from_pe` from PE 0 (off by default, so the default output is unchanged)
         if bcast {
@@ -143,7 +178,6 @@ fn main() {
             }
             report("broadcast", bytes, &mut t);
         }
-        elems *= 8;
     }
     // LF-COLL2: COLL_DIGEST=1 prints an FNV-1a digest of the bits of f64 sum_all/prod_all/max_all results (PE 0, and
     // whether every PE got the same bits), to compare the reduction order of two collective implementations bitwise
