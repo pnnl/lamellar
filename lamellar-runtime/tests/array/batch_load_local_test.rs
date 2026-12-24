@@ -11,7 +11,7 @@
 //!   only remote indices, and local and remote indices alternating, on the UnsafeArray and the ReadOnlyArray;
 //!   and a sweep of sub-arrays whose start and end fall at, before and after PE boundaries (including sub-arrays
 //!   shorter than the number of PEs), each loaded with its own indices and with a remote index at the start and end.
-//! - (LI-07-PERF1, deception) on a larger array, whose batches are split into several tasks: its own indices with one
+//! - (LI-07-PERF1) on a larger array, whose batches are split into several tasks: its own indices with one
 //!   remote index at the end, at the start and in the middle, alternating own and remote indices, only remote
 //!   indices, and own-remote-own, from a `Vec`, a slice and `.await`, and the same on a sub-array.
 //!
