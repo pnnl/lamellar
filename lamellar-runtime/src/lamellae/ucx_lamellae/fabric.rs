@@ -73,6 +73,10 @@ pub(crate) const MAX_SHARDS: usize = 16;
 /// `LAMELLAR_UCX_WORKERS` explicitly.
 const DEFAULT_MAX_WORKERS: usize = 4;
 
+/// The world's registry of sub-allocation UCC teams (`ucc_sub_teams`), shared with those allocations so that the last
+/// handle of one can remove its team.
+type UccSubTeams = Arc<Mutex<Vec<Arc<UccTeam>>>>;
+
 /// One UCX worker plus its endpoints to every PE's matching worker (`endpoints[pe]`).
 #[derive(Clone)]
 pub(crate) struct Shard {
@@ -271,7 +275,7 @@ pub(crate) struct UcxWorld {
     /// The owner of every sub-allocation's UCC team. Allocation handles hold only `Weak` references, so `final_teardown`
     /// destroys every team, and then the UCC context, while the endpoints are still open, even when a handle outlives the
     /// world (UCX-LFBW-TD1).
-    ucc_sub_teams: Mutex<Vec<Arc<UccTeam>>>,
+    ucc_sub_teams: UccSubTeams,
     exchange_buffer: Option<UcxAlloc>,
     barrier: Option<Arc<Mutex<UcxBarrier>>>,
     ucc_world_buffer: Option<Arc<UcxAlloc>>,
@@ -606,7 +610,7 @@ impl UcxWorld {
             remote_keys,
             ucc_context: None,
             ucc_world_team: None,
-            ucc_sub_teams: Mutex::new(Vec::new()),
+            ucc_sub_teams: Arc::new(Mutex::new(Vec::new())),
             exchange_buffer: Some(exchange_buffer),
             barrier: Some(Arc::new(Mutex::new(UcxBarrier::new(
                 num_pes,
@@ -1059,6 +1063,7 @@ impl UcxWorld {
             mem_handles.clone(),
             remote_keys.clone(),
             None,
+            None,
         )?;
         mem_handles.lock().unwrap().push(alloc.clone());
         remote_keys
@@ -1124,7 +1129,8 @@ impl UcxWorld {
             buffer_keys.clone(),
             self.mem_handles.clone(),
             self.remote_keys.clone(),
-            self.ucc_world_team.as_ref().map(Arc::downgrade), // registration is collective over every PE, so the world team serves its collectives too
+            self.ucc_world_team.as_ref().map(Arc::downgrade),
+            None, // registration is collective over every PE, so the world team serves its collectives too
         )?;
         self.mem_handles.lock().unwrap().push(alloc.clone());
         self.remote_keys
@@ -1299,6 +1305,7 @@ impl UcxWorld {
             self.mem_handles.clone(),
             self.remote_keys.clone(),
             self.ucc_world_team.as_ref().map(Arc::downgrade),
+            None,
         )
         .expect("UcxAlloc::new failed");
         self.mem_handles.lock().unwrap().push(alloc.clone());
@@ -1387,6 +1394,7 @@ impl UcxWorld {
                     .push(team);
                 weak
             }),
+            Some(self.ucc_sub_teams.clone()),
         )
         .expect("UcxAlloc::new failed");
         self.mem_handles.lock().unwrap().push(alloc.clone());
@@ -1623,7 +1631,7 @@ impl UcxWorld {
         // before we clear allocations and drop UCX context state.
         self.ucc_world_team.take();
         self.ucc_sub_teams
-            .get_mut()
+            .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
         self.ucc_context.take();
@@ -1892,6 +1900,9 @@ pub(crate) struct UcxAlloc {
     /// Weak: the world owns the team (`ucc_world_team`, `ucc_sub_teams`), so a handle that outlives the world cannot keep
     /// the UCC team and context alive past the UCX teardown (UCX-LFBW-TD1). See [`Self::ucc`].
     ucc_team: Option<Weak<UccTeam>>,
+    /// The world's registry, for a sub-allocation's own team (`None` for the world team): the last handle removes the team
+    /// from it, so the team is destroyed when the allocation is freed, as before the registry existed.
+    ucc_sub_teams: Option<UccSubTeams>,
 }
 
 #[lamellar_prof::prof]
@@ -1925,6 +1936,7 @@ impl Clone for UcxAlloc {
             node_base_offset: self.node_base_offset,
             alloc_table: self.alloc_table.clone(),
             ucc_team: self.ucc_team.clone(),
+            ucc_sub_teams: self.ucc_sub_teams.clone(),
         }
     }
 }
@@ -2058,6 +2070,7 @@ impl UcxAlloc {
         mem_handles: Arc<Mutex<Vec<UcxAlloc>>>,
         remote_keys: Arc<Mutex<Vec<(UcxAlloc, Vec<Option<RemoteAddressInfo>>)>>>,
         ucc_team: Option<Weak<UccTeam>>,
+        ucc_sub_teams: Option<UccSubTeams>,
     ) -> AllocResult<Self> {
         let ref_cnt_offset = data_num_bytes + padding;
         let fabric_ref_cnt_offset = data_num_bytes + padding;
@@ -2086,6 +2099,7 @@ impl UcxAlloc {
             node_base_offset: 0,
             alloc_table: AllocTable::Fabric(mem_handles.clone(), remote_keys.clone()),
             ucc_team,
+            ucc_sub_teams,
         };
 
         unsafe {
@@ -2119,6 +2133,22 @@ impl UcxAlloc {
     /// that outlived the world finds none and fails as it does for an allocation without a team.
     fn ucc(&self) -> Option<Arc<UccTeam>> {
         self.ucc_team.as_ref().and_then(Weak::upgrade)
+    }
+    /// Called by the last handle of an allocation: a sub-allocation's team leaves the world's registry and is destroyed
+    /// (outside the registry's lock). After the world teardown the registry is empty and there is nothing to remove.
+    fn release_ucc_sub_team(&self) {
+        if let (Some(registry), Some(team)) = (&self.ucc_sub_teams, &self.ucc_team) {
+            let removed = {
+                let mut teams = registry
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let i = teams
+                    .iter()
+                    .position(|t| std::ptr::eq(Arc::as_ptr(t), team.as_ptr()));
+                i.map(|i| teams.swap_remove(i))
+            };
+            drop(removed);
+        }
     }
     /// The world PEs the allocation spans, in order: those with a remote key (a sub-team's allocation only has its own
     /// members') and the local PE, which is handled without one.
@@ -2227,6 +2257,7 @@ impl UcxAlloc {
             node_base_offset: self.node_base_offset + offset,
             alloc_table: self.alloc_table.clone(),
             ucc_team: self.ucc_team.clone(),
+            ucc_sub_teams: self.ucc_sub_teams.clone(),
         };
 
         debug!(target: "ucx", "Created UCX sub-allocation: {:?}", alloc);
@@ -2290,6 +2321,7 @@ impl UcxAlloc {
                 remote_keys.clone(),
             ),
             ucc_team: self.ucc_team.clone(),
+            ucc_sub_teams: self.ucc_sub_teams.clone(),
         };
 
         unsafe {
@@ -2365,6 +2397,7 @@ impl UcxAlloc {
                 remote_keys.clone(),
             ),
             ucc_team: self.ucc_team.clone(),
+            ucc_sub_teams: self.ucc_sub_teams.clone(),
         };
 
         debug!(target: "ucx", "Converted UCX alloc to rt-alloc: {:?}", alloc);
@@ -3442,6 +3475,7 @@ impl Drop for UcxAlloc {
                         .lock()
                         .unwrap()
                         .retain(|(a, _)| a.mem.inner.addr != self.mem.inner.addr);
+                    self.release_ucc_sub_team();
                 }
                 if fabric_ref_count == 1 {
                     let mem_handles_count = Arc::strong_count(mem_handles);
@@ -3477,6 +3511,7 @@ impl Drop for UcxAlloc {
                         .lock()
                         .unwrap()
                         .retain(|(a, _)| a.mem.inner.addr != self.mem.inner.addr);
+                    self.release_ucc_sub_team();
                 }
                 // if fabric_ref_count == 1 {
                 //     let mem_handles_count = Arc::strong_count(&mem_handles);
