@@ -414,6 +414,7 @@ LSEDA_THREADS=4 target/release/lseda-umap --knn-from OUT/mnist-compat-knn.npz --
 
 # 16 nodes x 16 PEs, each PE 1 Lamellar thread + 4 rayon threads on 4 cores
 export LAMELLAR_BACKEND=ucx LAMELLAR_THREADS=1 LSEDA_THREADS=4 LAMELLAR_HEAP_MODE=static LAMELLAR_HEAP_SIZE=4G
+export UCX_MEM_EVENTS=no   # needed under srun when the binary is built with ucx (see the runtime README)
 srun -N 16 --ntasks-per-node=16 --cpus-per-task=4 --cpu-bind=cores --mpi=pmi2 \
     target/release/lseda-hdbscan --knn-from DIR/gm1e8-knn.npz --name gm1e8 --out RUNS --permute none --write
 ```
@@ -483,8 +484,10 @@ runtime-lock, deny and deny-advisories (`cargo-deny`; skipped with a message if 
 The distributed tests on 2 nodes × 16 PEs run once per backend:
 
 ```sh
+# UCX_MEM_EVENTS=no: the binaries are built with ucx, and srun does not set it (the built-in launcher does).
+# Without it the libfabric run also fails at start-up.
 for be in ucx libfabric; do
-  LAMELLAR_BACKEND=$be LAMELLAR_THREADS=1 LSEDA_THREADS=4 \
+  UCX_MEM_EVENTS=no LAMELLAR_BACKEND=$be LAMELLAR_THREADS=1 LSEDA_THREADS=4 \
     srun -N 2 --ntasks-per-node=16 --cpus-per-task=4 --cpu-bind=cores --mpi=pmi2 target/release/lseda-dist all
 done
 ```
