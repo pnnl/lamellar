@@ -270,9 +270,9 @@ pub fn check_layout<O: DistOperator + ?Sized, C: Comm + ?Sized, K>(
     agree_entry(comm, Ok(()), op)
 }
 
-/// The first agreement of a collective entry point (rule S3), with the layout check folded in: one all-reduce of
-/// `[flag, lo_0, hi_0, n_0, .., lo_{P-1}, hi_{P-1}, n_{P-1}]` (each PE writes its own slots; every slot has one
-/// nonzero contribution, so the sums are exact). Every PE sees every range and decides identically.
+/// The first agreement of a collective entry point (the crate documentation's collective rules), with the layout
+/// check folded in: one all-reduce of `[flag, lo_0, hi_0, n_0, .., lo_{P-1}, hi_{P-1}, n_{P-1}]` (each PE writes its
+/// own slots; every slot has one nonzero contribution, so the sums are exact). Every PE sees every range and decides identically.
 pub(crate) fn agree_entry<E, K, C: Comm + ?Sized, O: DistOperator + ?Sized>(
     comm: &mut C,
     local: Result<(), SolverError<E, K>>,

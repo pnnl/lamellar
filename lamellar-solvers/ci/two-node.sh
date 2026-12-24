@@ -10,6 +10,10 @@ set -u
 BIN=$1 BE=$2 WORK=$3 TPP=${4:-4}
 mkdir -p "$WORK"
 fail=0
+# the number of subcommands that `all` runs, read from its list in the harness source (one PASS line each)
+ALL_N=$(sed -n '/Some("all") => (/,/\.map(String::from)/p' "$(dirname "$0")/../dist-tests/src/main.rs" |
+  grep -cE '^ *"[a-z0-9-]+",$')
+[ "$ALL_N" -gt 0 ] || { echo "FAIL: cannot read the list of \`all\` from dist-tests/src/main.rs"; exit 1; }
 launch() { # pes pes-per-node args...
   local pes=$1 ppn=$2; shift 2
   LAMELLAR_DEADLOCK_WARNING_TIMEOUT=120 timeout -k 15 900 "$BIN" "$@" -- --nodes 2 --pes "$pes" --pes-per-node "$ppn" \
@@ -23,7 +27,7 @@ for np in 2 4; do
   grep -E '^(PASS|FAIL) ' "$log"
   grep '^DIGEST' "$log" | sort > "$WORK/digests-$BE-np$np.txt"
   passes=$(grep -c '^PASS ' "$log")
-  if [ $rc -ne 0 ] || [ "$passes" -ne 15 ]; then echo "FAIL all np=$np rc=$rc passes=$passes"; fail=1; fi
+  if [ $rc -ne 0 ] || [ "$passes" -ne "$ALL_N" ]; then echo "FAIL all np=$np rc=$rc passes=$passes of $ALL_N"; fail=1; fi
 done
 # kill and resume across processes: an uninterrupted run, a run that exits right after checkpoint 3, a resumed run
 ck="$WORK/ck-$BE-kill"

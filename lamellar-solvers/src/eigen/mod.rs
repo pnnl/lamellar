@@ -311,7 +311,7 @@ pub struct LobpcgOpts {
     /// the restart and checkpoint boundary: every `ckpt_every` iterations the products `AX, BX, AP, BP` are
     /// re-formed from fresh products and the checkpoint callback runs (default 50, at least 1)
     pub ckpt_every: u64,
-    /// experimental (S1-PERF-GRAM1): 11 -> 6 all-reduces per iteration, with different round-off. Each
+    /// experimental: 11 -> 6 all-reduces per iteration, with different round-off. Each
     /// `orth_against` + SVQB pair becomes one all-reduce of `[X^H B Q ; Q^H B Q]` with the Gram corrected to
     /// `Q^H B Q - G^H G`, and for `B = I` the second `pre_orth` pass takes its norms by Pythagoras (an all-reduce
     /// fallback on cancellation). The orthonormality check before the Rayleigh-Ritz stays. Default `false`.

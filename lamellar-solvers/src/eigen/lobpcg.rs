@@ -218,7 +218,7 @@ fn orth_against<S: Scalar, C: Comm + ?Sized, E>(
     Ok(())
 }
 
-/// Fused [`orth_against`] (one pass) and [`svqb`] (S1-PERF-GRAM1, `LobpcgOpts::fused`): one all-reduce of
+/// Fused [`orth_against`] (one pass) and [`svqb`] (`LobpcgOpts::fused`): one all-reduce of
 /// `[X^H B Q ; Q^H B Q]`, then `Q <- Q - X G` and SVQB with the Gram `Q^H B Q - G^H G` of the updated block (exact
 /// in exact arithmetic for a `B`-orthonormal `X`). LOBPCG's `Q = [W | P]` is already `B`-orthogonal to `X` up to
 /// round-off (W by [`pre_orth`], P by construction), so `G` is small and the correction does not cancel; the measured

@@ -1438,7 +1438,7 @@ fn mg(cx: &mut Ctx) -> R {
     Ok(())
 }
 
-/// Coarse-level agglomeration (C4b), distributed: Poisson (FD2) on 31^3 and on 63x31x31 under every decomposition
+/// Coarse-level agglomeration, distributed: Poisson (FD2) on 31^3 and on 63x31x31 under every decomposition
 /// of this PE count, with agglomeration forced early (`min_local` 64, `target_local` 128, so that 8 or more PEs pass
 /// through a sub-team before one PE) and the coarsest grid solved directly. Four red-black V(2,2) cycles: the
 /// gathered iterate equals bitwise that of the serial hierarchy with the same levels (all of them: agglomeration

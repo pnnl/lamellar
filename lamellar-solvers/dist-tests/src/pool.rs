@@ -1,4 +1,4 @@
-//! The drivers' rayon pool, built before the world (RAYON-AFF1).
+//! The drivers' rayon pool, built before the world.
 //!
 //! When other PEs share the node, `LamellarWorldBuilder::build` pins the PE's main thread to one core of the PE's
 //! share, and a thread inherits the CPU mask of the thread that starts it. A rayon pool built after the world would
@@ -44,7 +44,7 @@ pub(crate) fn check(threads: usize) -> Result<(), String> {
         Ok(())
     } else {
         Err(format!(
-            "the global rayon pool has {have} threads, not {threads}: build it before the world (RAYON-AFF1)"
+            "the global rayon pool has {have} threads, not {threads}: build it before the world"
         ))
     }
 }

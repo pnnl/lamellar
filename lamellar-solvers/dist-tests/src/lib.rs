@@ -353,3 +353,9 @@ pub fn max_diff(a: &[c64], b: &[c64]) -> f64 {
         f64::max,
     )
 }
+
+/// The Rust code blocks of the crate README, compiled (and the serial ones run) as doctests of this package, which has
+/// the `lamellar` and `modp` features and a Lamellar launcher.
+#[cfg(doctest)]
+#[doc = include_str!("../../README.md")]
+pub struct ReadmeDoctests;

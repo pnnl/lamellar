@@ -1,4 +1,4 @@
-//! Riemannian L-BFGS on products of Stiefel manifolds (SOLV-S2).
+//! Riemannian L-BFGS on products of Stiefel manifolds.
 //!
 //! Minimise a real function `f` over `M = St(n_1, p_1) x ... x St(n_K, p_K)`, `St(n, p) = {X : X^H X = I}`, over
 //! `f64` or [`c64`](crate::c64), with per-factor metric weights `w_i` (`<X, Y> = sum_i w_i Re tr(X_i^H Y_i)`). The

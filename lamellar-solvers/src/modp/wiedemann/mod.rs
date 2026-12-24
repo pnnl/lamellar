@@ -11,8 +11,9 @@
 //! ```
 //!
 //! with `D1`, `D2` diagonal, every entry (and every switch) uniform from `S = F_p \ {0}`, drawn by the seeded
-//! [`Sampler`] from its global index. The statements relied on (transcribed in the
-//! planning note `LAMELLAR-SOLVERS-MODP-THEOREMS.md`):
+//! [`Sampler`] from its global index. The statements relied on, from Chen, Eberly, Kaltofen, Saunders, Turner and
+//! Villard 2002 (CEKSTV, "Efficient matrix preconditioners for black box linear algebra") and Kaltofen and Villard
+//! 2004 ("On the complexity of computing determinants"):
 //!
 //! 1. `rank (A D2 A^T) = rank A` with probability `>= 1 - r/|S|` (Cauchy-Binet; `D2` repairs isotropy: `[1 2]` over
 //!    F_5 has `A A^T = 0`).

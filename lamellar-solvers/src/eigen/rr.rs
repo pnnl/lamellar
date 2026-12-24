@@ -31,7 +31,7 @@ pub(crate) fn eigh_rep<S: Scalar, E>(
     let m = MatRef::from_slice(d, d, h).map_err(|e| SolverError::Method(EigenFailure::Dense(e)))?;
     let (v, z) = match eigh(m) {
         Ok(r) => r,
-        // Last-resort guard, not expected to fire: since the xSTEQR port with its Jacobi fallback (S4-EIGH2) the S1
+        // Last-resort guard, not expected to fire: since the xSTEQR port with its Jacobi fallback the eigensolver
         // oracle needs no retry (eigh_retries 0 on every case, syn_degkernel_r16k included). A debug build asserts
         // that; a release build retries once on `H + sigma I` (`sigma` the max absolute row sum; the values move by
         // O(u sigma), the accuracy `eigh` gives anyway) and counts it in `EigCounts::eigh_retries`. Deterministic:

@@ -1,8 +1,8 @@
-//! Compressed sparse rows ([`CsrMatrix`]) over small integers or field elements, and (feature `lamellar`) their
-//! row distribution over a team (`dist`).
+//! Compressed sparse rows ([`CsrMatrix`]) over small integers, field elements or floating-point values;
+//! [`CsrOperator`], a floating-point CSR operator for the linear solvers and eigensolvers; and (feature `lamellar`)
+//! their row distribution over a team (`dist`).
 //!
-//! The module is shared with later floating-point solvers; nothing here depends on `modp`. In 0.1 it is compiled
-//! with the `modp` feature.
+//! The module is compiled with every feature set and nothing here depends on `modp`, which uses it.
 
 #![forbid(unsafe_code)]
 

@@ -1,4 +1,4 @@
-//! SOLV-S2 (Riemannian L-BFGS on Stiefel products) on the launched team.
+//! Riemannian L-BFGS on Stiefel products (`optim`) on the launched team.
 //!
 //! ```text
 //! solvers-dist s2 [DIR]                 the team result equals the serial one bitwise (f, counts, x) for several

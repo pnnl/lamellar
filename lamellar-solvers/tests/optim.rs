@@ -1,4 +1,4 @@
-//! SOLV-S2: Riemannian L-BFGS on products of Stiefel manifolds, against synthetic objectives with known optima, over
+//! `optim`: Riemannian L-BFGS on products of Stiefel manifolds, against synthetic objectives with known optima, over
 //! serial and simulated PEs (threads with the `TeamComm` contract, including `Comm::split`).
 
 mod sim;

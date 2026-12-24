@@ -1,6 +1,6 @@
 # cargo-deny configuration of the lamellar-solvers workspace: the runtime's (lamellar-runtime/deny.toml, which the
 # runtime crates' entries below come from) plus this crate. Keep the two in step.
-# cargo-deny policy for the lamellar-runtime workspace (review item S-10).
+# cargo-deny policy for the lamellar-runtime workspace.
 # Run from lamellar-runtime/:  cargo deny --all-features check
 # It checks the committed Cargo.lock against the RustSec advisory database, the licence allow-list,
 # duplicate and wildcard dependencies, and the allowed sources.
@@ -17,7 +17,7 @@ ignore = [
     # (`pastey`) exists. Replacing it is a dependency change, so it needs benchmarks before and after.
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained (archived), not vulnerable; replacement tracked separately" },
     # Unmaintained, no known vulnerability. bincode 2 is the active-message wire format, so changing
-    # it is a protocol decision (and relates to the Darc serde finding CORE-2).
+    # it is a protocol decision (and relates to the serde handling of Darc).
     { id = "RUSTSEC-2025-0141", reason = "bincode is unmaintained, not vulnerable; wire-format change needs a design decision" },
 ]
 
