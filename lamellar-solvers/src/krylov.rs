@@ -274,12 +274,11 @@ pub struct KrylovOpts {
     /// lane order with fused multiply-adds (variant [`KernelVariant::Avx2Fma`]: AVX2 + FMA code, detected at run
     /// time). The results are deterministic (independent of the thread count, `par` and the machine) and at least
     /// as accurate as with `false`, but not bitwise those of `false`. `false` gives the default kernels, bitwise the
-    /// results of the earlier kernels. On a CPU without AVX2 or FMA the same sums run in a portable model
-    /// ([`KernelVariant::LanesFma`]: the same bits, slower, one warning per process). On x86_64 that model calls
-    /// `mul_add` per term (a library call, a software emulation without hardware FMA) and ran 2.5-3.5x slower than
-    /// `false`, so set `false` on an x86 CPU without AVX2 + FMA. The environment variable
-    /// `LAMELLAR_SOLVERS_SIMD` (`off`, `lanes`, `avx2`, `lanes-fma`, `avx2-fma`) overrides this option for every
-    /// solver; see [`kernel_variant`](Self::kernel_variant).
+    /// results of the earlier kernels. On a CPU without AVX2 or FMA, and on targets other than x86_64, `true` falls
+    /// back to `false` (the default kernels, [`KernelVariant::Off`], with their bits and speed; one warning per
+    /// job). The environment variable `LAMELLAR_SOLVERS_SIMD` (`off`, `lanes`, `avx2`, `lanes-fma`, `avx2-fma`)
+    /// overrides this option for every solver; `lanes-fma` selects the portable model of the same sums on any CPU
+    /// (the bits of `avx2-fma`, slower). See [`kernel_variant`](Self::kernel_variant).
     pub simd: bool,
 }
 
@@ -357,7 +356,7 @@ impl KrylovOpts {
         self
     }
     /// The kernels a run with these options uses in this process: `LAMELLAR_SOLVERS_SIMD` when set, else
-    /// [`Self::simd`] (`avx2-fma`, or `lanes-fma` without AVX2 + FMA), else `off`.
+    /// [`Self::simd`] (`avx2-fma`, or `off` without AVX2 + FMA), else `off`.
     pub fn kernel_variant(&self) -> KernelVariant {
         KernelVariant::of(kernels::lanes::resolve(self.simd, true, false))
     }

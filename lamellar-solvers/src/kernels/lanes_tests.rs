@@ -286,6 +286,58 @@ fn selection_by_name() {
     assert!(!a.fma && a.accel == lanes::accel_available(false));
 }
 
+/// The resolution on hosts with and without the CPU features (the check injected): without AVX2 (Krylov: AVX2 and
+/// FMA) `simd = true` gives the default kernels for both solvers; the override wins in every case.
+#[test]
+fn selection_without_cpu_features() {
+    use crate::outcome::KernelVariant;
+    let none: fn(bool) -> bool = |_| false;
+    let avx2_only: fn(bool) -> bool = |fma| !fma;
+    let all: fn(bool) -> bool = |_| true;
+    // Krylov (FMA sums) and GMRES (no-FMA sums) on a host without AVX2: off
+    assert_eq!(lanes::resolve_with(None, true, true, false, none), None);
+    assert_eq!(lanes::resolve_with(None, true, false, false, none), None);
+    assert_eq!(
+        KernelVariant::of(lanes::resolve_with(None, true, true, false, none)),
+        KernelVariant::Off
+    );
+    // AVX2 without FMA: GMRES runs the AVX2 code, Krylov falls back to off
+    assert_eq!(
+        lanes::resolve_with(None, true, true, false, avx2_only),
+        None
+    );
+    assert_eq!(
+        KernelVariant::of(lanes::resolve_with(None, true, false, false, avx2_only)),
+        KernelVariant::Avx2
+    );
+    // a full host
+    assert_eq!(
+        KernelVariant::of(lanes::resolve_with(None, true, true, false, all)),
+        KernelVariant::Avx2Fma
+    );
+    assert_eq!(
+        KernelVariant::of(lanes::resolve_with(None, true, false, false, all)),
+        KernelVariant::Avx2
+    );
+    // `simd = false`: off everywhere
+    assert_eq!(lanes::resolve_with(None, false, true, false, all), None);
+    // the override: the portable models stay reachable on any host, and `off` wins over `simd = true`
+    for host in [none, all] {
+        assert_eq!(
+            lanes::resolve_with(Some(Some(MODEL_FMA)), true, true, false, host),
+            Some(MODEL_FMA)
+        );
+        assert_eq!(
+            lanes::resolve_with(Some(Some(MODEL)), false, false, false, host),
+            Some(MODEL)
+        );
+        assert_eq!(
+            lanes::resolve_with(Some(None), true, true, false, host),
+            None
+        );
+    }
+}
+
 /// The solver options decide unless `LAMELLAR_SOLVERS_SIMD` is set: `simd` false gives the default kernels, true the
 /// requested sums, on AVX2 when the CPU has it; the recorded variant names follow.
 #[test]
@@ -299,10 +351,13 @@ fn selection_by_option() {
     }
     assert_eq!(lanes::resolve(false, true, false), None);
     assert_eq!(lanes::resolve(false, false, false), None);
-    let k = lanes::resolve(true, true, false).unwrap();
-    assert!(k.fma && k.accel == lanes::accel_available(true));
-    let g = lanes::resolve(true, false, false).unwrap();
-    assert!(!g.fma && g.accel == lanes::accel_available(false));
+    // `simd = true` runs the AVX2 code when the CPU has it, else the default kernels
+    let k = lanes::resolve(true, true, false);
+    assert_eq!(k.is_some(), lanes::accel_available(true));
+    assert!(k.is_none_or(|k| k.fma && k.accel));
+    let g = lanes::resolve(true, false, false);
+    assert_eq!(g.is_some(), lanes::accel_available(false));
+    assert!(g.is_none_or(|g| !g.fma && g.accel));
     assert_eq!(KernelVariant::of(None).as_str(), "off");
     assert_eq!(KernelVariant::of(Some(MODEL)).as_str(), "lanes");
     assert_eq!(KernelVariant::of(Some(MODEL_FMA)).as_str(), "lanes-fma");
@@ -316,11 +371,11 @@ fn selection_by_option() {
     }
     let opts = crate::krylov::KrylovOpts::new(30, 1e-10);
     assert!(opts.simd);
-    assert_eq!(opts.kernel_variant(), KernelVariant::of(Some(k)));
+    assert_eq!(opts.kernel_variant(), KernelVariant::of(k));
     assert_eq!(opts.with_simd(false).kernel_variant(), KernelVariant::Off);
     let lin = crate::linear::LinearOpts::default();
     assert!(lin.simd);
-    assert_eq!(lin.gmres_kernel_variant(), KernelVariant::of(Some(g)));
+    assert_eq!(lin.gmres_kernel_variant(), KernelVariant::of(g));
 }
 
 // ------------------------------------------------------------------------------------------------ accuracy study

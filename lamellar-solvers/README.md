@@ -212,29 +212,31 @@ Every local reduction sums chunks of `VCHUNK = 8192` elements in chunk order; `V
 The Krylov propagator (`KrylovOpts::simd`) and GMRES / FGMRES (`LinearOpts::simd`) sum their local dot products
 and norms in a fixed SIMD lane order by default (`simd = true`). The other solvers use the default kernels.
 
-| solver | `simd = true` (default) | without AVX2 (or FMA) | `simd = false` |
+| solver | `simd = true` (default) | `simd = true` without AVX2 (Krylov: AVX2 + FMA), or not x86_64 | `simd = false` |
 |---|---|---|---|
-| Krylov propagator | `avx2-fma`: AVX2 + FMA code | `lanes-fma`: portable model, same bits | `off`: the default kernels |
-| GMRES, FGMRES | `avx2`: AVX2 code, no FMA | `lanes`: portable model, same bits | `off` |
+| Krylov propagator | `avx2-fma`: AVX2 + FMA code | `off`: the default kernels | `off`: the default kernels |
+| GMRES, FGMRES | `avx2`: AVX2 code, no FMA | `off` | `off` |
 
 - Each variant is deterministic: the same bits for any thread count, `par` setting and machine. The portable model
   computes exactly the sums of the AVX2 code, so `lanes` equals `avx2` and `lanes-fma` equals `avx2-fma` bit for
   bit on every architecture.
 - The variants give different bits from `off`. Measured against a double-double reference, they are never less
   accurate, and norms are 5-10x more accurate. `simd = false` reproduces the bits of the earlier kernels.
-- The CPU is checked at run time. If AVX2 (or FMA, for the Krylov propagator) is missing, the portable model runs,
-  with the same results but slower. Rank 0 then prints one warning; `LAMELLAR_SOLVERS_SIMD_WARNING=0` silences it.
-  On x86_64 the FMA model calls `mul_add` once per term, which is a library call (and a software emulation without
-  hardware FMA) unless the build enables the `fma` target feature. Measured end to end, it ran 2.5-3.5x slower than
-  `off`, so for the Krylov propagator on an x86 CPU without AVX2 + FMA set `simd = false`. The no-FMA model
-  (`lanes`, GMRES) ran at most 12% slower than `off`, and faster at some sizes.
+- The CPU is checked at run time. If AVX2 (or FMA, for the Krylov propagator) is missing, or the target is not
+  x86_64, `simd = true` falls back to `simd = false`: the default kernels, with their bits and speed. Rank 0 then
+  prints one warning; `LAMELLAR_SOLVERS_SIMD_WARNING=0` silences it. `stats.kernels` records `off`.
+- The portable models of the lane sums (`lanes`, `lanes-fma`) compute the same bits as the AVX2 code on any CPU, but
+  more slowly. They run only when `LAMELLAR_SOLVERS_SIMD` names them, for example to reproduce the SIMD bits on
+  another machine. On x86_64 the FMA model calls `mul_add` once per term, a library call unless the build enables
+  the `fma` target feature: measured end to end it ran 2.3-2.6x slower than the earlier kernels. The no-FMA model
+  (`lanes`) ran at most 12% slower than `off`, and faster at some sizes.
 - `LAMELLAR_SOLVERS_SIMD` = `off` | `lanes` | `avx2` | `lanes-fma` | `avx2-fma` overrides the options for every
   solver, including those without a `simd` option (for testing). Precedence: the environment variable, then the
   solver's `simd` option, then the default kernels.
 - `stats.kernels` of a Krylov or linear solve records the variant that ran (`KernelVariant`). The dist-tests print
   it as a `CONFIG kernels krylov=... gmres=...` line before their `DIGEST` lines.
 - The AVX2 code is the crate's only `unsafe`: one module, every block with a SAFETY comment. On other
-  architectures only the portable model is compiled.
+  architectures only the portable model is compiled, and `simd = true` means the default kernels.
 
 ## Checkpoints
 

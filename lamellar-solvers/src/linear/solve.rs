@@ -76,10 +76,11 @@ pub struct LinearOpts {
     /// lane order without fused multiply-adds ([`KernelVariant::Avx2`]: AVX2 code, detected at run time).
     /// Deterministic (independent of the thread count, `par` and the machine) and at least as accurate as with
     /// `false`, but not bitwise those of `false`. `false` gives the default kernels, bitwise the results of the
-    /// earlier kernels. On a CPU without AVX2 the same sums run in a portable model ([`KernelVariant::Lanes`]: the
-    /// same bits, slower, one warning per process). CG, COCG and BiCGSTAB ignore it (default kernels). The
-    /// environment variable `LAMELLAR_SOLVERS_SIMD` (`off`, `lanes`, `avx2`, `lanes-fma`, `avx2-fma`) overrides it
-    /// for every solver; see [`gmres_kernel_variant`](Self::gmres_kernel_variant).
+    /// earlier kernels. On a CPU without AVX2, and on targets other than x86_64, `true` falls back to `false` (the
+    /// default kernels, [`KernelVariant::Off`]; one warning per job). CG, COCG and BiCGSTAB ignore it (default
+    /// kernels). The environment variable `LAMELLAR_SOLVERS_SIMD` (`off`, `lanes`, `avx2`, `lanes-fma`, `avx2-fma`)
+    /// overrides it for every solver; `lanes` selects the portable model of the same sums on any CPU (the bits of
+    /// `avx2`, slower). See [`gmres_kernel_variant`](Self::gmres_kernel_variant).
     pub simd: bool,
 }
 
@@ -158,7 +159,7 @@ impl LinearOpts {
         self
     }
     /// The kernels GMRES and FGMRES use with these options in this process: `LAMELLAR_SOLVERS_SIMD` when set, else
-    /// [`Self::simd`] (`avx2`, or `lanes` without AVX2), else `off`. CG, COCG and BiCGSTAB use
+    /// [`Self::simd`] (`avx2`, or `off` without AVX2), else `off`. CG, COCG and BiCGSTAB use
     /// `LAMELLAR_SOLVERS_SIMD` when set, else `off`.
     pub fn gmres_kernel_variant(&self) -> KernelVariant {
         KernelVariant::of(crate::kernels::lanes::resolve(self.simd, false, false))

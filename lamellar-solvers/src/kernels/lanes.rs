@@ -22,7 +22,8 @@
 //! Selection ([`resolve`]): `LAMELLAR_SOLVERS_SIMD`, when set, overrides every solver: `off` (the default kernels),
 //! `lanes` / `avx2` (the no-FMA sums: the AVX2 code when the CPU has it, else the model; same bits), `lanes-fma` /
 //! `avx2-fma` (the FMA sums: AVX2+FMA code or the `mul_add` model; same bits). Unset, each solver's `simd` option
-//! decides: Krylov propagation uses the FMA sums, GMRES the no-FMA sums, the other solvers the default kernels.
+//! decides: Krylov propagation uses the FMA sums, GMRES the no-FMA sums, both on the AVX2 code only (without it,
+//! the default kernels); the other solvers use the default kernels.
 //! Read once per process.
 
 #![forbid(unsafe_code)]
@@ -101,43 +102,46 @@ fn warning_enabled() -> bool {
 }
 
 /// The variant a solver runs with. Precedence: `LAMELLAR_SOLVERS_SIMD` when set, then the solver's `simd` option
-/// (`fma`: the FMA sums, else the no-FMA sums), then the default kernels (`None`). A requested AVX2 variant on a CPU
-/// without AVX2 (or FMA, for the FMA sums) runs the safe model of the same sums: the same bits, slower. The first
-/// such fallback in the process prints one warning on stderr when `announce` (rank 0 of the solver's team), unless
-/// `LAMELLAR_SOLVERS_SIMD_WARNING=0`.
+/// (`fma`: the FMA sums, else the no-FMA sums, both on the AVX2 code), then the default kernels (`None`). A CPU
+/// without AVX2 (or without FMA, for the FMA sums), and every target other than x86_64, runs the default kernels
+/// for `simd = true`: the bits of `simd = false`, at its speed (the portable model of the lane sums is slower). The
+/// first such fallback in the process prints one warning on stderr when `announce` (rank 0 of the solver's team),
+/// unless `LAMELLAR_SOLVERS_SIMD_WARNING=0`. The portable models stay reachable through `LAMELLAR_SOLVERS_SIMD`
+/// (`lanes`, `lanes-fma`).
 pub(crate) fn resolve(simd: bool, fma: bool, announce: bool) -> Option<Sel> {
-    let (sel, wanted_accel) = match env_override() {
-        Some(o) => {
-            let named = std::env::var("LAMELLAR_SOLVERS_SIMD").unwrap_or_default();
-            (o, named.trim().starts_with("avx2"))
-        }
-        None if simd => (
-            Some(Sel {
-                fma,
-                accel: accel_available(fma),
-            }),
-            true,
-        ),
-        None => (None, false),
-    };
-    if let Some(s) = sel
-        && wanted_accel
-        && !s.accel
-        && announce
-        && warning_enabled()
-    {
+    resolve_with(env_override(), simd, fma, announce, accel_available)
+}
+
+/// [`resolve`] with the override and the CPU feature check given (`accel(fma)`: whether the AVX2 code, with FMA when
+/// `fma`, can run), so that tests can stand in for any host.
+pub(crate) fn resolve_with(
+    env: Option<Option<Sel>>,
+    simd: bool,
+    fma: bool,
+    announce: bool,
+    accel: impl Fn(bool) -> bool,
+) -> Option<Sel> {
+    if let Some(o) = env {
+        return o;
+    }
+    if !simd {
+        return None;
+    }
+    if accel(fma) {
+        return Some(Sel { fma, accel: true });
+    }
+    if announce && warning_enabled() {
         static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
-            let need = if s.fma { "AVX2 and FMA" } else { "AVX2" };
+            let need = if fma { "AVX2 and FMA" } else { "AVX2" };
             eprintln!(
-                "[LAMELLAR-SOLVERS WARNING] SIMD kernels requested but this CPU lacks {need}: using the portable \
-                 kernels (same results, slower). The portable FMA sums (Krylov) call `mul_add` per term and run \
-                 several times slower than the default kernels: set `simd` false in the solver options \
-                 (`KrylovOpts::with_simd(false)`) on such a CPU. Set LAMELLAR_SOLVERS_SIMD_WARNING=0 to silence this warning."
+                "[LAMELLAR-SOLVERS WARNING] SIMD kernels requested (simd = true) but this CPU lacks {need}: using \
+                 the non-SIMD kernels (simd = false), with their results and speed. Set \
+                 LAMELLAR_SOLVERS_SIMD_WARNING=0 to silence this warning."
             );
         }
     }
-    sel
+    None
 }
 
 /// `acc + a b`, fused or not.

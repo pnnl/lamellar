@@ -774,7 +774,11 @@ fn simd_option_same_steps_within_rounding() {
     assert_eq!(sb.stats.kernels, off.kernel_variant());
     if std::env::var_os("LAMELLAR_SOLVERS_SIMD").is_none() {
         assert_eq!(sb.stats.kernels, KernelVariant::Off);
-        assert_ne!(sa.stats.kernels, KernelVariant::Off);
+        // avx2-fma on a CPU with AVX2 + FMA, else the default kernels
+        assert!(matches!(
+            sa.stats.kernels,
+            KernelVariant::Avx2Fma | KernelVariant::Off
+        ));
     }
     assert_eq!(sa.stats.counts.steps.len(), sb.stats.counts.steps.len());
     assert_eq!(sa.stats.counts.matvecs, sb.stats.counts.matvecs);

@@ -60,12 +60,14 @@ impl<C, K> Start<C, K> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum KernelVariant {
-    /// The default kernels: every chunk summed in element order (`simd = false`; the bits of the releases before).
+    /// The default kernels: every chunk summed in element order (`simd = false`, and `simd = true` on a CPU without
+    /// the AVX2 code; the bits of the earlier kernels).
     #[default]
     Off,
-    /// Fixed SIMD lane order, multiply then add, portable model (a CPU without AVX2).
+    /// Fixed SIMD lane order, multiply then add, portable model (only by `LAMELLAR_SOLVERS_SIMD=lanes`).
     Lanes,
-    /// Fixed SIMD lane order, fused multiply-adds, portable model (`mul_add`; a CPU without AVX2 or FMA).
+    /// Fixed SIMD lane order, fused multiply-adds, portable model (`mul_add`; only by
+    /// `LAMELLAR_SOLVERS_SIMD=lanes-fma`).
     LanesFma,
     /// Fixed SIMD lane order, multiply then add, AVX2 code.
     Avx2,
