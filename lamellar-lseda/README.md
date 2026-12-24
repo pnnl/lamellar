@@ -1,7 +1,16 @@
 # lamellar-lseda: large-scale exploratory data analysis on Lamellar
 
-**Experimental in Lamellar 0.9.x.** The crate ships as an example. Its API is not stable and may change in any
-release.
+**Experimental.** Published on crates.io as 0.1 with Lamellar 0.9.2. Its API is not stable yet and may change in
+0.2.
+
+```toml
+[dependencies]
+lamellar-lseda = { version = "0.1", features = ["lamellar"] }
+lamellar = { version = "0.9.2", features = ["enable-ucx"] }
+```
+
+The application picks Lamellar's backend and launcher features; without `lamellar` the crate builds its local
+kernels only.
 
 lamellar-lseda computes a UMAP layout and an HDBSCAN clustering from a k-nearest-neighbour (kNN) graph. The rows of
 the graph are distributed over the processing elements (PEs) of a [Lamellar](https://github.com/pnnl/lamellar) team.

@@ -1,8 +1,7 @@
 # lamellar-solvers
 
-> **Experimental.** This crate ships with the Lamellar 0.9.x repository and release tag as an experimental preview.
-> Its API may still change, and it is not published on crates.io; the first crates.io release waits until the API is
-> final. The examples and the distributed harness ship with it.
+> **Experimental.** Published on crates.io as 0.1 with Lamellar 0.9.2. Its API may still change in 0.2. The examples
+> ship with the crate; the distributed test harness is in the repository.
 
 Distributed numerical solvers built on [Lamellar](https://github.com/pnnl/lamellar): Krylov propagators, linear and
 nonlinear solvers, block eigensolvers, tall-skinny QR and SVD, Riemannian optimisation, time integrators, and exact
@@ -400,11 +399,10 @@ The iterative method took 6.31 s at `N = 10^4`, `b = 8` (divide and conquer: 0.3
 ```toml
 [dependencies]
 lamellar-solvers = { version = "0.1", features = ["lamellar"] }
-lamellar = { version = "0.9.1", features = ["enable-ucx"] }
+lamellar = { version = "0.9.2", features = ["enable-ucx"] }
 ```
 
-Inside the Lamellar repository, depend on it by path (`lamellar-solvers = { path = "../lamellar-solvers", ... }`)
-until it is published.
+Inside the Lamellar repository, depend on it by path (`lamellar-solvers = { path = "../lamellar-solvers", ... }`).
 
 | Feature | Default | What |
 |---|---|---|

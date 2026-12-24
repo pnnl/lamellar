@@ -3,13 +3,13 @@ name = "lamellar-lseda"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-publish = false
 description = "Experimental: large-scale exploratory data analysis on Lamellar: distributed UMAP (fuzzy simplicial set, symmetrization, layout) and HDBSCAN on a kNN graph"
 readme = "README.md"
 repository = "https://github.com/pnnl/lamellar"
 license-file = "LICENSE"
 keywords = ["hpc", "umap", "distributed", "pgas", "embedding"]
 categories = ["science", "algorithms"]
+include = ["/src/**/*", "/examples/**/*", "/README.md", "/CHANGELOG.md", "/LICENSE", "/DISCLAIMER"]
 
 [features]
 default = ["rayon"]
@@ -21,11 +21,11 @@ rayon = ["dep:rayon"]
 lamellar = ["dep:lamellar", "lamellar-solvers/lamellar"]
 
 [dependencies]
-lamellar-solvers = { path = "../lamellar-solvers", default-features = false }
+lamellar-solvers = { version = "0.1.0", path = "../lamellar-solvers", default-features = false }
 rayon = { version = "1.12.0", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "=0.10.9"
+sha2 = "0.10.9"
 # The published 0.9.1 API only. In this repository the path is used; when published, the version.
 lamellar = { version = "0.9.1", path = "../lamellar-runtime", default-features = false, optional = true }
 

@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-**Experimental.** lamellar-solvers ships with the Lamellar 0.9.x repository and release tag as an experimental
-preview. Its API may still change, and it is not published on crates.io until the API is final.
+**Experimental.** lamellar-solvers 0.1 is published on crates.io with Lamellar 0.9.2 as an experimental preview. Its
+API may still change in 0.2.
 
 ### Rayon pool affinity (RAYON-AFF1)
 
