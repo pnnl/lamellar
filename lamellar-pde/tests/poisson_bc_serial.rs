@@ -1,4 +1,4 @@
-//! Non-homogeneous Dirichlet data through the affine split (DC-6), serial, and the per-point `Variable` stencil.
+//! Non-homogeneous Dirichlet data through the affine split, serial, and the per-point `Variable` stencil.
 //!
 //! - Manufactured Poisson `-Δu = f` on `[0, 1]^2` with `u = exp(x + y/2) + sin(2x) cos(y)` (nonzero boundary data):
 //!   the discrete solution of `-A u = f + b_g` (`A` the linear part, `b_g` the boundary contribution) converges at

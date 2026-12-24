@@ -1,7 +1,7 @@
 //! [`RankOperator`]: the preconditioned square operator of the rank route, serial or distributed, and the
 //! generalised butterfly network of CEKSTV 2002 Thm 6.2.
 //!
-//! # The network (CEKSTV 2002 §6.1, eq. (4)-(6); convention of THEOREMS (e))
+//! # The network (CEKSTV 2002 §6.1, eq. (4)-(6))
 //!
 //! Write `m = n_1 + ... + n_p`, `n_k = 2^{l_k}`, `l_1 < ... < l_p` (the binary digits of `m`). Block `k` occupies
 //! `[S_{k-1}, S_k)` (smallest first). The network applies, in order:
@@ -18,8 +18,8 @@
 //! `Bf^T` applies the stages in reverse order with the transposed switch `(x, y) -> (x + y, a (x + y) + y)`.
 //!
 //! Distributed: every stage pairs a contiguous range with a translate of it, so the partners of a PE's range are a
-//! few contiguous runs. A stage whose pairs cross a PE boundary is one publish / get / release round (scheme S1 of
-//! the butterfly cost study, on the SpMV layout, no AMs); other stages are local.
+//! few contiguous runs. A stage whose pairs cross a PE boundary is one publish / get / release round (on the SpMV
+//! layout, no AMs); other stages are local.
 
 use super::{DistOperator, ModpOperator, Preconditioner, STREAM_BF, STREAM_D1, STREAM_D2};
 use crate::modp::field::{PrimeField, Sampler};
@@ -510,9 +510,10 @@ impl RankOperatorOpts {
     }
 }
 
-/// The preconditioned square operator whose generator gives `rank(A)` (design §5.2), serial ([`RankOperator::serial`])
-/// or over a distributed product (`RankOperator::new`, feature `lamellar`). For an `m x n` matrix with `m <= n` the
-/// operator has size `m` (else the roles of `A` and `A^T` swap; no padding):
+/// The preconditioned square operator whose generator gives `rank(A)` (see the [`wiedemann`](crate::modp::wiedemann)
+/// module docs), serial ([`RankOperator::serial`]) or over a distributed product (`RankOperator::new`, feature
+/// `lamellar`). For an `m x n` matrix with `m <= n` the operator has size `m` (else the roles of `A` and `A^T` swap; no
+/// padding):
 ///
 /// ```text
 /// Diagonal (default):  B = D1 A D2 A^T

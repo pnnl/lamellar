@@ -2,7 +2,7 @@
 //! `p < 2^63`, Montgomery form) and [`Mersenne61`] (`p = 2^61 - 1`, special form), with lazy-reduction accumulators,
 //! a deterministic primality test, seeded prime choice and a layout-independent [`Sampler`].
 //!
-//! # Lazy reduction (corrected bounds, design review M1)
+//! # Lazy reduction
 //!
 //! Each field has two accumulators of different scales, which must never be mixed in one `Acc`:
 //!
@@ -178,7 +178,7 @@ pub trait PrimeField: Copy + Send + Sync + fmt::Debug + sealed::Sealed + 'static
     /// Products per product accumulator, for this `p` (at least 1).
     fn lazy_terms(&self) -> u64;
     /// Small-coefficient terms per accumulator, given the largest `|c|` that will be added (callers pass the
-    /// matrix's actual maximum, review M13). At least 1.
+    /// matrix's actual maximum, not the type's range). At least 1.
     fn lazy_terms_small(&self, max_abs_c: u32) -> u64;
 }
 
@@ -570,7 +570,7 @@ fn powmod(mut a: u64, mut e: u64, n: u64) -> u64 {
 }
 
 /// The Miller-Rabin bases: the first 12 primes, a proven deterministic set for every `n < 2^64` (Sorenson and
-/// Webster 2017; review M14). Part of the documented contract.
+/// Webster 2017). Part of the documented contract.
 pub const MR_BASES: [u64; 12] = [2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37];
 
 /// Deterministic Miller-Rabin for all `u64` with the bases [`MR_BASES`].
@@ -653,7 +653,7 @@ pub fn seeded_prime(seed: u64, k: u64, lo: u64, hi: u64) -> Result<u64, FieldErr
 }
 
 /// Counter-based, layout-independent pseudo-random field elements: the value depends only on
-/// `(seed, stream, i, j)`, never on PE, thread or call order (§6 of the design). Rejection sampling, so values are
+/// `(seed, stream, i, j)`, never on PE, thread or call order. Rejection sampling, so values are
 /// uniform.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Sampler {

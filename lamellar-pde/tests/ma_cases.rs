@@ -5,8 +5,8 @@
 //! - The Eguchi-Hanson closed form satisfies `det D²φ = e^{ξ_1 + ξ_2}` (fourth-order finite differences of the
 //!   potential, relative 1e-7); an oracle file is parsed and checked against it.
 //! - `ExpRhs { λ = 1 }`: the continuation from `t = 0` reaches `t = 1` with an error within twice the `Smooth` one.
-//! - The S2 rule: `Degenerate` and `Singular` are refused on the 9-point scheme with `eps = 0` and accepted with
-//!   `eps = 1e-2` (the error is reported).
+//! - The rough-case rule: `Degenerate` and `Singular` are refused on the 9-point scheme with `eps = 0` and accepted
+//!   with `eps = 1e-2` (the error is reported).
 //! - Wide stencil (`BlockIlu0`): `Smooth` error decreases from `w = 1` to `w = 2`; `Degenerate` and `Singular`
 //!   converge with `w = 2` at n = 31 and the errors are reported (bounds 2e-2 and 1e-1, loose until checked
 //!   against Froese-Oberman's tables).
@@ -134,7 +134,7 @@ fn exp_rhs_continuation() {
 }
 
 #[test]
-fn s2_rule() {
+fn rough_case_rule() {
     for e in [Exact::Degenerate, Exact::Singular] {
         assert!(CaseProblem::serial(&Spec::new(15, e, MaScheme::NinePoint)).is_err());
         let (err, _) = solve(&Spec::new(31, e, MaScheme::NinePoint).with_eps(1e-2));

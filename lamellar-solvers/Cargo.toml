@@ -3,11 +3,11 @@ name = "lamellar-solvers"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
-description = "Experimental: Generic distributed numerical solvers on Lamellar: Krylov (Lanczos) propagation of exp(-iHt) and exp(-At), a symmetric tridiagonal eigensolver, fixed-order reductions, halo exchange and checkpoint/restart of block-distributed vectors"
+description = "Experimental: Generic distributed numerical solvers on Lamellar: Krylov (Lanczos) propagation, linear, nonlinear and block eigen solvers, time integrators, tall-skinny QR, Riemannian L-BFGS and exact linear algebra mod p, with fixed-order reductions, halo exchange and checkpoint/restart"
 readme = "README.md"
 repository = "https://github.com/pnnl/lamellar"
 license-file = "LICENSE"
-keywords = ["hpc", "krylov", "lanczos", "distributed", "pgas"]
+keywords = ["hpc", "linear-solvers", "eigensolver", "distributed", "pgas"]
 categories = ["science", "mathematics"]
 include = ["/src/**/*", "/examples/**/*", "/tests/**/*", "/docs/**/*", "/README.md", "/CHANGELOG.md", "/LICENSE", "/DISCLAIMER"]
 

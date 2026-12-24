@@ -146,6 +146,14 @@ impl CommInfo for LibfabricComm {
     fn collective_avail<T: 'static>(&self, op: CollectiveOpKind) -> bool {
         self.ofi.collective_avail::<T>(op)
     }
+    fn collective_prefer_manual<T: 'static>(
+        &self,
+        op: &CollectiveOpKind,
+        len: usize,
+        team_pes: usize,
+    ) -> bool {
+        super::fabric::collective_prefer_manual::<T>(op, len, team_pes)
+    }
 }
 
 impl Drop for LibfabricComm {

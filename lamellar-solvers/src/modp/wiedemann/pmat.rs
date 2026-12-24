@@ -1,8 +1,8 @@
 //! Dense polynomial matrices over `F_p` and their exact products: schoolbook (lazy accumulation), Karatsuba, and
 //! the NTT (three primes and CRT, or one transform mod `p` when `p` is NTT-friendly). Every path gives the same
-//! residues (exact arithmetic); the thresholds only choose the path (design note §3).
+//! residues (exact arithmetic); the thresholds only choose the path.
 //!
-//! # The NTT product and its memory (design note §8)
+//! # The NTT product and its memory
 //!
 //! `C = A B` (`A: r x K`, `B: K x c`) restricted to the coefficients `lo .. hi` is computed one block of `w` output
 //! columns at a time. Per prime, the `r K` transforms of `A` are formed once and kept; per block, the `K w`
@@ -24,11 +24,11 @@
 use super::ntt::{self, CrtField, Plan};
 use crate::modp::field::PrimeField;
 
-/// Schoolbook below this shorter-input length, Karatsuba from it (measured on one 64-core node, 20 Dec 2026, design
-/// §8.1: Karatsuba gains at most ~25% over the lazy schoolbook, from about 192 coefficients).
+/// Schoolbook below this shorter-input length, Karatsuba from it (measured on one 64-core node, 20 Dec 2026:
+/// Karatsuba gains at most ~25% over the lazy schoolbook, from about 192 coefficients).
 pub(crate) const KARA_FROM: usize = 160;
 /// The default NTT threshold (`BmMethod::DivideAndConquer { ntt_from: 0 }`), by inner dimension `K` of the product
-/// (measured, design §8.1): the NTT wins from about 96 coefficients at `K = 64` (`b = 32`) and from about 512 at
+/// (measured on one 64-core node): the NTT wins from about 96 coefficients at `K = 64` (`b = 32`) and from about 512 at
 /// `K = 16` (`b = 8`).
 pub(crate) fn ntt_from_default(k_inner: usize) -> usize {
     if k_inner >= 48 {
@@ -49,7 +49,7 @@ const BLOCK_TARGET: usize = 16;
 
 /// Products whose unblocked NTT temporaries stay below this, or below half of what is held around them, are not
 /// blocked (`w = c`): blocks add parallel sections (each a wake-up of the pool), and such products do not set the
-/// peak (the top-level ones do, design §8).
+/// peak (the top-level ones do).
 const SMALL_PRODUCT: usize = 64 << 20;
 
 /// Points per pointwise task (a multiple of 8).
@@ -525,7 +525,7 @@ pub(crate) struct NttShape {
     pub(crate) peak: usize,
 }
 
-/// The modelled bytes of an NTT product's temporaries, apart from its output (design §8): `(fixed, per output
+/// The modelled bytes of an NTT product's temporaries, apart from its output: `(fixed, per output
 /// column of a block)`.
 #[allow(clippy::too_many_arguments)]
 fn ntt_mem(

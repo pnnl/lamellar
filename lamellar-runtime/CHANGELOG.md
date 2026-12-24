@@ -14,11 +14,21 @@ error. This section lists the changes since 0.9.1.
 The fixes were tested on a 32-node InfiniBand cluster (2 to 18 nodes at 16 PEs x 4 threads per node) and, for
 start-up, teardown and AM latency, at 512 and 1024 PEs on a larger production cluster.
 
-The repository and release tag also carry two experimental crates, `lamellar-solvers` and `lamellar-pde`, each with
-its own CHANGELOG. They are not published on crates.io until their APIs are final.
+The repository and release tag also carry three experimental crates, each with its own CHANGELOG: `lamellar-solvers`
+and `lamellar-lseda`, published on crates.io as 0.1.0 (their APIs may still change in 0.2), and `lamellar-pde`, which
+stays in the repository only until its API is final.
 
 ### Fixed
 
+- **UCX: an allocation handle that owned its worker freed the worker before its remote keys.** When an allocation
+  handle was the last owner of its UCX worker, the worker was destroyed before the handle's remote keys, and
+  `ucp_rkey_destroy` then wrote into the freed worker's memory pool. `UcxAlloc` and `UcxBasicAlloc` now drop their
+  remote keys first.
+- **UCX: an allocation handle that outlived the world deferred the UCC context teardown past the endpoint close.**
+  Allocation handles held the UCC team, and through it the UCC context, whose out-of-band all-gather uses the
+  endpoints. Handles now hold a weak reference to the team: the world owns every team, a freed sub-allocation
+  destroys its own team as before, and the teardown destroys what is left, then the context, while the endpoints are
+  still open.
 - **UCX start-up hang with `LAMELLAR_UCX_STARTUP_TIMING` under PMI-1/PMI-2.** With timing on, only PE 0 asked for
   the node count, which is a collective under PMI-1 and PMI-2. That put PE 0 two PMI fences behind the other PEs, so
   start-up hung at every size under `srun --mpi=pmi2`. Every PE now makes the call (EP-START1).
@@ -329,6 +339,8 @@ All of these still work as before and are to be removed in 0.10.
 
 ### Added
 
+- **`RuntimeWarning::LiveAllocsAtUcxTeardown`.** Reports UCX allocation handles that are still alive at the UCX
+  teardown. It never panics; `LAMELLAR_TEAM_DROP_WARNING=0` silences it.
 - **`LAMELLAR_UCC_OOB` modes.** `ring` (the default), `root` (the old gather through the team's first PE) and `pmi`
   (through the PMI key-value store; world-sized teams only, other teams use `root`) (UCX-OOB1).
 - **A clear abort for failed UCX operations.** After a transport error (for example "Transport retry count
@@ -393,6 +405,26 @@ All of these still work as before and are to be removed in 0.10.
   - *Coherence.* It is unchanged: both paths use the owner's CPU atomics, and no NIC atomics are used.
   - *Turning it off.* `LAMELLAR_ATOMIC_ARRAY_DIRECT=off` disables the direct path.
   - *Unchanged.* Batch operations, generic (lock-based) atomic arrays and sub-team arrays (PERF-ATOM2).
+- **libfabric collectives no longer grow linearly with the PE count.** libfabric's collective provider runs every
+  all-gather as a ring of `P - 1` dependent steps and every broadcast as a scatter followed by that ring, and its
+  all-reduce sends the whole buffer in every round. Memory region and array collectives on the libfabric backend now
+  choose by operation and size:
+  - small all-gathers (up to 4 KiB in all, 2 KiB on teams under 16 PEs) run as one bitwise-OR all-reduce over the
+    zero-padded result, `log2 P` rounds, with the same bits;
+  - larger all-gathers, every broadcast, and all-reduces from 16 KiB per PE (not in-place ones) run as the runtime's
+    own put/get algorithms. The all-reduce keeps the provider's recursive-doubling order, so float results
+    are the same bits;
+  - the put/get all-gather now issues its loads together instead of one PE after another (on every backend that uses
+    it).
+
+  At 2 nodes x 16 PEs: `gather_all` 8 B 141 -> 33 µs, `broadcast` 152 -> 41 µs, `sum_all` 32 KiB 633 -> 160 µs,
+  `gather_all` 32 KiB 2.4 -> 1.3 ms. `LAMELLAR_LIBFABRIC_COLL_MANUAL=none` restores the provider's algorithms, and a
+  list (for example `allgather,broadcast`) forces the put/get algorithm for those collectives. Two behaviour changes
+  for the collectives that now take the put/get path: a blocking one no longer also waits for this PE's earlier puts
+  and gets, as the libfabric provider path did in its default `fence` mode (`wait_all` is the documented fence); and
+  dropping one part-way through (polled, then dropped before it completes) is the put/get path's documented error
+  (H-14): later collectives on that array or region panic, where the provider path tolerated it (LF-COLL2).
+
 - **libfabric active-message latency no longer grows with the PE count.** Every allocation and sub-allocation used
   to copy a per-PE table of remote regions, several times per message: about 1 µs per PE per round trip. They now
   share one table. A single-target 8 B AM now takes about 25 µs at 2 to 64 PEs on 2 nodes (before: 29 µs at 2 PEs,
@@ -413,10 +445,14 @@ All of these still work as before and are to be removed in 0.10.
   through pooled staging blocks of at most `LAMELLAR_RDMA_STAGING_MAX` bytes, two in flight, each copied out as soon as
   its piece completes. A large get from this PE or a same-node PE is a plain copy. `get_buffer` over a range on several
   PEs builds its result once, at its final size: for a 512 MiB result at 2 nodes x 1 PE, peak memory fell from 1022 MiB
-  to 512 MiB (LI-14).
-- **Local `batch_load` is about 2.5x faster.** On an `UnsafeArray` or `ReadOnlyArray`, when every index is local, the
-  values are copied directly instead of going through active messages to the calling PE: 100k indices take about
-  0.4 ms instead of 1.0 ms (LI-07).
+  to 512 MiB. `LAMELLAR_RDMA_STAGING_PIECE`, `LAMELLAR_RDMA_STAGING_WINDOW` and
+  `LAMELLAR_RDMA_STAGING_MIN_PIECES` (or `LamellarWorldBuilder::with_rdma_staging_pieces`) tune the piece size and the
+  pieces in flight; the defaults are unchanged (LI-14, LI14-PIECE1).
+- **`batch_load` reads local elements directly.** On an `UnsafeArray` or `ReadOnlyArray`, the leading run of indices
+  stored on the calling PE is copied straight from the local data, after a vectorized per-distribution locality
+  check, and only the rest of the batch goes through active messages. 100k local indices take about 0.1 ms instead of
+  1.0-1.3 ms. With one remote index at the end they take about 0.16 ms instead of 1.0-1.3 ms. Batches that start with a
+  remote index are unchanged (LI-07, LI-07-PERF1, LI07-COMBINE1).
 - **Darc state waits send finished counts only when there are some.** `wait_on_state` no longer swaps every PE's
   count and clones the team Darc on every spin; no measurable change in the Darc benchmarks (P4, DARC-REVIEW1).
 - **Reductions on atomic arrays are about 24x faster.** `sum`, `prod`, `max`, `min` and the bit reductions on
@@ -445,15 +481,16 @@ All of these still work as before and are to be removed in 0.10.
 
 ### Known issues
 
+- **An object that outlives the world keeps the program from exiting.** An array, Darc, memory region or team that
+  outlives the world (in a `static`, leaked, or held by a thread that is not joined) keeps the world team alive, and
+  the program hangs at exit. Drop distributed objects before the world; see the README section "Shutdown: drop
+  distributed objects before the world". To be fixed in 0.10.
 - The `libfabric-basic` and `libfabric-safe-basic` backends still copy the per-PE region table, so their AM latency
   still grows with the PE count. They are to be consolidated into the main libfabric backend (LF-CONSOL1).
 - Under PMI-1/PMI-2, a failed key-value put skips its fence, and the topology queries ignore that error. Such a
   failure would leave that PE's fences out of step with the others (PMI-FENCE-DESYNC1).
 - On the `ucx-basic` backend, a flush that completes with an error is still reported as success (F4). The `ucx`
   backend is fixed.
-- A local `batch_load` that ends with one remote index checks every index before it falls back to the active-message
-  path, so 100k local indices plus a final remote one take 31-40% longer than before. An early remote index is not
-  affected (LI-07-PERF1, under review).
 - One PE per core (64 PEs x 1 thread per node) is untested and not recommended. Use about 16 PEs x 4 threads per
   node (PE-LAYOUT2).
 - Inside this repository, the runtime builds the `pmi`, ROFI, libfabric and UCX sys crates from the checkout

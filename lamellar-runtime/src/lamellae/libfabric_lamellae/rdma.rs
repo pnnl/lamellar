@@ -469,10 +469,6 @@ impl<T: Remote> Future for LibfabricGetFuture<T> {
     }
 }
 
-/// LI-14: how many staging blocks one piecewise get keeps in flight. Two lets the copy out of one piece overlap the
-/// transfer of the next.
-const PIECE_WINDOW: usize = 2;
-
 /// One in-flight piece of a [`StagedPieces`] get: elements `start..start + len` of the destination.
 struct Piece {
     start: usize,
@@ -485,14 +481,17 @@ struct Piece {
 
 /// LI-14: a get into an unregistered destination too big for one pooled staging block. Before, such a get was staged
 /// in one exact-size block of the runtime heap (as big as the destination). Now it goes through pooled blocks of at
-/// most `LAMELLAR_RDMA_STAGING_MAX` bytes, at most [`PIECE_WINDOW`] in flight, each copied into the destination once
-/// its get has completed and then reused for the next piece. The provider still never sees the caller's buffer.
+/// most `LAMELLAR_RDMA_STAGING_PIECE` bytes (default `LAMELLAR_RDMA_STAGING_MAX`), at most `window`
+/// (`LAMELLAR_RDMA_STAGING_WINDOW`, default 2) in flight, each copied into the destination once its get has completed
+/// and then reused for the next piece. The provider still never sees the caller's buffer.
 ///
 /// The destination is passed to every call (it is owned by the future, which may move); it must be the same
 /// `len` elements each time.
 pub(super) struct StagedPieces {
     len: usize,
     piece: usize,
+    /// Pieces in flight at most (LI14-PIECE1).
+    window: usize,
     /// The get is a CPU copy (this PE or a same-node peer): one piece straight into the destination, no block.
     local: bool,
     /// Elements issued so far (pieces are issued in order).
@@ -504,18 +503,20 @@ pub(super) struct StagedPieces {
 }
 
 impl StagedPieces {
-    fn new(len: usize, piece: usize, local: bool) -> Self {
+    fn new(len: usize, piece: usize, window: usize, local: bool) -> Self {
+        let window = if local { 1 } else { window.max(1) };
         StagedPieces {
             len,
             piece: if local { len } else { piece },
+            window,
             local,
             issued: 0,
-            in_flight: std::collections::VecDeque::with_capacity(PIECE_WINDOW),
+            in_flight: std::collections::VecDeque::with_capacity(window),
             free: Vec::new(),
         }
     }
 
-    /// Issue pieces until [`PIECE_WINDOW`] are in flight or everything is issued.
+    /// Issue pieces until `window` are in flight or everything is issued.
     ///
     /// # Safety
     /// As [`LibfabricAlloc::inner_get_ticketed`] for the whole get: `pe`/`offset`/`self.len` lie in `alloc`, and `dst`
@@ -528,7 +529,7 @@ impl StagedPieces {
         dst: &mut [MaybeUninit<T>],
     ) {
         debug_assert_eq!(dst.len(), self.len);
-        while self.in_flight.len() < PIECE_WINDOW && self.issued < self.len {
+        while self.in_flight.len() < self.window && self.issued < self.len {
             let start = self.issued;
             let len = self.piece.min(self.len - start);
             let staging = if self.local {
@@ -670,9 +671,9 @@ fn staged_pieces<T>(
     offset: usize,
     len: usize,
 ) -> Option<StagedPieces> {
-    let piece = alloc.ofi.staging_piece_elems::<T>(len)?;
+    let (piece, window) = alloc.ofi.staging_piece_plan::<T>(len)?;
     let local = alloc.get_is_local_copy(pe, offset * std::mem::size_of::<T>());
-    Some(StagedPieces::new(len, piece, local))
+    Some(StagedPieces::new(len, piece, window, local))
 }
 
 /// View an initialised destination as `MaybeUninit`, for [`StagedPieces`], which only writes whole `T`s into it.

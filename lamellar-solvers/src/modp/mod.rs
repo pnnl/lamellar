@@ -49,7 +49,7 @@
 //! The distributed form builds a `dist::DistSpmv` over a `sparse::dist::DistCsr`, wraps it in
 //! `wiedemann::RankOperator::new`, and passes a `comm::TeamComm`; see the README and the `dist-tests` package.
 //!
-//! # Exactness and determinism contract (design §6)
+//! # Exactness and determinism contract
 //!
 //! Mod-p results are exact. They are **bitwise identical** across rayon thread counts and `par`, PE counts and
 //! layouts (every random choice is drawn by [`field::Sampler`] from global indices; elimination ties are broken by
@@ -68,7 +68,7 @@
 //! values are canonical `u64` residues in `0..p`, carried with their prime or tied to a field. Convert with
 //! [`field::PrimeField::to_canonical_slice`] and [`field::PrimeField::from_canonical_slice`].
 //!
-//! # Monte Carlo and Las Vegas (design §7)
+//! # Monte Carlo and Las Vegas
 //!
 //! A Wiedemann rank after a **full-length** run is a lower bound on `rank_p(A)` for every seed (Kaltofen-Villard
 //! 2004, Thm 2.12; machine-checked in Lean as `block_wiedemann_rank_le`), and equals it with probability at least
@@ -76,7 +76,7 @@
 //! {...}". With early termination (opt-in) it is heuristic and can exceed the true rank by up to `b`. "Proven" is
 //! reserved for verified elimination and kernel certificates ([`cert`]).
 //!
-//! # The collective rule (design §4.9)
+//! # The collective rule
 //!
 //! Every collective here (`sparse::dist::DistCsr::from_local_rows`, `from_global`, `repartition`, `balanced_layout`,
 //! `redistribute_block`, `dist::DistSpmv` `new` / `apply` / `apply_t`, `wiedemann::RankOperator::new`,

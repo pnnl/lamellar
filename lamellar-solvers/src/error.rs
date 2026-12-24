@@ -246,9 +246,10 @@ impl<E, K> From<LayoutError> for SolverError<E, K> {
     }
 }
 
-/// **Collective** error agreement (rule S3 of the crate documentation), one implementation for both families: one
-/// all-reduce of an error flag; the PE that failed returns its error, the others `Remote`. `skip` (for an operator
-/// whose error type is `Infallible`, where every PE succeeds) returns the local result without communicating.
+/// **Collective** error agreement (the crate documentation's collective rules), one implementation for both
+/// families: one all-reduce of an error flag; the PE that failed returns its error, the others `Remote`. `skip` (for
+/// an operator whose error type is `Infallible`, where every PE succeeds) returns the local result without
+/// communicating.
 pub(crate) fn agree<T, E, K, C: Comm + ?Sized>(
     comm: &mut C,
     res: Result<T, SolverError<E, K>>,

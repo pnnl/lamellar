@@ -703,15 +703,10 @@ pub fn run<C: Comm>(comm: &mut C, args: &[String]) -> R<()> {
         .get(3)
         .cloned()
         .unwrap_or_else(|| "tsqr,edge,physics".into());
-    let threads: usize = std::env::var("S4_RAYON_THREADS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
-    // the global pool (the communicator is not Send, so `install` on a local pool is not an option)
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build_global()
-        .map_err(e2s)?;
+    // the global pool, built by `main` before the world (the communicator is not Send, so `install` on a local pool is
+    // not an option)
+    let threads = crate::pool::threads("S4_RAYON_THREADS");
+    crate::pool::check(threads)?;
     let (me, np) = (comm.rank(), comm.size());
     let mut dr = Driver::new(&root, me, np);
     let method = args.get(4).map(String::as_str).unwrap_or("tsqr");

@@ -120,6 +120,12 @@ pub enum ChebyshevBound {
     /// positive spectrum whose largest eigenvalue is the dominant one (for example `A = C S` with `C` a positive
     /// diagonal and `S` Hermitian positive definite, as for a non-divergence operator `a(x) Δ`); nothing checks
     /// it. Power iteration converges slowly, so its estimate is low; [`Chebyshev::upper`] is the margin.
+    ///
+    /// This is the caller-asserted real-spectrum bound for non-Hermitian levels, kept for operators such as the
+    /// 9-point Monge-Ampère Jacobian (`a(x) : D²`, not symmetric), where it gave the fewest GMRES iterations (11
+    /// against 13 for red-black and 15 for damped Jacobi at `n = 1023`, 32 PEs) but no shorter solve, since that
+    /// hierarchy is rebuilt every Newton step and the estimate with it. If the assertion is wrong (complex or
+    /// negative eigenvalues of `D^{-1} A`), the smoother can diverge; nothing detects it.
     Power,
 }
 

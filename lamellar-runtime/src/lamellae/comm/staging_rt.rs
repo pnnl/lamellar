@@ -22,6 +22,11 @@ const SLAB_BYTES: usize = 4 << 20;
 const FORCED_SLAB_BYTES: usize = 4 << 20;
 /// Pooled blocks go up to this size unless `LAMELLAR_RDMA_STAGING_MAX` says otherwise.
 const DEFAULT_MAX_BYTES: usize = 16 << 20;
+/// LI14-PIECE1: pieces in flight per piecewise get unless `LAMELLAR_RDMA_STAGING_WINDOW` says otherwise. Two lets the
+/// copy out of one piece overlap the transfer of the next.
+const DEFAULT_PIECE_WINDOW: usize = 2;
+/// LI14-PIECE1: `LAMELLAR_RDMA_STAGING_MIN_PIECES` never shrinks a piece below this.
+const MIN_SCALED_PIECE: usize = 1 << 20;
 
 /// Allocates `len` bytes of the backend's runtime heap: the start address and the handle that keeps it allocated.
 pub(crate) type RtGrow<H> = dyn Fn(usize, usize) -> Option<(usize, H)> + Send + Sync;
@@ -113,10 +118,26 @@ impl<H: Send + Sync + 'static> StagingBacking for RtSlabBacking<H> {
 
 type Pool<H> = StagingPool<RtSlabBacking<H>>;
 
+/// LI14-PIECE1: the piece for a buffer of `bytes` bytes: `piece` (at least 1), or, when that gives fewer than
+/// `min_pieces` pieces, the power of two that gives at least `min_pieces`, but never below [`MIN_SCALED_PIECE`] (or
+/// above `piece`).
+fn scaled_piece(piece: usize, min_pieces: usize, bytes: usize) -> usize {
+    let piece = piece.max(1);
+    if min_pieces <= 1 || bytes.div_ceil(piece) >= min_pieces {
+        return piece;
+    }
+    let scaled = bytes.div_ceil(min_pieces).next_power_of_two();
+    piece.min(scaled.max(MIN_SCALED_PIECE))
+}
+
 /// A backend's staging memory: the shared pool plus the exact-size fallback for what the pool does not take.
 pub(crate) struct RtStagingPool<H: Send + Sync + 'static> {
     enabled: bool,
     max_bytes: usize,
+    /// LI14-PIECE1: see [`Self::piece_plan`].
+    piece_bytes: usize,
+    piece_window: usize,
+    min_pieces: usize,
     pool: Arc<Pool<H>>,
     /// Exact-size runtime-heap allocation (for what the pool does not take): same arguments as [`RtGrow`].
     direct: Box<RtGrow<H>>,
@@ -132,6 +153,7 @@ impl<H: Send + Sync + 'static> RtStagingPool<H> {
         let cfg = crate::config();
         let enabled = cfg.rdma_staging.unwrap_or(true);
         let max_bytes = cfg.rdma_staging_max.unwrap_or(DEFAULT_MAX_BYTES);
+        let (piece, window) = crate::env_var::rdma_staging_pieces();
         let backing = RtSlabBacking {
             // The slabs come out of the runtime heap, and these backends used to stage out of all of it: cap at half.
             cap: cfg
@@ -150,6 +172,9 @@ impl<H: Send + Sync + 'static> RtStagingPool<H> {
         RtStagingPool {
             enabled,
             max_bytes,
+            piece_bytes: piece.unwrap_or(max_bytes).clamp(1, max_bytes.max(1)),
+            piece_window: window.unwrap_or(DEFAULT_PIECE_WINDOW).max(1),
+            min_pieces: cfg.rdma_staging_min_pieces.unwrap_or(1).max(1),
             // Every size is staged by default: the provider must never register the caller's buffer itself.
             pool: StagingPool::new(
                 name,
@@ -211,6 +236,17 @@ impl<H: Send + Sync + 'static> RtStagingPool<H> {
     /// is off. A larger unregistered buffer can be staged in pieces of at most this size.
     pub(crate) fn max_pooled_bytes(&self) -> Option<usize> {
         self.enabled.then_some(self.max_bytes)
+    }
+
+    /// LI14-PIECE1: how a buffer of `bytes` bytes, larger than [`Self::max_pooled_bytes`], is staged in pieces: the
+    /// largest piece in bytes and how many pieces are in flight at once. The piece is `LAMELLAR_RDMA_STAGING_PIECE`
+    /// (default: the pool's largest block), shrunk in powers of two (not below 1 MiB) when
+    /// `LAMELLAR_RDMA_STAGING_MIN_PIECES` asks for more pieces than that gives.
+    pub(crate) fn piece_plan(&self, bytes: usize) -> (usize, usize) {
+        (
+            scaled_piece(self.piece_bytes, self.min_pieces, bytes),
+            self.piece_window,
+        )
     }
 
     /// How many operations fell back to the caller's buffer because no block could be had.
@@ -289,5 +325,30 @@ impl<H: Send + Sync + 'static> RtStaging<H> {
                 self.bytes / std::mem::size_of::<T>(),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MIN_SCALED_PIECE, scaled_piece};
+
+    const MI: usize = 1 << 20;
+
+    #[test]
+    fn scaled_piece_defaults_and_min_pieces() {
+        // off (min_pieces 0 or 1): always the configured piece, as LI-14 did
+        assert_eq!(scaled_piece(16 * MI, 1, 64 * MI), 16 * MI);
+        assert_eq!(scaled_piece(16 * MI, 0, 17 * MI), 16 * MI);
+        // already enough pieces
+        assert_eq!(scaled_piece(16 * MI, 4, 64 * MI), 16 * MI);
+        assert_eq!(scaled_piece(16 * MI, 4, 65 * MI), 16 * MI);
+        // shrunk to a power of two that gives at least min_pieces
+        assert_eq!(scaled_piece(16 * MI, 4, 32 * MI), 8 * MI);
+        assert_eq!(scaled_piece(16 * MI, 4, 17 * MI), 8 * MI);
+        assert_eq!(scaled_piece(16 * MI, 8, 32 * MI), 4 * MI);
+        // never below the floor, never above the configured piece
+        assert_eq!(scaled_piece(16 * MI, 64, 17 * MI), MIN_SCALED_PIECE);
+        assert_eq!(scaled_piece(4096, 4, 64 * MI), 4096);
+        assert_eq!(scaled_piece(0, 1, 100), 1);
     }
 }

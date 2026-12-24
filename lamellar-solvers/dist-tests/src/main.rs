@@ -3,11 +3,11 @@
 //! backends and processes.
 //!
 //! ```text
-//! solvers-dist [all | fold | tree | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
+//! solvers-dist [all | fold | tree | node | agree | layout | xx | heat | parts | fail | empty | ckpt-inproc DIR
 //!               | ckpt DIR full|die:K|resume | ckpt-reuse DIR ROUNDS | modp-spmv | modp-wiedemann | modp-fail | modp-ckpt DIR | modp-kill DIR full|run|resume
 //!               | s1-oracle ROOT OUT auto|chfsi|lobpcg|lanczos [standard|pencil|all|IDS] | s1-bench chfsi|lobpcg|lanczos NX NY NZ K [REPS] [TOL]
 //!               | s4-oracle ROOT OUT case|even [GROUPS] [tsqr|tall_svd] | s4-bench weak|strong ROWS N r|c REPS [factors|inplace]
-//!               | s2 [DIR] | s2-ckpt-rate DIR GB | s2-oracle CASES OUT | allreduce-bench [WORDS,..] [ITERS]]
+//!               | s2 [DIR] | s2-ckpt-rate DIR GB | s2-oracle CASES OUT | lseda | allreduce-bench [WORDS,..] [ITERS]]
 //!               -- <launcher options, e.g. --pes 4 --lamellae shmem>
 //! ```
 
@@ -37,7 +37,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
+mod lseda_tests;
 mod modp_tests;
+mod pool;
 mod s1_bench;
 mod s1_io;
 mod s1_oracle;
@@ -874,6 +876,7 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
             .ok_or("needs a directory".into())
     };
     match cmd {
+        "lseda" => lseda_tests::run(&cx.team, &mut cx.comm),
         "fold" => fold(cx),
         "tree" => tree(cx),
         "node" => node(cx),
@@ -940,8 +943,8 @@ fn run(cx: &mut Ctx, cmd: &str, rest: &[String]) -> R {
     }
 }
 
-/// The communicator options of the harness: the default, or `SOLVERS_COMM=legacy` (the default before
-/// S1-PERF-GRAM1), then (experiments) `SOLVERS_COMM_TREE_MAX` words by the tree with `SOLVERS_COMM_TREE_SYNC=barrier`
+/// The communicator options of the harness: the default, or `SOLVERS_COMM=legacy` (the earlier
+/// all-gather default), then (experiments) `SOLVERS_COMM_TREE_MAX` words by the tree with `SOLVERS_COMM_TREE_SYNC=barrier`
 /// or `flag`, the all-gather / reduce-scatter switch at `SOLVERS_COMM_ALLGATHER_MAX` words, and the node-aware
 /// reduce-scatter with `SOLVERS_COMM_NODE=1`, each only if set.
 fn comm_opts_from_env() -> CommOpts {
@@ -974,10 +977,10 @@ fn comm_opts_from_env() -> CommOpts {
     o
 }
 
-/// S1-PERF-GRAM1 micro-benchmark: `allreduce-bench [WORDS,..] [ITERS]`. For each communicator (`default`: the
+/// The all-reduce micro-benchmark: `allreduce-bench [WORDS,..] [ITERS]`. For each communicator (`default`: the
 /// harness communicator; `node`: the default with [`NodeAware::On`]; `node-bar`: the same with team barriers
 /// ([`TreeSync::Barrier`]) instead of epoch flags; `flat`: the default with [`NodeAware::Off`];
-/// `gather`: [`CommOpts::legacy`], the default before S1-PERF-GRAM1) and each size, `ITERS` timed f64 all-reduces after 10 untimed ones; one `ARBENCH` line each (mean
+/// `gather`: [`CommOpts::legacy`], the earlier all-gather default) and each size, `ITERS` timed f64 all-reduces after 10 untimed ones; one `ARBENCH` line each (mean
 /// microseconds per call over the PEs and the max over the PEs of the per-PE mean; the per-PE median and 90th
 /// percentile of the calls, mean and max over the PEs; the longest call; with the comm profile on, the mean split
 /// into waiting for the other PEs and the rest). Also the team barrier alone.
@@ -1026,7 +1029,7 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
         );
     }
     // the harness communicator, the node path forced on, the flat reduce-scatter (the default without the node
-    // path) and the default before S1-PERF-GRAM1
+    // path) and the earlier all-gather default
     let variants: [(&str, Option<CommOpts>); 5] = [
         ("default", None),
         (
@@ -1110,6 +1113,11 @@ fn allreduce_bench(cx: &mut Ctx, rest: &[String]) -> R {
 #[lamellar::main]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).take_while(|a| a != "--").collect();
+    // before the world, which pins the main thread to one core (see `pool`)
+    if let Err(e) = pool::build_before_world(args.first().map(String::as_str)) {
+        eprintln!("{e}");
+        std::process::exit(2);
+    }
     let world: LamellarWorld = lamellar::LamellarWorldBuilder::new().build();
     let team = world.team();
     let (me, np) = (world.my_pe(), world.num_pes());
@@ -1140,6 +1148,7 @@ fn main() {
                 "modp-fail",
                 "modp-ckpt",
                 "s2",
+                "lseda",
             ]
             .map(String::from)
             .to_vec(),

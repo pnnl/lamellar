@@ -546,7 +546,8 @@ impl<S: Scalar> StiefelProduct<S> {
 
     // ------------------------------------------------------------------------------------------- manifold ops
 
-    /// **Collective.** The weighted inner product `sum_i w_i Re tr(x_i^H y_i)` (exact slots, §8).
+    /// **Collective.** The weighted inner product `sum_i w_i Re tr(x_i^H y_i)` (fixed-order slots, independent of the
+    /// layout).
     pub fn inner<C: Comm + ?Sized>(
         &self,
         comm: &mut C,
@@ -838,7 +839,7 @@ impl<S: Scalar> StiefelProduct<S> {
         Ok(())
     }
 
-    /// **Collective.** The per-factor curve data of the line through `x` along `xi` (§3.2): `S = xi^H xi`; Polar:
+    /// **Collective.** The per-factor curve data of the line through `x` along `xi`: `S = xi^H xi`; Polar:
     /// `S = U diag(s) U^H` (eigh, `s` clipped at 0), `a <- x U`, `xi <- xi U`. Qr: `a` unused.
     pub(crate) fn curve_setup<C: Comm + ?Sized>(
         &self,
@@ -915,7 +916,7 @@ pub(crate) enum CurveFactor<S> {
     Qr { sg: Vec<S> },
 }
 
-/// A retraction curve `R(t) = (A + t B) M_t` per factor (§3.2 of the design): Polar `A = x U`, `B = xi U`,
+/// A retraction curve `R(t) = (A + t B) M_t` per factor: Polar `A = x U`, `B = xi U`,
 /// `M_t = diag((1 + t^2 s)^{-1/2}) U^H`; Qr `A = x`, `B = xi`, `M_t = T_t^{-1}` with `T_t^H T_t = I + t^2 xi^H xi`.
 pub struct Curve<'a, S> {
     pub(crate) m: &'a StiefelProduct<S>,
@@ -983,7 +984,7 @@ impl<S: Scalar> Curve<'_, S> {
     }
 
     /// **Collective.** `phi'(t) = sum_i Re tr(G_i^H R_i'(t))` (the **unweighted** pairing with the Euclidean gradient
-    /// `g_e` at `R(t)`), by the exact formulas of §5.2: two Grams per factor.
+    /// `g_e` at `R(t)`), by exact formulas: two Grams per factor.
     pub(crate) fn dphi<C: Comm + ?Sized>(
         &self,
         comm: &mut C,
@@ -1252,7 +1253,7 @@ impl<S: Scalar> StiefelProduct<S> {
     }
 
     /// Checkpoint identity entries (keys `s2_*`): the scalar, every factor (rows, cols, weight bits, pieces),
-    /// [`SLOT_ROWS`] and the GEMM kernel identifier. The owner map is not part of the identity (§8: a checkpoint
+    /// [`SLOT_ROWS`] and the GEMM kernel identifier. The owner map is not part of the identity (a checkpoint
     /// continues bitwise under another owner map).
     pub fn identity_entries(&self) -> Vec<(String, String)> {
         let f: Vec<String> = self

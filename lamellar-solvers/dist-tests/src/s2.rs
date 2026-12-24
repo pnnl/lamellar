@@ -1,4 +1,4 @@
-//! SOLV-S2 (Riemannian L-BFGS on Stiefel products) on the launched team.
+//! Riemannian L-BFGS on Stiefel products (`optim`) on the launched team.
 //!
 //! ```text
 //! solvers-dist s2 [DIR]                 the team result equals the serial one bitwise (f, counts, x) for several
@@ -35,17 +35,12 @@ fn e2s<E: std::fmt::Display>(e: E) -> String {
 }
 
 fn threads() -> usize {
-    std::env::var("S2_RAYON_THREADS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1)
+    crate::pool::threads("S2_RAYON_THREADS")
 }
 
-/// The global rayon pool (once per process).
-fn pool() {
-    let _ = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads())
-        .build_global();
+/// The global rayon pool has `S2_RAYON_THREADS` threads (`main` builds it before the world).
+fn pool() -> R<()> {
+    crate::pool::check(threads())
 }
 
 fn obj<S: Scalar>(fs: &[Factor], seed: u64) -> Synth<S> {
@@ -298,7 +293,7 @@ fn split_check<C: Comm>(comm: &mut C) -> R<()> {
 
 /// `s2 [DIR]`: the digests (equal on every PE count, backend and thread count).
 pub fn run<C: Comm>(comm: &mut C, rest: &[String]) -> R<Vec<(String, u64)>> {
-    pool();
+    pool()?;
     split_check(comm)?;
     let mut out = Vec::new();
     let armijo = LbfgsOpts::new(1e-7, 1500).with_memory(5);
@@ -405,7 +400,7 @@ fn max_f64<C: Comm>(comm: &mut C, v: f64) -> R<f64> {
 /// `s2-ckpt-rate DIR GB`: x-only checkpoints (c64, `2 np` factors of 4 columns, one piece each) written after each of
 /// three iterations, without and with verification; prints the rate of each write (bytes / slowest PE).
 pub fn ckpt_rate<C: Comm>(comm: &mut C, rest: &[String]) -> R<()> {
-    pool();
+    pool()?;
     let dir = PathBuf::from(rest.first().ok_or("needs a directory")?);
     let gb: f64 = rest
         .get(1)
@@ -486,7 +481,7 @@ pub fn ckpt_rate<C: Comm>(comm: &mut C, rest: &[String]) -> R<()> {
 /// precision, value_noise, status}}}`; a case FAILs if it does not reach `gtol` (a noise-floor or gradient-floor stop
 /// above `gtol` included) or misses a known optimum by more than `f_tol` (default `1e-10 max(1, |f*|)`).
 pub fn oracle<C: Comm>(comm: &mut C, rest: &[String]) -> R<()> {
-    pool();
+    pool()?;
     let cases = read_json(Path::new(rest.first().ok_or("needs the cases file")?))?;
     let outp = PathBuf::from(rest.get(1).ok_or("needs the results path")?);
     let mut results = Vec::new();

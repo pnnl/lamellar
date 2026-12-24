@@ -1,6 +1,6 @@
 //! Entropy kernels on small Hermitian matrices (local, `f64` results, natural logarithm).
 //!
-//! Conventions (the S4 convention, stated once):
+//! Conventions (stated once):
 //!
 //! - **Entropy:** `S = -sum lambda ln lambda` over `lambda > 0`, after clipping negative eigenvalues to 0 (`0 ln 0 =
 //!   0`); no renormalisation.

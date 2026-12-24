@@ -1,5 +1,5 @@
 //! Thick-restart Lanczos (Wu and Simon 2000) with full reorthogonalisation done twice (`Reorth::Full2`), locking
-//! and deflation restarts: the single-vector baseline for standard Hermitian problems (S1 §6.3, §2 Q5).
+//! and deflation restarts: the single-vector baseline for standard Hermitian problems.
 //!
 //! # The method
 //!
@@ -14,7 +14,7 @@
 //!   theta_nev - tol`; until then the thick restarts continue), the method restarts from a fresh seeded vector
 //!   orthogonal to the locked ones. It stops after `deflation_restarts` consecutive fresh starts that lock nothing
 //!   below `theta_nev`. This is a heuristic: a degenerate eigenvalue with more copies than the fresh starts can
-//!   find is a known failure mode of the baseline (S1 §2 Q5); `max_iters` reached while fresh starts still find
+//!   find is a known failure mode of the baseline; `max_iters` reached while fresh starts still find
 //!   pairs is `BlockTooSmall { block: 1 }`.
 //! - **Result.** The `nev` smallest locked pairs, verified with fresh products (`NotConverged` above the tolerance).
 //!

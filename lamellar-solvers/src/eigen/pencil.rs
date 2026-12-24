@@ -32,7 +32,8 @@ type RedErr = SolverError<Infallible, EigenFailure>;
 /// The most entries of `B` gathered to every PE.
 const MAX_B_ENTRIES: u64 = 1 << 27;
 
-/// The rank threshold constant (S4's `C_EIG`).
+/// The rank threshold constant: eigenvalues of a block of `B` at most `C_EIG d u max|lambda|` count as zero (the
+/// default `c_eig` of the entropy kernels).
 const C_EIG: f64 = 10.0;
 
 /// The block reduction of a Hermitian positive semidefinite, block-diagonal `B`. Replicated on every PE: the
@@ -41,7 +42,7 @@ const C_EIG: f64 = 10.0;
 /// # The reduction
 ///
 /// `B` is block diagonal on a partition of the rows into blocks (the connected components of `B`'s graph, or a
-/// caller's block map). Per block `beta`, `B_beta = W Lambda W^H` (S4's `eigh`, on every PE, so every PE holds the
+/// caller's block map). Per block `beta`, `B_beta = W Lambda W^H` (the dense `eigh`, on every PE, so every PE holds the
 /// same bits); the kept columns are `lambda > 10 d u max|lambda|` and `T_beta = W_kept Lambda_kept^{-1/2}`, the
 /// dropped ones `N_beta` span `ker B_beta`. `T = blockdiag(T_beta)` maps the reduced space onto `range(B)` with
 /// `T^H B T = I`, and `M = T^H A T` is a standard Hermitian problem of dimension `rank B`.
@@ -99,7 +100,7 @@ impl<S> std::fmt::Debug for BlockReduction<S> {
     }
 }
 
-/// Zero-padded all-reduce gathers (S4's transport A): every PE contributes its slice at `off`.
+/// Zero-padded all-reduce gathers (a sum all-reduce of a zero buffer): every PE contributes its slice at `off`.
 fn gather_u64<C: Comm + ?Sized>(
     comm: &mut C,
     mine: &[u64],
@@ -781,12 +782,12 @@ impl<S: Scalar> BlockReduction<S> {
     }
 }
 
-/// The block-Jacobi preconditioner of LOBPCG: the exact inverse of the diagonal blocks of `A + delta B` (S1 §2
-/// Q4), on blocks of this PE's rows. **Local** (no communication): a block that straddles PEs is cut at the PE
-/// boundary, so the preconditioner (still fixed, Hermitian positive definite) depends on the layout and the LOBPCG
-/// iterates match across PE counts to tier 2 only. Each block is factorised once by S4's `eigh`; eigenvalues with
-/// `|lambda| <= 10 d u max|lambda|` are replaced by 1 (counted by [`BlockJacobi::singular_blocks`]), the others by
-/// `|lambda|`, so the inverse is positive definite.
+/// The block-Jacobi preconditioner of LOBPCG: the exact inverse of the diagonal blocks of `A + delta B`, on blocks of
+/// this PE's rows. **Local** (no communication): a block that straddles PEs is cut at the PE boundary, so the
+/// preconditioner (still fixed, Hermitian positive definite) depends on the layout and the LOBPCG iterates match across
+/// PE counts to tier 2 only. Each block is factorised once by the dense `eigh`; eigenvalues with `|lambda| <= 10 d u
+/// max|lambda|` are replaced by 1 (counted by [`BlockJacobi::singular_blocks`]), the others by `|lambda|`, so the
+/// inverse is positive definite.
 #[derive(Debug)]
 pub struct BlockJacobi<S> {
     /// per block: its local rows (ascending) and the row-major `d x d` inverse

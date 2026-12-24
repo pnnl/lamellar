@@ -1,4 +1,4 @@
-//! Riemannian L-BFGS on products of Stiefel manifolds (SOLV-S2).
+//! Riemannian L-BFGS on products of Stiefel manifolds.
 //!
 //! Minimise a real function `f` over `M = St(n_1, p_1) x ... x St(n_K, p_K)`, `St(n, p) = {X : X^H X = I}`, over
 //! `f64` or [`c64`](crate::c64), with per-factor metric weights `w_i` (`<X, Y> = sum_i w_i Re tr(X_i^H Y_i)`). The
@@ -104,7 +104,7 @@ impl Factor {
     }
 }
 
-/// The retraction (§3.2 of the design).
+/// The retraction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Retraction {
@@ -114,7 +114,7 @@ pub enum Retraction {
     Qr,
 }
 
-/// How the new pair is formed (§3.3).
+/// How the new pair is formed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum PairTransport {
@@ -134,7 +134,7 @@ pub enum Backtrack {
     Interpolate,
 }
 
-/// The line search (§5).
+/// The line search.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum LineSearch {
@@ -173,7 +173,7 @@ impl LineSearch {
     };
 }
 
-/// The rounding noise `eps_f` of a computed value (§6.2).
+/// The rounding noise `eps_f` of a computed value.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub enum ValueNoise {
@@ -212,7 +212,7 @@ impl fmt::Display for Precision {
     }
 }
 
-/// Options of [`minimize`] (§2.3). `new(gtol, max_iters)` and `with_*`; checked by [`LbfgsOpts::validate`].
+/// Options of [`minimize`]. `new(gtol, max_iters)` and `with_*`; checked by [`LbfgsOpts::validate`].
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct LbfgsOpts {
@@ -477,7 +477,7 @@ impl LbfgsOpts {
 pub enum Stop {
     /// `||grad f||_w <= gtol`.
     Gradient,
-    /// Below the value noise no step satisfied the approximate-Wolfe conditions (§5.3): a termination regime, not a
+    /// Below the value noise no step satisfied the approximate-Wolfe conditions: a termination regime, not a
     /// convergence claim. `grad_norm` in the result says how far from `gtol` it is.
     NoiseFloor {
         /// the predicted decrease `c1 t |phi'(0)|` of the last trial
@@ -485,7 +485,7 @@ pub enum Stop {
         /// the value noise `eps_f`
         noise: f64,
     },
-    /// `||grad f||_w` reached a factor 10 of the current rounding floor of the projected gradient (§6.1) without
+    /// `||grad f||_w` reached a factor 10 of the current rounding floor of the projected gradient without
     /// reaching `gtol`.
     GradientFloor {
         /// `||grad f||_w`

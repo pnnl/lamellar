@@ -2,11 +2,11 @@
 //! incremental echelon ([`incremental_echelon`]), structured elimination ([`structured_rank`]), and rank / kernel
 //! certificates.
 //!
-//! Which route (design §5.1): structured elimination on one node while fill stays under `fill_limit` (it gives
+//! Which route: structured elimination on one node while fill stays under `fill_limit` (it gives
 //! pivots, hence a [`Certificate::RankLowerBound`]); block Wiedemann over the team when it does not; the incremental
 //! echelon for oracles, for reproducing the reference kernel's pivots, and for kernels of moderate sparse matrices.
 //!
-//! Kernel bases come only from the dense RREF and the incremental-echelon routes in 0.1 (review M7): kernels through
+//! Kernel bases come only from the dense RREF and the incremental-echelon routes in 0.1: kernels through
 //! structured elimination need a transformation log (pivot rows, dedup column relations, peel order) that is a 0.2
 //! item.
 
@@ -119,7 +119,7 @@ pub fn rank_certificate<F: PrimeField, V: ModpValue<F>>(
     ))
 }
 
-/// The routes that provide kernels in 0.1 (M7).
+/// The routes that provide kernels in 0.1 (see the module docs).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum KernelRoute {

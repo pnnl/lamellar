@@ -1,5 +1,4 @@
-//! Exact number-theoretic transforms for polynomial-matrix products mod `p` (design note
-//! `LAMELLAR-SOLVERS-MODP-BM-DESIGN.md` §3.3).
+//! Exact number-theoretic transforms for polynomial-matrix products mod `p`.
 //!
 //! `p = 2^61 - 1` has no large 2-power roots of unity, so a product of canonical residues is computed exactly over
 //! the integers, modulo two or three NTT-friendly primes below `2^62`, and reconstructed by Garner's CRT. An entry of

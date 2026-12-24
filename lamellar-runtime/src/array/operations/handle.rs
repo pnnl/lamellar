@@ -861,15 +861,24 @@ impl<R: AmDist + Dist> ArrayFetchBatchOpHandle<R> {
         }
     }
 
-    /// A handle whose results are already known (LI-07: a `batch_load` of local elements only). It goes through the
-    /// same states as a launched batch with no requests left, so `block`, `spawn`, `.await` and dropping it unpolled
-    /// (the dropped-handle warning) behave as for any other batch handle.
-    pub(crate) fn new_ready(array: LamellarByteArray, vals: Vec<R>) -> Self {
-        let filled = vals.len();
+    /// A batch-load handle whose first `prefix.len()` results are already known (LI-07: the leading run of local
+    /// elements of a `batch_load`) and whose remaining results, at positions `prefix.len()..max_index`, come from
+    /// `reqs`. With no `reqs` (every index was local) it goes through the same states as a launched batch with no
+    /// requests left, so `block`, `spawn`, `.await` and dropping it unpolled (the dropped-handle warning) behave as for
+    /// any other batch handle.
+    pub(crate) fn new_prefilled(
+        array: LamellarByteArray,
+        reqs: VecDeque<(AmHandle<OneSidedMemoryRegion<u8>>, Vec<usize>)>,
+        mut prefix: Vec<MaybeUninit<R>>,
+        max_index: usize,
+    ) -> Self {
+        let filled = prefix.len();
+        debug_assert!(filled <= max_index);
+        prefix.resize_with(max_index, MaybeUninit::uninit);
         Self {
             array,
-            state: FetchBatchOpState::OneSidedMemoryRegionReqs(VecDeque::new()),
-            results: vals.into_iter().map(MaybeUninit::new).collect(),
+            state: FetchBatchOpState::OneSidedMemoryRegionReqs(reqs),
+            results: prefix,
             filled,
         }
     }

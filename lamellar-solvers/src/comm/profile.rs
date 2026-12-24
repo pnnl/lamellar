@@ -1,4 +1,4 @@
-//! Optional per-phase communication counters (an experiment of the S1-PERF-GRAM1 study; not a stable API).
+//! Optional per-phase communication counters (for performance studies; not a stable API).
 //!
 //! Off unless the environment variable [`ENV`] is `1` when the process first asks (the answer is cached); when off,
 //! every function here is a cached flag test and nothing is recorded, so default behaviour and results are unchanged.

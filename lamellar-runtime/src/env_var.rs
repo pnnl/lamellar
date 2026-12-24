@@ -102,12 +102,23 @@
 //!     - `LAMELLAR_RDMA_STAGING_MIN` / `LAMELLAR_RDMA_STAGING_MAX` - the range of buffer sizes in bytes that are staged
 //!       through the shared pool. Defaults: ucx and ucx-basic 512 B and 1 MiB (smaller buffers are copied by UCX itself;
 //!       larger ones are registered by UCX for the transfer because the extra copy costs more than the registration);
-//!       libfabric backends 1 B and 16 MiB. On the `libfabric` backend a larger get into unregistered memory goes
-//!       through pooled staging pieces of at most `LAMELLAR_RDMA_STAGING_MAX` bytes, two in flight, each copied into
-//!       the destination once its get completes, so the staging memory stays bounded (LI-14). A non-blocking
-//!       `get_into_buffer` of at least `LAMELLAR_LF_OPREG_MIN` bytes is registered for the operation instead.
+//!       libfabric backends 1 B and 16 MiB (larger put sources are staged in an exact-size block of the runtime heap;
+//!       larger get destinations of the libfabric backend in pieces, see below).
 //!     - `LAMELLAR_RDMA_STAGING_POOL` - the most registered memory in bytes the staging pool may hold. Default: ucx and
 //!       ucx-basic 256 MiB; libfabric backends half of `LAMELLAR_HEAP_SIZE`
+//!     - `LAMELLAR_RDMA_STAGING_PIECE` / `LAMELLAR_RDMA_STAGING_WINDOW` / `LAMELLAR_RDMA_STAGING_MIN_PIECES` - (libfabric
+//!       backend) how a get into an unregistered destination larger than `LAMELLAR_RDMA_STAGING_MAX` is staged: in pooled
+//!       pieces of at most `PIECE` bytes (bytes or a `K`/`M`/`G` suffix, at most `LAMELLAR_RDMA_STAGING_MAX`; a power of
+//!       two wastes nothing), `WINDOW` pieces in flight per get, each copied into the destination as soon as it lands.
+//!       With `MIN_PIECES` above 1 the piece shrinks (in powers of two, not below 1 MiB) so that a get has at least that
+//!       many pieces. Gets up to `LAMELLAR_RDMA_STAGING_MAX` are never split, so these settings do not affect them.
+//!       Defaults: `PIECE` = `LAMELLAR_RDMA_STAGING_MAX`, `WINDOW` 2, `MIN_PIECES` 1 (off). The defaults are best for
+//!       one large `get_into_buffer` at a time; a program dominated by many large `get_buffer` calls from few PEs may
+//!       gain with `PIECE=4M` and `WINDOW=4` (measured 6-20% faster at 32-64 MiB per get, but 9% slower for a single
+//!       64 MiB `get_into_buffer`). With many issuing PEs per node every setting runs at line rate.
+//!       `LamellarWorldBuilder::with_rdma_staging_pieces` overrides the first two
+//!       (`PIECE`, `WINDOW`). A non-blocking `get_into_buffer` of at least `LAMELLAR_LF_OPREG_MIN` bytes is registered
+//!       for the operation instead of being staged.
 //! - `LAMELLAR_LF_THREADING` - (libfabric backend) `safe` asks the provider for `FI_THREAD_SAFE` and lets it do its
 //!   own locking. Default (unset or any other value): `FI_THREAD_DOMAIN`, with the backend's own lock around every
 //!   provider call, which is faster for small operations.
@@ -633,6 +644,8 @@ pub(crate) struct Overrides {
     pub blocking_call_warning: Option<bool>,
     pub shmem_external: Option<bool>,
     pub ucx_low_memory: Option<bool>,
+    /// `LamellarWorldBuilder::with_rdma_staging_pieces`: (piece bytes, pieces in flight).
+    pub rdma_staging_pieces: Option<(usize, usize)>,
 }
 
 static OVERRIDES: std::sync::OnceLock<Overrides> = std::sync::OnceLock::new();
@@ -655,6 +668,21 @@ pub(crate) fn blocking_call_warning() -> Option<bool> {
         .get()
         .and_then(|o| o.blocking_call_warning)
         .or(config().blocking_call_warning)
+}
+
+/// `LAMELLAR_RDMA_STAGING_PIECE` and `LAMELLAR_RDMA_STAGING_WINDOW`, or the values set with
+/// `LamellarWorldBuilder::with_rdma_staging_pieces` (LI14-PIECE1): (piece bytes, pieces in flight), each `None` for
+/// the backend's default.
+#[cfg(any(
+    feature = "enable-libfabric-safe-basic",
+    feature = "enable-libfabric-basic",
+    feature = "enable-libfabric"
+))]
+pub(crate) fn rdma_staging_pieces() -> (Option<usize>, Option<usize>) {
+    match OVERRIDES.get().and_then(|o| o.rdma_staging_pieces) {
+        Some((piece, window)) => (Some(piece), Some(window)),
+        None => (config().rdma_staging_piece, config().rdma_staging_window),
+    }
 }
 
 /// `LAMELLAR_PANIC_ABORT` (default on): a panic that escapes a PE ends the process at once, see [`Config::panic_abort`].
@@ -702,6 +730,79 @@ pub(crate) fn libfabric_collective_wait_own() -> bool {
         parse_collective_wait(config().libfabric_collective_wait.as_deref())
             .unwrap_or_else(|e| panic!("{e}"))
     })
+}
+
+/// LF-COLL2: `LAMELLAR_LIBFABRIC_COLL_MANUAL` (libfabric backend), read through [`libfabric_coll_manual`].
+#[allow(dead_code)] // read only by the libfabric backend, feature-gated out of other builds
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CollManual {
+    /// Unset: the backend's default choice (`libfabric_lamellae::fabric::collective_prefer_manual`).
+    Default,
+    /// Exactly these collectives run as the runtime's put/get ("Manual") algorithms, at every size: a bit mask over the
+    /// `CollectiveOpKind` indices of `collective_avail` (bit 0 barrier ... bit 8 gather). `none` is the empty mask, so
+    /// every collective the provider has stays on it (the behaviour before LF-COLL2).
+    Mask(u32),
+}
+
+/// LF-COLL2: `LAMELLAR_LIBFABRIC_COLL_MANUAL` (libfabric backend) chooses which memory region and array collectives
+/// run as the runtime's put/get ("Manual") algorithms instead of the libfabric collective provider: unset for the
+/// default choice; `none` for the provider wherever it has the collective; or a list, separated by `,`, `:`, `+` or
+/// spaces, of `barrier`, `broadcast`, `alltoall`, `allreduce`, `allgather`, `reducescatter`, `reduce`, `scatter`,
+/// `gather`, or `all`, which run as Manual at every size (the others on the provider). Read once; panics on an unknown
+/// name, so a typo is not silently taken for the default.
+#[allow(dead_code)] // read only by the libfabric backend, feature-gated out of other builds
+pub(crate) fn libfabric_coll_manual() -> CollManual {
+    static MODE: OnceLock<CollManual> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        parse_coll_manual(
+            std::env::var("LAMELLAR_LIBFABRIC_COLL_MANUAL")
+                .ok()
+                .as_deref(),
+        )
+        .unwrap_or_else(|e| panic!("{e}"))
+    })
+}
+
+/// The parser of [`libfabric_coll_manual`]: `None` (unset) or only whitespace is [`CollManual::Default`].
+#[allow(dead_code)]
+pub(crate) fn parse_coll_manual(value: Option<&str>) -> Result<CollManual, String> {
+    const NAMES: [&str; 9] = [
+        "barrier",
+        "broadcast",
+        "alltoall",
+        "allreduce",
+        "allgather",
+        "reducescatter",
+        "reduce",
+        "scatter",
+        "gather",
+    ];
+    let names: Vec<String> = value
+        .unwrap_or("")
+        .split([',', ':', '+', ' '])
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if names.is_empty() {
+        return Ok(CollManual::Default);
+    }
+    let mut mask = 0u32;
+    for name in &names {
+        match name.as_str() {
+            "none" => {}
+            "all" => mask |= (1 << NAMES.len()) - 1,
+            n => match NAMES.iter().position(|x| *x == n) {
+                Some(i) => mask |= 1 << i,
+                None => {
+                    return Err(format!(
+                        "LAMELLAR_LIBFABRIC_COLL_MANUAL: unknown collective {n:?} (expected none, all or a list of {})",
+                        NAMES.join(", ")
+                    ));
+                }
+            },
+        }
+    }
+    Ok(CollManual::Mask(mask))
 }
 
 /// The one rule for boolean environment variables: `1`, `true`, `on`, `yes` are on; `0`, `false`, `off`, `no` and the
@@ -938,6 +1039,18 @@ pub struct Config {
     /// backends)
     #[serde(default)]
     pub rdma_staging_pool: Option<usize>,
+    /// libfabric backend: the largest piece, in bytes, of a get into an unregistered destination larger than
+    /// `LAMELLAR_RDMA_STAGING_MAX` (LI-14). Accepts `K`/`M`/`G` suffixes; capped at `LAMELLAR_RDMA_STAGING_MAX`.
+    /// Default: `LAMELLAR_RDMA_STAGING_MAX`
+    #[serde(deserialize_with = "deserialize_size_opt", default)]
+    pub rdma_staging_piece: Option<usize>,
+    /// libfabric backend: pieces in flight per such get (at least 1). Default: 2
+    #[serde(default)]
+    pub rdma_staging_window: Option<usize>,
+    /// libfabric backend: the fewest pieces such a get is split into; the piece shrinks in powers of two, not below
+    /// 1 MiB, to reach it. Default: 1 (off: every piece is `LAMELLAR_RDMA_STAGING_PIECE` bytes)
+    #[serde(default)]
+    pub rdma_staging_min_pieces: Option<usize>,
     #[serde(default = "default_ucc_oob_init_buffer_size")]
     pub ucc_oob_init_buffer_size: usize,
 
@@ -964,12 +1077,29 @@ pub fn config() -> &'static Config {
 #[cfg(test)]
 mod tests {
     use super::{
-        AUTO_THREADS_BY_DEFAULT, DEFAULT_IDLE_PARK_MAX_US, DEFAULT_IDLE_SPIN_US, ThreadsRequest,
-        available_backends, default_backend, parse_collective_wait, parse_flag,
-        parse_idle_park_max, parse_idle_spin, parse_size, parse_threads, select_default_backend,
-        threads_request_from,
+        AUTO_THREADS_BY_DEFAULT, CollManual, DEFAULT_IDLE_PARK_MAX_US, DEFAULT_IDLE_SPIN_US,
+        ThreadsRequest, available_backends, default_backend, parse_coll_manual,
+        parse_collective_wait, parse_flag, parse_idle_park_max, parse_idle_spin, parse_size,
+        parse_threads, select_default_backend, threads_request_from,
     };
     use std::time::Duration;
+
+    #[test]
+    fn coll_manual_values() {
+        assert_eq!(parse_coll_manual(None), Ok(CollManual::Default));
+        assert_eq!(parse_coll_manual(Some(" ")), Ok(CollManual::Default));
+        assert_eq!(parse_coll_manual(Some("none")), Ok(CollManual::Mask(0)));
+        assert_eq!(parse_coll_manual(Some("all")), Ok(CollManual::Mask(0x1ff)));
+        assert_eq!(
+            parse_coll_manual(Some("AllGather+broadcast")),
+            Ok(CollManual::Mask(0b1_0010))
+        );
+        assert_eq!(
+            parse_coll_manual(Some("allreduce, gather:barrier")),
+            Ok(CollManual::Mask(0b1_0000_1001))
+        );
+        assert!(parse_coll_manual(Some("allgather,bcast")).is_err());
+    }
 
     #[test]
     fn idle_spin_values() {

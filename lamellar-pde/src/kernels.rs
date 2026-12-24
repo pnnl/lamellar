@@ -1,6 +1,6 @@
-//! The crate-private local kernels of the grid code (design B of the GPU-genericity note): halo packing and the
-//! stencil interior loop go through [`GridKernels`], implemented for host slices by [`HostGrid`]. Private, so its
-//! shape can change until a device implementation proves it.
+//! The crate-private local kernels of the grid code (a private trait, so that a device backend can be added later
+//! without changing the public API): halo packing and the stencil interior loop go through [`GridKernels`], implemented
+//! for host slices by [`HostGrid`]. Private, so its shape can change until a device implementation proves it.
 
 #![forbid(unsafe_code)]
 

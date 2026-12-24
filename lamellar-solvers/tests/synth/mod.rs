@@ -1,4 +1,4 @@
-//! Synthetic objectives on products of Stiefel manifolds with known optima (SOLV-S2 tests; also compiled into the
+//! Synthetic objectives on products of Stiefel manifolds with known optima (`optim` tests; also compiled into the
 //! distributed harness). Every reduction is a fold over per-piece slots (one contributor each, `-0.0` normalised),
 //! so values and gradients are placement-independent: the objective side of the determinism contract.
 //!

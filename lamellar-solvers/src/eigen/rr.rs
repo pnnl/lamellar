@@ -9,7 +9,7 @@ use crate::dense::{DenseError, MatRef, eigh};
 use crate::error::SolverError;
 use crate::scalar::Scalar;
 
-/// The cluster rule (N8): consecutive values with `|theta_{i+1} - theta_i| <= CLUSTER * max(rho_i, tol_i)` are one
+/// The cluster rule: consecutive values with `|theta_{i+1} - theta_i| <= CLUSTER * max(rho_i, tol_i)` are one
 /// cluster (the oracle's `CLUSTER * eta_std`).
 pub(crate) const CLUSTER: f64 = 10.0;
 
@@ -31,7 +31,7 @@ pub(crate) fn eigh_rep<S: Scalar, E>(
     let m = MatRef::from_slice(d, d, h).map_err(|e| SolverError::Method(EigenFailure::Dense(e)))?;
     let (v, z) = match eigh(m) {
         Ok(r) => r,
-        // Last-resort guard, not expected to fire: since the xSTEQR port with its Jacobi fallback (S4-EIGH2) the S1
+        // Last-resort guard, not expected to fire: since the xSTEQR port with its Jacobi fallback the eigensolver
         // oracle needs no retry (eigh_retries 0 on every case, syn_degkernel_r16k included). A debug build asserts
         // that; a release build retries once on `H + sigma I` (`sigma` the max absolute row sum; the values move by
         // O(u sigma), the accuracy `eigh` gives anyway) and counts it in `EigCounts::eigh_retries`. Deterministic:
@@ -109,7 +109,7 @@ pub(crate) fn residuals<S: Scalar, C: Comm + ?Sized, E>(
     Ok((res, drift))
 }
 
-/// The last index of the cluster that contains index `i` (N8 rule).
+/// The last index of the cluster that contains index `i` (the [`CLUSTER`] rule).
 pub(crate) fn cluster_end(theta: &[f64], rho: &[f64], tols: &[f64], i: usize) -> usize {
     let mut e = i;
     while e + 1 < theta.len() {
@@ -137,7 +137,7 @@ pub(crate) fn cluster_start(theta: &[f64], rho: &[f64], tols: &[f64], i: usize) 
     s
 }
 
-/// The growth guard (§2 Q5): `Some(size)` when the kernel (`#{theta <= tau}`) or the cluster that contains
+/// The growth guard: `Some(size)` when the kernel (`#{theta <= tau}`) or the cluster that contains
 /// `theta_nev` reaches `b - g / 2` (the block can no longer separate it from the unwanted part with a margin). The
 /// cluster here is the tolerance-level one (`|theta_{i+1} - theta_i| <= CLUSTER tol_i`): unconverged Ritz values
 /// with large residuals do not trigger growth.

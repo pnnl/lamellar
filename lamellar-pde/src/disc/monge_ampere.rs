@@ -8,7 +8,7 @@
 //! corners included) read the data `g(x, t)` of the [`BoundaryData`], with `t` the continuation parameter.
 //!
 //! **Jacobian.** `J w = -(H_yy w_xx + H_xx w_yy - 2 H_xy w_xy) + ∂f/∂u w + ∂f/∂p · ∇w`, with `H` the Hessian of the
-//! linearization point with its eigenvalues projected to `>= eps` ([`project_hessian`], REC-7; default `eps =
+//! linearization point with its eigenvalues projected to `>= eps` ([`project_hessian`]; default `eps =
 //! 1e-8`): at a convex iterate with `λ_min(D²u) >= eps` it is the exact derivative of `F`, and elsewhere the
 //! cofactor stays positive definite. It is assembled at each [`NonlinearProblem::linearize`] into a per-point
 //! [`Variable`] 9-point stencil in place (no new operator or halo).

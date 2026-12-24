@@ -834,7 +834,7 @@ fn reduce<S: Scalar, C: Comm + ?Sized>(
     comm.allreduce_sum(&mut buf)?;
     stats.counts.gathered_words = buf.len() as u64;
     stats.timings.gather += t1.elapsed().as_secs_f64();
-    // the PE-level tree from the gathered buffer only (N2), keeping this PE's path
+    // the PE-level tree from the gathered buffer only, keeping this PE's path
     let t2 = Instant::now();
     let roots: Vec<(Vec<S>, usize)> = (0..np)
         .map(|p| {
@@ -898,7 +898,7 @@ fn new_stats(np: usize, chunk: usize) -> TsqrStats {
 }
 
 /// The leaf factorizations of a block in place: (the leaf R factors with their row counts, the leaf taus). A PE
-/// without rows has one empty leaf (a zero R with row count 0, N4).
+/// without rows has one empty leaf (a zero R with row count 0).
 #[allow(clippy::type_complexity)]
 fn factor_leaves<S: Scalar>(
     data: &mut [S],
@@ -1076,9 +1076,9 @@ pub fn tsqr_inplace<S: Scalar, C: Comm + ?Sized>(
 }
 
 /// Crate-internal **collective**: [`tsqr_inplace`] without its entry agreement, for a caller that agreed the column
-/// count, the options and the layout once at its own entry (the eigensolvers, which call it every iteration; S1
-/// Q12). A non-finite input shows up as a non-finite `R` (`NonFinite`, on every PE alike: `R` is replicated). The
-/// same bits as `tsqr_inplace`.
+/// count, the options and the layout once at its own entry (the eigensolvers, which call it every iteration, so the
+/// per-call agreement is paid once per solve). A non-finite input shows up as a non-finite `R` (`NonFinite`, on every
+/// PE alike: `R` is replicated). The same bits as `tsqr_inplace`.
 pub(crate) fn tsqr_inplace_agreed<S: Scalar, C: Comm + ?Sized>(
     comm: &mut C,
     a: &mut DistTallMat<S>,
@@ -1213,8 +1213,8 @@ pub struct TallSvd<S> {
 /// The relative singular-value cutoff of the reference TSQR analysis, `1e-11`: `sigma_i` counts toward the numerical
 /// rank when `sigma_i > RANK_RTOL * sigma_1`, so directions with a condition number above `1e11` count as null. It is
 /// about `4.5e4 eps`, well above the TSQR backward error (`sqrt(m n) u`, which reaches it only at `m n` near `8e9`),
-/// and it is the threshold of the S4 oracle's `rank` field. Not a default (a silent default would decide science
-/// results): pass it explicitly as `RankTol::Relative(RANK_RTOL)`.
+/// and it is the threshold of the `rank` field in the `s4-oracle` reference cases. Not a default (a silent default
+/// would decide science results): pass it explicitly as `RankTol::Relative(RANK_RTOL)`.
 pub const RANK_RTOL: f64 = 1e-11;
 
 /// The numerical-rank threshold (no default: the caller states it; [`RANK_RTOL`] is the reference relative cutoff).

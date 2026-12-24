@@ -132,7 +132,7 @@ fn diagonal_adversarial_cases() {
     }
 }
 
-/// Fable's F_3 example `[[1,1],[1,1]]`: `A D2 A^T = (d_1 + d_2) J` vanishes when `d_1 + d_2 = 0` (probability 1/2
+/// The F_3 example `[[1,1],[1,1]]`: `A D2 A^T = (d_1 + d_2) J` vanishes when `d_1 + d_2 = 0` (probability 1/2
 /// over F_3^*), so the rank can read low; it must never read above 1. The isotropic row `[1 2]` over F_5:
 /// `A A^T = 5 = 0` (so `D2` is required); with `D2`, `d_1 + 4 d_2 = 0` iff `d_1 = d_2` (probability 1/4).
 #[test]
@@ -1282,7 +1282,7 @@ impl crate::comm::Comm for ThreadComm {
     }
 }
 
-/// An operator whose local range is inverted on one PE (finding A4).
+/// An operator whose local range is inverted on one PE (the range check must refuse it).
 struct BadRange {
     f: Mont64,
     range: Range<u64>,

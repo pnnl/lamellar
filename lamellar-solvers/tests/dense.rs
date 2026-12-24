@@ -364,7 +364,7 @@ fn svd_non_finite() {
 
 #[test]
 fn zero_and_subnormal_inputs() {
-    // N1: all-zero inputs give exact zeros (no NaN), subnormal maxima are scaled exactly
+    // all-zero inputs give exact zeros (no NaN), subnormal maxima are scaled exactly
     let z: Mat<c64> = Mat::zeros(5, 5);
     assert_eq!(eigvalsh(z.as_ref()).unwrap(), vec![0.0; 5]);
     let (ev, zv) = eigh(z.as_ref()).unwrap();

@@ -5,6 +5,12 @@
 **Experimental.** lamellar-solvers ships with the Lamellar 0.9.x repository and release tag as an experimental
 preview. Its API may still change, and it is not published on crates.io until the API is final.
 
+### Rayon pool affinity (RAYON-AFF1)
+
+- **The `solvers-dist` drivers build their rayon pool before the world**, so its threads keep the PE's cores instead
+  of the one core the world builder pins the main thread to (1.9-3.2x on dense kernels at 16 PEs per node). The
+  README's new section on threads per PE states the rule and the recommended PE shapes.
+
 ### Faster default all-reduce (S1-PERF-GRAM1)
 
 - **`TeamComm`'s default all-reduce changed; the results are bitwise the same.** `CommOpts::default()` (and so
@@ -56,6 +62,23 @@ preview. Its API may still change, and it is not published on crates.io until th
   ("No such file or directory" on that PE; the intermittent modp kill/resume failure of the two-node checks). The
   next number is now after every name present as well. The other PEs also open `dir` before they use names the root
   has just created, and every PE before a load (close-to-open revalidation of cached lookups on NFS).
+
+### For lamellar-lseda: id fetches, f32 min / max, variable-length all-gather
+
+- `dist`: `Published::start_fetch_ids` / `wait_ids` / `fetch_ids` fetch an explicit, sorted list of rows of the
+  published vector without a `HaloPlan`, non-blocking: one batched load per owner PE (and piece of `get_piece`
+  rows), all in flight at once, returned as an `IdsView` (`row`, `remote_row`, `ids`). A ticket not waited for is
+  completed before the release barrier. Additive; `fetch_part` and `get` are unchanged.
+- `dist` (SOLV-LSEDA2): `Published::start_fetch_rows` / `fetch_rows`, the row-granular form of `start_fetch_ids`
+  (same ticket, `wait_ids` and `IdsView`) for the element types of the sealed trait `RowFetchElem` (`f32`, `f64`,
+  `u32`, `u64`): one active message per owner and piece carries a `u32` local row offset per row, and the owner
+  returns the rows back to back. `start_fetch_ids` sends one index per element, which costs 2-3x for rows of 2 f32
+  (the UMAP layout's ghost rows). Additive; `start_fetch_ids` is unchanged.
+- `comm`: provided `Comm` methods `allreduce_max_f32` / `allreduce_min_f32` (IEEE totalOrder, bitwise identical on
+  every PE, one `allreduce_u64` of order-preserving keys) and `allgatherv_u64` (`AllGatherV` with per-rank offsets;
+  one all-gather of the lengths and one `allreduce_sum`). Existing communicators get them unchanged; `TeamComm`'s
+  transports are not touched.
+- dist-tests: `lseda` subcommand (in `all`); `tests/collectives.rs` on simulated PEs.
 
 ### S4: TSQR, tall SVD, small dense kernels, entropy
 

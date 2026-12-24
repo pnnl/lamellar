@@ -1,7 +1,7 @@
 //! Local, fixed-order kernels of `optim` (crate-private): Grams, row-panel products, element-wise updates, slot dot
 //! products, and the small Cholesky / triangular inverse.
 //!
-//! # Fixed orders (the determinism contract of §8 of the design)
+//! # Fixed orders (the determinism contract)
 //!
 //! - **Grams** `X^H V` of a piece: the rows are cut into [`SLOT_ROWS`] chunks; each chunk's Gram starts from zero and
 //!   the chunk Grams are added in chunk order. Inside a chunk the product is one GEMM call per output row band

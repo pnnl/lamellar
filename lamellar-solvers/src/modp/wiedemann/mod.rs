@@ -1,7 +1,7 @@
 //! Block Wiedemann over a team: the sequence `S_i = U^T B^i V` (kept on the root PE only), the matrix
 //! Berlekamp-Massey step, and the reading rules for rank and minimal polynomial.
 //!
-//! # The rank operator (design §5.2)
+//! # The rank operator
 //!
 //! For an `m x n` matrix `A` with `m <= n` (otherwise `A^T`), [`RankOperator`] is
 //!
@@ -11,8 +11,9 @@
 //! ```
 //!
 //! with `D1`, `D2` diagonal, every entry (and every switch) uniform from `S = F_p \ {0}`, drawn by the seeded
-//! [`Sampler`] from its global index. The statements relied on (transcribed in the
-//! planning note `LAMELLAR-SOLVERS-MODP-THEOREMS.md`):
+//! [`Sampler`] from its global index. The statements relied on, from Chen, Eberly, Kaltofen, Saunders, Turner and
+//! Villard 2002 (CEKSTV, "Efficient matrix preconditioners for black box linear algebra") and Kaltofen and Villard
+//! 2004 ("On the complexity of computing determinants"):
 //!
 //! 1. `rank (A D2 A^T) = rank A` with probability `>= 1 - r/|S|` (Cauchy-Binet; `D2` repairs isotropy: `[1 2]` over
 //!    F_5 has `A A^T = 0`).
@@ -28,14 +29,14 @@
 //! `Bf A` are independent with probability `>= 1 - r ceil(log2 m)/|S|`) at a cost of two butterflies per
 //! application, for callers that need leading-minor certificates.
 //!
-//! # The reading rules (design §5.3)
+//! # The reading rules
 //!
 //! - **Rank:** `r = deg det F - v_x(det F)`. After a full-length run this is a lower bound on `rank B <= rank A` for
 //!   every `U`, `V` and every preconditioner (Kaltofen-Villard 2004 Thm 2.12; Lean `block_wiedemann_rank_le`).
 //! - **Minimal polynomial:** the largest invariant factor of `F` (`det F / gcd` of its `(b-1)`-minors): it divides
 //!   `minpoly(B)` and equals it with high probability.
 //!
-//! # Early termination (design §5.5)
+//! # Early termination
 //!
 //! Off by default (`stable_steps = 0`): the sequence runs to `ceil(N/b_u) + ceil(N/b_v) + 2` terms. With
 //! `stable_steps > 0` the root runs the Berlekamp-Massey step online and stops once the candidate generator has not
@@ -44,7 +45,7 @@
 //! rank is heuristic, NOT a lower bound: a premature reading can exceed the true rank by up to `b`.** Record it with
 //! [`Termination::EarlyHeuristic`](crate::modp::cert::Termination).
 //!
-//! # Cost and memory (design §5.4, §9)
+//! # Cost and memory
 //!
 //! About `2N/b` steps, each one application of `B` (`2 nnz(A) b` multiply-adds plus the diagonals; at most `b N
 //! ceil(log2 N)` switch multiplications more with `Butterfly`), a local `b_u x N` by `N x b_v` projection and one
@@ -53,7 +54,7 @@
 //! 32`; 16 to 18 times faster than `Iterative` at `N = 10^4`). Memory per PE: the local rows of `A`, about `(2 + c) b`
 //! vectors of the operator size, the `n x b` intermediate block of the larger dimension with its halo and scatter
 //! slots; on the root, the sequence (`2 b N` residues) and the BM state (with `DivideAndConquer`, a few times the
-//! sequence for the basis products; BM design note §8).
+//! sequence for the basis products).
 
 #![forbid(unsafe_code)]
 
@@ -144,7 +145,7 @@ pub trait ModpOperator<F: PrimeField>: DistOperator {
         crate::layout::column_loop(n, b, zero, x, y, |xc, yc| self.apply(xc, yc))
     }
     /// **Collective** when it returns `Some` (every PE of the operator calls it). The operator's identity for
-    /// checkpoints (§19 item 7 of the design): [`RankOperator`] returns the [`MatrixId`](crate::modp::cert::MatrixId)
+    /// checkpoints: [`RankOperator`] returns the [`MatrixId`](crate::modp::cert::MatrixId)
     /// of its matrix and its parameters. The default returns `Ok(None)` without communicating; such an operator
     /// cannot be checkpointed by [`block_wiedemann_checkpointed`] (implement this method, for example with
     /// [`cert::matrix_id_dist`](crate::modp::cert) of the operator's matrix).
@@ -246,7 +247,7 @@ impl OperatorIdent {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Preconditioner {
-    /// `D1 A D2 A^T` (decision, 20 Dec 2026). Rank and minimal polynomial with failure probability at most
+    /// `D1 A D2 A^T`. Rank and minimal polynomial with failure probability at most
     /// `(m^2 + 2m)/|S|`. No butterfly, no padding. Does not give generic rank profile, which rank does not need.
     #[default]
     Diagonal,
@@ -442,7 +443,7 @@ impl WiedemannOpts {
 }
 
 /// The sequence `S_i = U^T B^i V[:, columns]`, `i = 0..len`, each `b_u x b_v` (here `b_v` = the number of columns
-/// computed), canonical residues, row-major, step-major. Held on the root PE only (M6). Append-only.
+/// computed), canonical residues, row-major, step-major. Held on the root PE only. Append-only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlockSequence {
     /// the prime
@@ -584,7 +585,7 @@ impl MatrixGenerator {
     /// The column Popov form of `F` (`None` if `det F = 0`): pivots (the last row of maximal degree in each column)
     /// on the diagonal and monic, every other entry of a pivot's row of smaller degree. Unique for the module the
     /// columns span (Neiger 2016, Def. 1.2, transposed), so generators from different methods, or before and after a
-    /// resume, are compared in this form (design §5.3). `deg det F` is the sum of its diagonal degrees. Cost
+    /// resume, are compared in this form. `deg det F` is the sum of its diagonal degrees. Cost
     /// `O(b^3 d^2)`: a comparison and test tool, not on the default path.
     pub fn popov<F: PrimeField>(&self, f: &F) -> Option<MatrixGenerator> {
         poly::popov(f, &self.to_polymat(f)).map(|m| Self::from_polymat(f, &m))
@@ -726,7 +727,7 @@ impl SequenceCursor {
 }
 
 /// One step of [`sequence`], passed to the checkpoint callback after `S_step` has been computed, all-reduced and
-/// stored (M10).
+/// stored, so a checkpoint taken there includes it.
 pub struct SequenceStep<'a> {
     /// the index of the term just stored
     pub step: u64,
@@ -826,7 +827,7 @@ fn project<F: PrimeField>(
 }
 
 /// **Collective.** The sequence `S_i = U^T B^i V[:, columns]` for `i = 0..len` (`len` the full length, or fewer with
-/// early termination). Returns `Some(sequence)` on the root PE (rank 0), `None` elsewhere (M6). With
+/// early termination). Returns `Some(sequence)` on the root PE (rank 0), `None` elsewhere. With
 /// `stable_steps > 0` the root runs the iterative BM online and puts its termination flag into the next step's
 /// all-reduce, so every PE stops after the same step (one extra operator application). `start` resumes from a
 /// cursor and the counts at that point (see [`SequenceCursor`]; the final counts then equal an uninterrupted run's).
@@ -1004,7 +1005,7 @@ where
             stop_next = o.stable_steps() >= opts.stable_steps;
         }
         stats.counts.steps = step + 1;
-        // the checkpoint callback, after S_step is stored (M10)
+        // the checkpoint callback, after S_step is stored
         let t0 = Instant::now();
         let conv = || x.iter().map(|&v| f.to_canonical(v)).collect::<Vec<u64>>();
         let counts = stats.counts.clone();
@@ -1191,8 +1192,8 @@ fn dc_core<F: PrimeField>(
     Ok((out, degs))
 }
 
-/// The reading rules of §5.3 (a singular generator reads as rank 0 / an empty polynomial; [`block_wiedemann`]
-/// reports it as `NotConverged`).
+/// The reading rules of the [module docs](self) (a singular generator reads as rank 0 / an empty polynomial;
+/// [`block_wiedemann`] reports it as `NotConverged`).
 pub fn read_result<F: PrimeField>(f: &F, gn: &MatrixGenerator, target: Target) -> MinPolyOrRank {
     match target {
         Target::Rank => {
@@ -1221,7 +1222,7 @@ pub(crate) fn finish<F: PrimeField, C: Comm, E>(
     let t0 = Instant::now();
     let local: Option<Result<(MinPolyOrRank, u64), ModpError<E>>> = seq.map(|s| {
         let steps = s.len() as u64;
-        // A6: an input error of BM (another prime, a malformed sequence) stays an input error
+        // an input error of BM (another prime, a malformed sequence) stays an input error
         let g =
             bm_on(f, SeqIn::Own(s), opts.bm, opts.par, opts.bm_memory).map_err(|e| match e {
                 ModpError::InvalidOpts(m) => ModpError::InvalidOpts(m),

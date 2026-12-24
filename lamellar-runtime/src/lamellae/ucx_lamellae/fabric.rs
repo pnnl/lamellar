@@ -49,7 +49,7 @@ use lamellar_ucx_sys::ucp_atomic_op_t;
 
 use std::{
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     task::Poll,
@@ -72,6 +72,10 @@ pub(crate) const MAX_SHARDS: usize = 16;
 /// (every worker connects to every PE), except for one PE per node with many threads, which can set
 /// `LAMELLAR_UCX_WORKERS` explicitly.
 const DEFAULT_MAX_WORKERS: usize = 4;
+
+/// The world's registry of sub-allocation UCC teams (`ucc_sub_teams`), shared with those allocations so that the last
+/// handle of one can remove its team.
+type UccSubTeams = Arc<Mutex<Vec<Arc<UccTeam>>>>;
 
 /// One UCX worker plus its endpoints to every PE's matching worker (`endpoints[pe]`).
 #[derive(Clone)]
@@ -268,6 +272,10 @@ pub(crate) struct UcxWorld {
     remote_keys: Arc<Mutex<Vec<(UcxAlloc, Vec<Option<RemoteAddressInfo>>)>>>,
     ucc_context: Option<Arc<UccContext>>,
     ucc_world_team: Option<Arc<UccTeam>>,
+    /// The owner of every sub-allocation's UCC team. Allocation handles hold only `Weak` references, so `final_teardown`
+    /// destroys every team, and then the UCC context, while the endpoints are still open, even when a handle outlives the
+    /// world (UCX-LFBW-TD1).
+    ucc_sub_teams: UccSubTeams,
     exchange_buffer: Option<UcxAlloc>,
     barrier: Option<Arc<Mutex<UcxBarrier>>>,
     ucc_world_buffer: Option<Arc<UcxAlloc>>,
@@ -602,6 +610,7 @@ impl UcxWorld {
             remote_keys,
             ucc_context: None,
             ucc_world_team: None,
+            ucc_sub_teams: Arc::new(Mutex::new(Vec::new())),
             exchange_buffer: Some(exchange_buffer),
             barrier: Some(Arc::new(Mutex::new(UcxBarrier::new(
                 num_pes,
@@ -1054,6 +1063,7 @@ impl UcxWorld {
             mem_handles.clone(),
             remote_keys.clone(),
             None,
+            None,
         )?;
         mem_handles.lock().unwrap().push(alloc.clone());
         remote_keys
@@ -1119,7 +1129,8 @@ impl UcxWorld {
             buffer_keys.clone(),
             self.mem_handles.clone(),
             self.remote_keys.clone(),
-            self.ucc_world_team.clone(), // registration is collective over every PE, so the world team serves its collectives too
+            self.ucc_world_team.as_ref().map(Arc::downgrade),
+            None, // registration is collective over every PE, so the world team serves its collectives too
         )?;
         self.mem_handles.lock().unwrap().push(alloc.clone());
         self.remote_keys
@@ -1293,7 +1304,8 @@ impl UcxWorld {
             buffer_keys.clone(),
             self.mem_handles.clone(),
             self.remote_keys.clone(),
-            self.ucc_world_team.clone(),
+            self.ucc_world_team.as_ref().map(Arc::downgrade),
+            None,
         )
         .expect("UcxAlloc::new failed");
         self.mem_handles.lock().unwrap().push(alloc.clone());
@@ -1373,7 +1385,16 @@ impl UcxWorld {
             buffer_keys_map.clone(),
             self.mem_handles.clone(),
             self.remote_keys.clone(),
-            ucc_team.map(Arc::new),
+            ucc_team.map(|team| {
+                let team = Arc::new(team);
+                let weak = Arc::downgrade(&team);
+                self.ucc_sub_teams
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push(team);
+                weak
+            }),
+            Some(self.ucc_sub_teams.clone()),
         )
         .expect("UcxAlloc::new failed");
         self.mem_handles.lock().unwrap().push(alloc.clone());
@@ -1609,6 +1630,10 @@ impl UcxWorld {
         // Tear down UCC objects first so they release any UCX-side resources
         // before we clear allocations and drop UCX context state.
         self.ucc_world_team.take();
+        self.ucc_sub_teams
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         self.ucc_context.take();
         self.ucc_world_buffer.take();
 
@@ -1628,6 +1653,15 @@ impl UcxWorld {
             "mem handle count: {} remote keys cnt: {}",
             mem_handles_cnt, remote_keys_cnt
         );
+        // Every allocation handle holds a clone of the handle table, so a count above one is a handle still alive at the
+        // teardown (UCX-LFBW-TD1).
+        if mem_handles_cnt > 1 {
+            crate::warnings::RuntimeWarning::LiveAllocsAtUcxTeardown(
+                self.my_pe,
+                mem_handles_cnt - 1,
+            )
+            .print();
+        }
         // self.remote_keys.lock().unwrap().clear();
         // self.mem_handles.lock().unwrap().clear();
         self.pmi_barrier();
@@ -1840,6 +1874,13 @@ pub(crate) struct UcxAlloc {
     same_node_segments: Arc<Vec<Option<Arc<ShmemSegment>>>>,
     fabric_ref_cnt_offset: usize,
     rt_ref_cnt_offset: usize,
+    // Flat table indexed by (global) PE id instead of a HashMap: PE ids are dense
+    // 0..num_pes, so this avoids a hash per RDMA/atomic op on the hot path (D6/U5).
+    //
+    // Declared, and so dropped, before `context`, `worker` and `endpoints`: `ucp_rkey_destroy` returns each rkey to the
+    // memory pool of the worker it was unpacked on, so when a handle is the last owner of both, its rkeys must be
+    // released first (UCX-LFBW-TD1).
+    remote_keys: Arc<Vec<Option<RemoteAddressInfo>>>,
     context: Arc<Context>,
     worker: Arc<Worker>,
     endpoints: Arc<Vec<Arc<Endpoint>>>,
@@ -1847,9 +1888,6 @@ pub(crate) struct UcxAlloc {
     extra_shards: Arc<Vec<Shard>>,
     /// Ordering-critical allocs (barrier, key exchange, UCC OOB) always use shard 0.
     pub(crate) pinned: bool,
-    // Flat table indexed by (global) PE id instead of a HashMap: PE ids are dense
-    // 0..num_pes, so this avoids a hash per RDMA/atomic op on the hot path (D6/U5).
-    remote_keys: Arc<Vec<Option<RemoteAddressInfo>>>,
     /// Added to every `remote_keys[pe].addr`.  A sub-allocation shares its parent's key table and records its offset into the
     /// parent here, instead of copying the table with every address shifted.  That copy (a `Vec` of `num_pes` entries, one
     /// reference count cloned per peer, all freed again on drop) was made for EVERY runtime allocation, that is on every message,
@@ -1859,7 +1897,12 @@ pub(crate) struct UcxAlloc {
     #[cfg(feature = "enable-on-node-shmem")]
     node_base_offset: usize,
     alloc_table: AllocTable,
-    ucc_team: Option<Arc<UccTeam>>,
+    /// Weak: the world owns the team (`ucc_world_team`, `ucc_sub_teams`), so a handle that outlives the world cannot keep
+    /// the UCC team and context alive past the UCX teardown (UCX-LFBW-TD1). See [`Self::ucc`].
+    ucc_team: Option<Weak<UccTeam>>,
+    /// The world's registry, for a sub-allocation's own team (`None` for the world team): the last handle removes the team
+    /// from it, so the team is destroyed when the allocation is freed, as before the registry existed.
+    ucc_sub_teams: Option<UccSubTeams>,
 }
 
 #[lamellar_prof::prof]
@@ -1893,6 +1936,7 @@ impl Clone for UcxAlloc {
             node_base_offset: self.node_base_offset,
             alloc_table: self.alloc_table.clone(),
             ucc_team: self.ucc_team.clone(),
+            ucc_sub_teams: self.ucc_sub_teams.clone(),
         }
     }
 }
@@ -2025,7 +2069,8 @@ impl UcxAlloc {
         my_remote_keys: Vec<Option<RemoteAddressInfo>>,
         mem_handles: Arc<Mutex<Vec<UcxAlloc>>>,
         remote_keys: Arc<Mutex<Vec<(UcxAlloc, Vec<Option<RemoteAddressInfo>>)>>>,
-        ucc_team: Option<Arc<UccTeam>>,
+        ucc_team: Option<Weak<UccTeam>>,
+        ucc_sub_teams: Option<UccSubTeams>,
     ) -> AllocResult<Self> {
         let ref_cnt_offset = data_num_bytes + padding;
         let fabric_ref_cnt_offset = data_num_bytes + padding;
@@ -2054,6 +2099,7 @@ impl UcxAlloc {
             node_base_offset: 0,
             alloc_table: AllocTable::Fabric(mem_handles.clone(), remote_keys.clone()),
             ucc_team,
+            ucc_sub_teams,
         };
 
         unsafe {
@@ -2081,9 +2127,28 @@ impl UcxAlloc {
     /// This PE's team PE among the allocation's PEs (its UCC team PE), which is what the collectives' roots are in terms of.
     /// Equal to the world PE for a world allocation.
     pub(crate) fn team_pe(&self) -> usize {
-        self.ucc_team
-            .as_ref()
-            .map_or(self.my_pe, |team| team.team_pe())
+        self.ucc().map_or(self.my_pe, |team| team.team_pe())
+    }
+    /// The allocation's UCC team, if it has one and the world teardown has not destroyed it yet. A collective on a handle
+    /// that outlived the world finds none and fails as it does for an allocation without a team.
+    fn ucc(&self) -> Option<Arc<UccTeam>> {
+        self.ucc_team.as_ref().and_then(Weak::upgrade)
+    }
+    /// Called by the last handle of an allocation: a sub-allocation's team leaves the world's registry and is destroyed
+    /// (outside the registry's lock). After the world teardown the registry is empty and there is nothing to remove.
+    fn release_ucc_sub_team(&self) {
+        if let (Some(registry), Some(team)) = (&self.ucc_sub_teams, &self.ucc_team) {
+            let removed = {
+                let mut teams = registry
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let i = teams
+                    .iter()
+                    .position(|t| std::ptr::eq(Arc::as_ptr(t), team.as_ptr()));
+                i.map(|i| teams.swap_remove(i))
+            };
+            drop(removed);
+        }
     }
     /// The world PEs the allocation spans, in order: those with a remote key (a sub-team's allocation only has its own
     /// members') and the local PE, which is handled without one.
@@ -2192,6 +2257,7 @@ impl UcxAlloc {
             node_base_offset: self.node_base_offset + offset,
             alloc_table: self.alloc_table.clone(),
             ucc_team: self.ucc_team.clone(),
+            ucc_sub_teams: self.ucc_sub_teams.clone(),
         };
 
         debug!(target: "ucx", "Created UCX sub-allocation: {:?}", alloc);
@@ -2255,6 +2321,7 @@ impl UcxAlloc {
                 remote_keys.clone(),
             ),
             ucc_team: self.ucc_team.clone(),
+            ucc_sub_teams: self.ucc_sub_teams.clone(),
         };
 
         unsafe {
@@ -2330,6 +2397,7 @@ impl UcxAlloc {
                 remote_keys.clone(),
             ),
             ucc_team: self.ucc_team.clone(),
+            ucc_sub_teams: self.ucc_sub_teams.clone(),
         };
 
         debug!(target: "ucx", "Converted UCX alloc to rt-alloc: {:?}", alloc);
@@ -3046,7 +3114,7 @@ impl UcxAlloc {
         result: &mut [T],
         blocking: bool,
     ) -> Result<Option<UccRequest>, ucc::Error> {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             let req = ucc_team.allgather(src, result)?;
 
             if blocking {
@@ -3056,7 +3124,7 @@ impl UcxAlloc {
                 Ok(Some(req))
             }
         } else {
-            panic!("UCC team not initialized for allgather");
+            panic!("UCC team not initialized (or destroyed at the world teardown) for allgather");
         }
     }
 
@@ -3067,7 +3135,7 @@ impl UcxAlloc {
         result: &mut [T],
         blocking: bool,
     ) -> Result<Option<UccRequest>, ucc::Error> {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             let req = ucc_team.allreduce(src, result, op.clone())?;
             if blocking {
                 self.wait_ucc_request(&req)?;
@@ -3076,7 +3144,7 @@ impl UcxAlloc {
                 Ok(Some(req))
             }
         } else {
-            panic!("UCC team not initialized for allreduce");
+            panic!("UCC team not initialized (or destroyed at the world teardown) for allreduce");
         }
     }
 
@@ -3086,7 +3154,7 @@ impl UcxAlloc {
         src_and_result: &mut [T],
         blocking: bool,
     ) -> Result<Option<UccRequest>, ucc::Error> {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             let req = ucc_team.allreduce_inplace(src_and_result, op.clone())?;
             if blocking {
                 self.wait_ucc_request(&req)?;
@@ -3095,7 +3163,7 @@ impl UcxAlloc {
                 Ok(Some(req))
             }
         } else {
-            panic!("UCC team not initialized for allreduce");
+            panic!("UCC team not initialized (or destroyed at the world teardown) for allreduce");
         }
     }
 
@@ -3105,7 +3173,7 @@ impl UcxAlloc {
         result: &mut [T],
         blocking: bool,
     ) -> Result<Option<UccRequest>, ucc::Error> {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             let req = ucc_team.allgather(src, result)?;
             if blocking {
                 self.wait_ucc_request(&req)?;
@@ -3114,7 +3182,7 @@ impl UcxAlloc {
                 Ok(Some(req))
             }
         } else {
-            panic!("UCC team not initialized for alltoall");
+            panic!("UCC team not initialized (or destroyed at the world teardown) for alltoall");
         }
     }
 
@@ -3125,7 +3193,7 @@ impl UcxAlloc {
         slice_or_pe: RootOrSliceMut<'_, T>,
         blocking: bool,
     ) -> Result<Option<UccRequest>, ucc::Error> {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             let (result, root_pe) = match slice_or_pe {
                 RootOrSliceMut::Root(result) => (Some(result), ucc_team.team_pe()),
                 RootOrSliceMut::NotRoot(root_pe) => (None, root_pe),
@@ -3147,7 +3215,7 @@ impl UcxAlloc {
                 Ok(Some(req))
             }
         } else {
-            panic!("UCC team not initialized for reduce");
+            panic!("UCC team not initialized (or destroyed at the world teardown) for reduce");
         }
     }
 
@@ -3157,7 +3225,7 @@ impl UcxAlloc {
         slice_or_pe: RootOrSliceMut<'_, T>,
         blocking: bool,
     ) -> Result<Option<UccRequest>, ucc::Error> {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             let (result, root_pe) = match slice_or_pe {
                 RootOrSliceMut::Root(result) => (Some(result), ucc_team.team_pe()),
                 RootOrSliceMut::NotRoot(root_pe) => (None, root_pe),
@@ -3177,7 +3245,7 @@ impl UcxAlloc {
                 Ok(Some(req))
             }
         } else {
-            panic!("UCC team not initialized for gather");
+            panic!("UCC team not initialized (or destroyed at the world teardown) for gather");
         }
     }
 
@@ -3186,7 +3254,7 @@ impl UcxAlloc {
         root_src: RootSrcOrSliceMut<'_, T>,
         blocking: bool,
     ) -> Result<Option<UccRequest>, ucc::Error> {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             let (buf, root_pe) = match root_src {
                 RootSrcOrSliceMut::Root(src) => (src, ucc_team.team_pe()),
                 RootSrcOrSliceMut::NotRoot(result, root_pe) => (result, root_pe),
@@ -3204,7 +3272,7 @@ impl UcxAlloc {
                 Ok(Some(req))
             }
         } else {
-            panic!("UCC team not initialized for broadcast");
+            panic!("UCC team not initialized (or destroyed at the world teardown) for broadcast");
         }
     }
 
@@ -3214,7 +3282,7 @@ impl UcxAlloc {
         src_or_root_pe: RootSrcSliceOrNone<'_, T>,
         blocking: bool,
     ) -> Result<Option<UccRequest>, ucc::Error> {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             let (src, root_pe) = match src_or_root_pe {
                 RootSrcSliceOrNone::Root(src) => (src, ucc_team.team_pe()),
                 RootSrcSliceOrNone::NotRoot(root_pe) => (
@@ -3231,7 +3299,7 @@ impl UcxAlloc {
                 Ok(Some(req))
             }
         } else {
-            panic!("UCC team not initialized for scatter");
+            panic!("UCC team not initialized (or destroyed at the world teardown) for scatter");
         }
     }
 
@@ -3242,7 +3310,7 @@ impl UcxAlloc {
         result: &mut [T],
         blocking: bool,
     ) -> Result<Option<UccRequest>, ucc::Error> {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             let req = ucc_team.reduce_scatter(src, result, op.clone())?;
             if blocking {
                 self.wait_ucc_request(&req)?;
@@ -3251,12 +3319,14 @@ impl UcxAlloc {
                 Ok(Some(req))
             }
         } else {
-            panic!("UCC team not initialized for reduce_scatter");
+            panic!(
+                "UCC team not initialized (or destroyed at the world teardown) for reduce_scatter"
+            );
         }
     }
 
     pub(crate) fn wait_ucc_request(&self, req: &UccRequest) -> Result<(), ucc::Error> {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             while let Err(err) = req.test() {
                 if !matches!(err, Error::Inprogress) {
                     return Err(err);
@@ -3266,14 +3336,16 @@ impl UcxAlloc {
             }
             Ok(())
         } else {
-            panic!("UCC team not initialized for waiting on UCC request");
+            panic!(
+                "UCC team not initialized (or destroyed at the world teardown) for waiting on UCC request"
+            );
         }
     }
 
     /// Non-blocking, single-shot-per-call version of `wait_ucc_request`. Caller
     /// must keep polling (e.g. via a waker) until this returns `Poll::Ready`.
     pub(crate) fn poll_wait_ucc_request(&self, req: &UccRequest) -> Poll<Result<(), ucc::Error>> {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             match req.test() {
                 Ok(()) => Poll::Ready(Ok(())),
                 Err(Error::Inprogress) => {
@@ -3283,7 +3355,9 @@ impl UcxAlloc {
                 Err(e) => Poll::Ready(Err(e)),
             }
         } else {
-            panic!("UCC team not initialized for waiting on UCC request");
+            panic!(
+                "UCC team not initialized (or destroyed at the world teardown) for waiting on UCC request"
+            );
         }
     }
 
@@ -3325,7 +3399,7 @@ impl UcxAlloc {
     }
 
     pub(crate) fn wait_ucc_all(&self) {
-        if let Some(ucc_team) = &self.ucc_team {
+        if let Some(ucc_team) = self.ucc() {
             loop {
                 ucc_team.context.progress().unwrap();
                 let completed = ucc_team
@@ -3342,7 +3416,7 @@ impl UcxAlloc {
             }
         }
         // else {
-        //     panic!("UCC team not initialized for waiting on UCC requests");
+        //     panic!("UCC team not initialized (or destroyed at the world teardown) for waiting on UCC requests");
         // }
     }
 
@@ -3401,6 +3475,7 @@ impl Drop for UcxAlloc {
                         .lock()
                         .unwrap()
                         .retain(|(a, _)| a.mem.inner.addr != self.mem.inner.addr);
+                    self.release_ucc_sub_team();
                 }
                 if fabric_ref_count == 1 {
                     let mem_handles_count = Arc::strong_count(mem_handles);
@@ -3436,6 +3511,7 @@ impl Drop for UcxAlloc {
                         .lock()
                         .unwrap()
                         .retain(|(a, _)| a.mem.inner.addr != self.mem.inner.addr);
+                    self.release_ucc_sub_team();
                 }
                 // if fabric_ref_count == 1 {
                 //     let mem_handles_count = Arc::strong_count(&mem_handles);

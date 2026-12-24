@@ -10,18 +10,35 @@
 //!   corners).
 //! - [`Exact::EguchiHanson`]: the toric Eguchi-Hanson potential in log coordinates `ξ = (log|z_1|², log|z_2|²)`,
 //!   `φ(ξ) = K(e^{ξ_1} + e^{ξ_2})` with `K(s) = R + a² log(s / (a² + R))`, `R = √(s² + a⁴)`. Then `K' = R / s` and
-//!   `K'(K' + s K'') = 1`, so `det D²φ = e^{ξ_1 + ξ_2}` exactly (Ricci-flat): the 2-D closed-form acceptance case
-//!   (Q1), on an interior box with Dirichlet data from `φ`. An oracle file ([`EhOracle`]) may give `a`, the box and
+//!   `K'(K' + s K'') = 1`, so `det D²φ = e^{ξ_1 + ξ_2}` exactly (Ricci-flat): the 2-D closed-form acceptance case,
+//!   on an interior box with Dirichlet data from `φ`. An oracle file ([`EhOracle`]) may give `a`, the box and
 //!   reference values; without one the closed form is evaluated in the crate.
 //!
 //! Schemes ([`MaScheme`]): the central 9-point [`MongeAmpere9`] (GMRES with the rediscretized GMG cycle) or the wide
-//! stencil [`MongeAmpereWide`] (GMRES with [`BlockIlu0`]). The S2 rule: `Degenerate` and `Singular` are refused on
-//! the 9-point scheme unless [`Spec::eps`] `> 0` (the run then solves `det D²u = f + eps`, whose error against `u`
+//! stencil [`MongeAmpereWide`] (GMRES with [`BlockIlu0`]). The rough-case rule: `Degenerate` and `Singular` are refused
+//! on the 9-point scheme unless [`Spec::eps`] `> 0` (the run then solves `det D²u = f + eps`, whose error against `u`
 //! is reported, not bounded).
 //!
 //! Every run starts from the Poisson initial guess (`Δ_h u = 2 √f`) and solves with Newton-Krylov (backtracking) to
 //! `|F| <= max(rtol |F_0|, rtol |F(u_guess)|)`: the second term is the floor of the continuation steps, which start
 //! close to their solutions.
+//!
+//! **Newton's tolerance** ([`Spec::rtol`]): the 9-point scheme defaults to `rtol = 1e-8`, the wide stencil to
+//! `1e-10`. The residual of the 9-point scheme cannot be driven below a rounding floor that grows like `h^{-2}`
+//! (the operator's scale), and from `n = 1023` on `1e-10` lies below it, so the backtracking line search fails
+//! (Newton stalls at the floor; measured with and without coarse-level agglomeration). `1e-8` converges up to
+//! `n = 4095` (4 Newton steps; the error `|u_h - u|_∞` is the discretization error, unchanged in its leading digits
+//! from `1e-10` where both converge). At `n = 8191` `1e-8` is below the floor too and the line search fails: such
+//! grids need `Spec::with_rtol(1e-7)` or looser. A tighter tolerance on small grids is `Spec::with_rtol(1e-10)`.
+//!
+//! The wide stencil keeps `1e-10`, and here the tolerance is not what limits large grids. Its semismooth Newton
+//! (the active direction pair changes between steps) needs more steps as `n` grows: 19 at `n = 255` and 49 at
+//! `n = 511` (smooth case, `w = 2`, 32 PEs; `1e-8` saves 2-3 steps). From `n = 1023` on it reaches the limit of 60
+//! steps with `|F|` far above either tolerance (about `0.1` at `n = 1023`, `0.65` at `n = 2047`), so `1e-10` and
+//! `1e-8` fail alike. The loosest tolerances that converge within 60 steps were `1e-4` at `n = 1023` and `1e-3` at
+//! `n = 2047`. The wide stencil's error is set by its angular resolution (about `7.5e-4` for `w = 2` in the smooth
+//! case, flat in `h`), so such a loose tolerance costs little accuracy (`7.6e-4` and `8.4e-4`). Treat it as a
+//! workaround to set explicitly with `Spec::with_rtol`; it is not a default.
 //! The report ([`run`]) records the error `|u_h - u|_∞` at the grid points, the Newton and inner iterations, and
 //! checks that Newton converged; the order in `h` is checked across sizes by the tests. It also records the discrete
 //! convexity of the result ([`MongeAmpere9::convexity`]): `nonconvex_nodes` and `min_hess_eig`, and a `convex` check
@@ -526,7 +543,8 @@ pub struct Spec {
     pub scheme: MaScheme,
     /// `f + eps` on the 9-point scheme for the degenerate and singular cases (default 0)
     pub eps: f64,
-    /// Newton's relative tolerance (default 1e-10)
+    /// Newton's relative tolerance (default 1e-8 on the 9-point scheme, 1e-10 on the wide stencil; see the module
+    /// documentation for the rounding floor that sets it)
     pub rtol: f64,
     /// the inner relative tolerance cap (default 1e-4, Eisenstat-Walker below it)
     pub inner_rtol: f64,
@@ -544,7 +562,11 @@ impl Spec {
             exact,
             scheme,
             eps: 0.0,
-            rtol: 1e-10,
+            // the 9-point residual's rounding floor passes 1e-10 at n = 1023 (the module documentation)
+            rtol: match scheme {
+                MaScheme::NinePoint => 1e-8,
+                MaScheme::Wide { .. } => 1e-10,
+            },
             inner_rtol: 1e-4,
             cont_steps: 4,
             oracle: None,
@@ -575,7 +597,7 @@ impl Spec {
         Grid::<2>::cube(self.n, lo, hi, Boundary::Dirichlet)
     }
 
-    /// The S2 rule and the parameters (local).
+    /// The rough-case rule (module docs) and the parameters (local).
     pub fn validate(&self) -> Result<(), PdeLocalError> {
         let rough = matches!(self.exact, Exact::Degenerate | Exact::Singular);
         let positive = self.eps > 0.0;

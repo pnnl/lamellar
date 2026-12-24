@@ -4,7 +4,9 @@
 //! preview. Its API may still change, and it is not published on crates.io; the first crates.io release waits until
 //! the API is final.
 //!
-//! Version 0.1 provides two solver families with one set of calling conventions:
+//! Version 0.1 provides Krylov propagation, linear, nonlinear and block eigen solvers, time integrators, tall-skinny
+//! QR and dense kernels, Riemannian L-BFGS and exact linear algebra mod `p`, all with one set of calling
+//! conventions. The conventions are stated for the two families with their own error types:
 //!
 //! - [`krylov`] (floating point, `f64` / [`c64`]): Lanczos propagation `psi(t) = exp(-i t H) psi(0)`
 //!   ([`krylov::Evolution::Unitary`]) and `psi(t) = exp(-t A) psi(0)` ([`krylov::Evolution::Diffusive`]) for a
@@ -14,7 +16,7 @@
 //!   sparse integer matrices by block Wiedemann and elimination, with certificates and CRT lifting. See its module
 //!   documentation for a quick start.
 //!
-//! and the infrastructure they share:
+//! the infrastructure every module shares:
 //!
 //! - [`linalg::tridiag`]: a symmetric tridiagonal eigensolver (implicit QL / QR with Wilkinson shifts).
 //! - [`comm`]: the [`comm::Comm`] trait (sums over the PEs of a team: `f64`, and on the same transport `u64` sum /
@@ -38,6 +40,8 @@
 //! - [`linear`]: linear operators ([`linear::LinearOperator`], [`linear::OpProps`], [`linear::Shifted`],
 //!   [`linear::AsHermitian`] / [`linear::AsLinear`]), preconditioners ([`linear::Identity`], [`linear::Jacobi`])
 //!   and the solvers CG / PCG, COCG and GMRES(m) ([`linear::LinearSolver`]).
+//! - [`eigen`]: block eigensolvers (Chebyshev-filtered subspace iteration, LOBPCG, thick-restart Lanczos) for the
+//!   lowest or highest eigenpairs of a Hermitian operator or a Hermitian-definite pencil.
 //! - [`nonlinear`]: inexact Newton-Krylov (Eisenstat-Walker forcing, backtracking and nonmonotone line searches,
 //!   JFNK) and parameter continuation.
 //! - [`time`]: fixed-step integrators (the θ-method, Crank-Nicolson, RK4; leapfrog and Newmark for `u'' = -K u + f`), and

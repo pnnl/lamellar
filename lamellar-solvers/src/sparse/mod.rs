@@ -1,8 +1,8 @@
-//! Compressed sparse rows ([`CsrMatrix`]) over small integers or field elements, and (feature `lamellar`) their
-//! row distribution over a team (`dist`).
+//! Compressed sparse rows ([`CsrMatrix`]) over small integers, field elements or floating-point values;
+//! [`CsrOperator`], a floating-point CSR operator for the linear solvers and eigensolvers; and (feature `lamellar`)
+//! their row distribution over a team (`dist`).
 //!
-//! The module is shared with later floating-point solvers; nothing here depends on `modp`. In 0.1 it is compiled
-//! with the `modp` feature.
+//! The module is compiled with every feature set and nothing here depends on `modp`, which uses it.
 
 #![forbid(unsafe_code)]
 
@@ -362,7 +362,7 @@ impl<V: SparseValue> CsrMatrix<V> {
 }
 
 impl<S: SmallInt> CsrMatrix<S> {
-    /// `max |c|` over stored entries (0 for an empty matrix); passed to `lazy_terms_small` by the kernels (M13).
+    /// `max |c|` over stored entries (0 for an empty matrix); passed to `lazy_terms_small` by the kernels.
     pub fn max_abs(&self) -> u32 {
         self.vals
             .iter()
@@ -373,7 +373,7 @@ impl<S: SmallInt> CsrMatrix<S> {
 }
 
 impl CsrMatrix<i64> {
-    /// Narrow to a small-integer matrix. Err unless every entry has `|c| <= 2^15` *and* fits `S` (M13: the check is on
+    /// Narrow to a small-integer matrix. Err unless every entry has `|c| <= 2^15` *and* fits `S` (the check is on
     /// `|c|`, not only on the type's range).
     pub fn to_small<S: SmallInt>(&self) -> Result<CsrMatrix<S>, SparseError> {
         let mut vals = Vec::with_capacity(self.vals.len());

@@ -9,7 +9,7 @@
 //! ```
 //!
 //! The tolerance passed is the case's `eta` (`ResidualTol::Absolute`), the kernel threshold its `tau`
-//! (`KernelTol::Absolute`); the solvers converge at `eta / 2` and verify at `eta` (T2). Environment:
+//! (`KernelTol::Absolute`); the solvers converge at `eta / 2` and verify at `eta`. Environment:
 //! `S1_RAYON_THREADS` (rayon pool per PE, default 1), `S1_COMMIT` and `S1_PROVIDER` (recorded in the
 //! `implementation` block), `S1_SEED` (default 1), `S1_LOBPCG_EVERY` (LOBPCG's `ckpt_every`, default 50).
 //!
@@ -454,7 +454,7 @@ impl Driver {
                     lamellar_solvers::eigen::BKind::Semidefinite
                 };
                 if self.method == "lobpcg" && c.get("block_structure").is_some() {
-                    // W1: block-Jacobi of A + delta B on B's blocks (this PE's part of them)
+                    // block-Jacobi of A + delta B on B's blocks (this PE's part of them)
                     let delta: f64 = std::env::var("S1_BJ_DELTA")
                         .ok()
                         .and_then(|s| s.parse().ok())
@@ -557,18 +557,12 @@ pub fn run(comm: &mut TeamComm, args: &[String]) -> R<()> {
     let method = args.get(2).cloned().unwrap_or_else(|| "auto".into());
     method_of(&method)?;
     let sel = args.get(3).cloned().unwrap_or_else(|| "standard".into());
-    let threads: usize = std::env::var("S1_RAYON_THREADS")
-        .ok()
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(1);
+    let threads = crate::pool::threads("S1_RAYON_THREADS");
     let seed: u64 = std::env::var("S1_SEED")
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(1);
-    rayon::ThreadPoolBuilder::new()
-        .num_threads(threads)
-        .build_global()
-        .map_err(e2s)?;
+    crate::pool::check(threads)?;
     let (me, np) = (comm.rank(), comm.size());
     let stem = outp
         .file_stem()

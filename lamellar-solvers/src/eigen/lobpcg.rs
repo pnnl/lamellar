@@ -218,7 +218,7 @@ fn orth_against<S: Scalar, C: Comm + ?Sized, E>(
     Ok(())
 }
 
-/// Fused [`orth_against`] (one pass) and [`svqb`] (S1-PERF-GRAM1, `LobpcgOpts::fused`): one all-reduce of
+/// Fused [`orth_against`] (one pass) and [`svqb`] (`LobpcgOpts::fused`): one all-reduce of
 /// `[X^H B Q ; Q^H B Q]`, then `Q <- Q - X G` and SVQB with the Gram `Q^H B Q - G^H G` of the updated block (exact
 /// in exact arithmetic for a `B`-orthonormal `X`). LOBPCG's `Q = [W | P]` is already `B`-orthogonal to `X` up to
 /// round-off (W by [`pre_orth`], P by construction), so `G` is small and the correction does not cancel; the measured
@@ -647,7 +647,7 @@ where
             st.delta = gap.max(tols[0]);
             st.delta_fixed = true;
         }
-        // convergence at half the tolerance (T2), then the fresh verification at the tolerance
+        // convergence at half the tolerance, then the fresh verification at the tolerance
         if (0..nev).all(|j| st.res[j] <= 0.5 * tols[j]) {
             let t0 = std::time::Instant::now();
             let mut ax = vec![S::zero(); n * b];
@@ -767,7 +767,7 @@ where
         // Rayleigh-Ritz on S = [X | Q] (B-orthonormal): the standard eigh of S^H A S
         let t0 = std::time::Instant::now();
         let mut s = st.x.concat(n, &q, run.par);
-        // the measured B-orthonormality of S (N5): above 1e-12, SVQB on all of S (the Rayleigh-Ritz depends on the
+        // the measured B-orthonormality of S: above 1e-12, SVQB on all of S (the Rayleigh-Ritz depends on the
         // span only) and P is dropped for this step (its coefficients need the X | Q split)
         // S^H B S and S^H A S in one all-reduce (the same bits as two); the A-Gram is dropped if the check
         // re-orthogonalises S

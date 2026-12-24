@@ -1,7 +1,7 @@
 //! Certificates and their verification: rank lower bounds from pivots, kernel vectors mod p and over Z,
 //! composition-zero checks, partition-independent matrix digests, and the [`RankRecord`] text record.
 //!
-//! # What is proven (corrected statements, review M5)
+//! # What is proven
 //!
 //! - [`Certificate::RankLowerBound`]: the `r x r` submatrix is nonsingular mod p, so `rank_p(A) >= r` and hence
 //!   `rank_Q(A) >= r`. Verified by an elimination independent of the one that produced it.
@@ -9,10 +9,10 @@
 //!   `rank_p(A) <= ncols - k`.
 //! - [`Certificate::KernelZ`]: `k` integer vectors with `A x = 0` over Z. The verifier computes the `k x k` minor `m`
 //!   of the vectors on `free` and requires `m != 0`. Then `rank_Q(A) <= ncols - k`, and `rank_p(A) <= ncols - k` for
-//!   every prime `p` that does **not divide** `m` (M5a). [`Verified::upper_p_all_except`] carries `(|m|, bound)`.
+//!   every prime `p` that does **not divide** `m`. [`Verified::upper_p_all_except`] carries `(|m|, bound)`.
 //! - [`CompositionEvidence::ExactInteger`]: every entry of the integer product is zero: proven over Z.
 //! - [`CompositionEvidence::Random`]: proves "`D_k D_{k+1} = 0` mod p" for each listed prime with false-pass
-//!   probability at most `p^-trials` (M5b). Over Z only with the recorded entry bound `E < M/2`, `M` the product of
+//!   probability at most `p^-trials`. Over Z only with the recorded entry bound `E < M/2`, `M` the product of
 //!   the primes; without it, only the mod-p statement is reported.
 //!
 //! The word "proven" is reserved for these verified certificates and their combination; a Wiedemann rank is
@@ -171,9 +171,9 @@ pub(crate) fn combine_id<C: crate::comm::Comm + ?Sized>(
     Ok(finish_id(nrows, ncols, buf[8], &out))
 }
 
-/// **Collective.** The [`MatrixId`] of a row-distributed integer matrix: the same value as [`matrix_id`] of the
-/// whole matrix, on every PE, for every PE count and layout (each PE hashes its rows with their global indices and
-/// global, sorted columns; the hashes are added mod `2^256`, design §4.8). All PEs or none.
+/// **Collective.** The [`MatrixId`] of a row-distributed integer matrix: the same value as [`matrix_id`] of the whole
+/// matrix, on every PE, for every PE count and layout (each PE hashes its rows with their global indices and global,
+/// sorted columns; the hashes are added mod `2^256`, so their sum does not depend on the partition). All PEs or none.
 #[cfg(feature = "lamellar")]
 pub fn matrix_id_dist<C, V>(
     comm: &mut C,
@@ -1144,7 +1144,7 @@ mod tests {
         let r = verify(&a, &c).unwrap();
         assert_eq!(r.upper_q, Some(1));
         assert_eq!(r.rank_p(3), None); // no lower bound
-        // with the free coordinate 1 the minor is -2: no rank_p bound at p = 2 (M5a)
+        // with the free coordinate 1 the minor is -2: no rank_p bound at p = 2 (p divides the minor)
         let v = SparseVecZ {
             idx: vec![0, 1],
             vals: vec![BigInt::from(1), BigInt::from(-2)],
@@ -1346,7 +1346,7 @@ mod tests {
             verify_composition_exact(&d1, &d1),
             Err(CertError::Malformed("shapes"))
         );
-        // a random check without an entry bound proves only "zero mod p" (M5b)
+        // a random check without an entry bound proves only "zero mod p"
         let ev = CompositionEvidence::Random {
             primes: vec![1_000_003],
             trials: 2,
