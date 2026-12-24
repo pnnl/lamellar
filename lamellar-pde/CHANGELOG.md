@@ -1,8 +1,8 @@
 # Changelog
 
-## Unreleased (ships with the Lamellar 0.9.x point release)
+## Preview in the Lamellar 0.9.2 repository and tag (2026-12-24; not published)
 
-**Experimental.** lamellar-pde ships with the Lamellar 0.9.x repository and release tag as an experimental preview. Its
+**Experimental.** lamellar-pde ships with the Lamellar 0.9.2 repository and release tag as an experimental preview. Its
 API may still change, and it is not published (`publish = false`).
 
 - First preview: box-decomposed structured grids and one-sided halo exchange, stencil operators, the time-dependent

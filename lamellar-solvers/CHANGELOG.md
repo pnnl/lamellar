@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0 (2026-12-24, with Lamellar 0.9.2 "Stability and Performance")
 
 **Experimental.** lamellar-solvers 0.1 is published on crates.io with Lamellar 0.9.2 as an experimental preview. Its
 API may still change in 0.2.
@@ -181,7 +181,7 @@ Fixes (found in review and by the oracle and S1 runs before any release):
   Veselic) if the tridiagonal iteration still does not converge. Both take the same path, so their eigenvalues have
   the same bits.
 
-## 0.1.0 (unreleased)
+### Contents of the first release
 
 First release.
 
@@ -256,7 +256,7 @@ First release.
   result bits on the machine (`matrixmultiply-0.3-noavx512-<16 hex digits>`), so a resume built with a kernel that
   gives other bits is refused. The exact pinned set is at the tag `solvers/pinned-dependencies-bit-identical`.
 
-### API normalization (breaking, relative to the pre-release snapshots)
+#### API normalization (breaking, relative to the pre-release snapshots)
 
 Both families now share one set of conventions (see `docs/CALLING-CONVENTIONS.md`). For code written against an
 earlier snapshot:

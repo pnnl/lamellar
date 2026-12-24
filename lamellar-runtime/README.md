@@ -712,6 +712,7 @@ All other branches are active feature branches and may or may not be in a workin
 
 NEWS
 ----
+* December 2026: Beta release -- v0.9.2 "Stability and Performance" (with `lamellar-openshmem` 0.2.2, `lamellar-solvers` 0.1.0 and `lamellar-lseda` 0.1.0)
 * December 2026: Patch beta release -- v0.9.1 (with `lamellar-openshmem` 0.2.1)
 * December 2026: Beta release -- v0.9.0: OpenSHMEM on Lamellar (`lamellar-openshmem`), new optimized lamellae, `NetworkAtomicArray`
 * December 2026: Beta release candidate -- v0.9.0-rc.1
@@ -778,7 +779,7 @@ Note: we do an explicit build instead of `cargo run --examples` as they are inte
 
 HISTORY
 -------
-- version 0.9.2 (unreleased)
+- version 0.9.2, "Stability and Performance" (see the CHANGELOG for the full list)
   - default backend order: when several backends are compiled in and `LAMELLAR_BACKEND` is unset, `ucx` is now picked first (before, `libfabric` and `rofi_c` came ahead of it), since it is the recommended backend on InfiniBand (it performed best on most fine-grained operations and collectives in our scale tests); and the deprecated `libfabric-basic` and `libfabric-safe-basic` are now picked last, only when no other network backend is compiled in (before, they came ahead of `ucx` and `ucx-basic`). The order is `ucx`, `libfabric`, `rofi_c`, `ucx-basic`, `libfabric-basic`, `libfabric-safe-basic`, else `local`. This changes the backend only for builds with `enable-ucx` and `enable-libfabric` or `enable-rofi-c` both compiled in; `LAMELLAR_BACKEND=libfabric` (or `rofi_c`) restores the old choice. Builds with one network backend (CXI/Slingshot builds normally have no `enable-ucx`), or with `LAMELLAR_BACKEND` set, are unchanged
   - deprecated, to be removed in 0.10: the `libfabric-basic` and `libfabric-safe-basic` lamellae (`Backend::LibfabricBasic`, `Backend::LibfabricSafeBasic`, features `enable-libfabric-basic` / `enable-libfabric-safe-basic`; the 0.8 `libfabric-sys` and `libfabric` backends), which are slower than `libfabric` on every measured workload. Use `libfabric` instead. They still work as before; selecting one prints a one-time `[LAMELLAR WARNING]`
   - faster `AtomicArray` single-element operations: a remote value-returning operation gets its result in the reply to its active message (2-3x lower latency, e.g. a `fetch_add` to a PE on another node about 36 µs instead of 79 µs with `ucx`), and an operation on an element of this PE or of a PE on the same node runs directly with a CPU atomic (about 0.5 µs instead of 55-65 µs). Coherence with the owner's local accesses is kept and no network atomics are used; `LAMELLAR_ATOMIC_ARRAY_DIRECT=off` turns the direct path off. A division or remainder by zero on such an element now panics on the calling thread

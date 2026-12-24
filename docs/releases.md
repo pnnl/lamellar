@@ -17,10 +17,28 @@ The latest published release of `lamellar` is {{ site.lamellar_version }}
 
 ## 0.9.2 — Stability and Performance
 
-Release date: to be announced.
+Tag: [`runtime/v0.9.2`](https://github.com/pnnl/lamellar/releases/tag/runtime/v0.9.2), released 2026-12-24 with
+`lamellar-openshmem` 0.2.2 and `lamellar-openshmem-tools` 0.2.2, and the first, experimental releases of
+`lamellar-solvers` 0.1.0 and `lamellar-lseda` 0.1.0.
 
-{: .note }
-The 0.9.2 release notes will be added here when the release is tagged.
+A stability and performance release, mostly for the network backends. It removes or changes no public API (a few
+items are deprecated), so a correct 0.9 program compiles and behaves as before. The minimum Rust version is now 1.100.
+
+- **Stability.** Hangs, crashes and silent wrong results found under load and at scale on the UCX, libfabric and ROFI
+  backends are fixed: start-up and teardown deadlocks, use-after-free of in-flight operands, stale messages under
+  relaxed PCIe ordering, waits that never finished, and memory leaks. Where the runtime cannot continue, it now stops
+  with a clear error.
+- **Performance.** Single-element `AtomicArray` operations are 2-3x faster to other nodes and about 100x faster on the
+  node. On libfabric, broadcast and small all-gathers no longer grow linearly with the PE count, and large
+  all-reduces are 2-4x faster. Idle worker threads park after a bounded spin.
+- **Backends.** UCX is picked first when several network backends are compiled in. The `libfabric-basic` and
+  `libfabric-safe-basic` backends are deprecated and will be removed in 0.10. `lamellar-libfabric-sys` and
+  `lamellar-libfabric` move to 0.2 (the bundled libfabric 2.8.0).
+- **New crates.** `lamellar-solvers` (distributed Krylov, eigen and linear solvers, time integrators and exact linear algebra mod p) and `lamellar-lseda` (large-scale
+  exploratory data analysis) are published as experimental previews; their APIs may change in 0.2. `lamellar-pde`
+  ships in the repository only.
+
+See the runtime CHANGELOG for the full list and the known issues.
 
 ## 0.9.1
 

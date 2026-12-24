@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-24, with Lamellar 0.9.2 "Stability and Performance")
 
 **Experimental.** First version of lamellar-lseda (large-scale exploratory data analysis on Lamellar). The interfaces
 may change in any release.

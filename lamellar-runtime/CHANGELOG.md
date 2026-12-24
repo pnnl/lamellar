@@ -4,14 +4,14 @@ This file lists the user-visible changes to the `lamellar` runtime crate. Work-i
 `UCX-STAB1`) refer to the project's internal tracking and to the commit messages that carry the details and the test
 results.
 
-## Unreleased (0.9.x point release)
+## 0.9.2 — Stability and Performance (2026-12-24)
 
-A stability and hardening release, mostly for the network backends. Nothing in it removes or changes public API (some
+A stability and performance release, mostly for the network backends. Nothing in it removes or changes public API (some
 items are deprecated, see Deprecated): a correct 0.9 program compiles, with Rust 1.100 or later, and behaves as
 before. Where a hang, a crash or a silent wrong result used to happen, the run now completes, or it stops with a clear
 error. This section lists the changes since 0.9.1.
 
-The fixes were tested on a 32-node InfiniBand cluster (2 to 18 nodes at 16 PEs x 4 threads per node) and, for
+The fixes were tested on a 32-node InfiniBand cluster (2 to 32 nodes at 16 PEs x 4 threads per node) and, for
 start-up, teardown and AM latency, at 512 and 1024 PEs on a larger production cluster.
 
 The repository and release tag also carry three experimental crates, each with its own CHANGELOG: `lamellar-solvers`
@@ -497,5 +497,6 @@ All of these still work as before and are to be removed in 0.10.
 - One PE per core (64 PEs x 1 thread per node) is untested and not recommended. Use about 16 PEs x 4 threads per
   node (PE-LAYOUT2).
 - Inside this repository, the runtime builds the `pmi`, ROFI, libfabric and UCX sys crates from the checkout
-  (`[patch.crates-io]`), because their fixes are not published yet. They have to be published before a crates.io
-  release. In particular, `pmi` 0.1.4 must carry both the leak fixes (PMI-LEAK1) and the job-id fix (PMI-JOBID1).
+  (`[patch.crates-io]`). A crates.io build of `lamellar` 0.9.2 uses the versions published with it: `pmi` 0.1.4
+  (with the leak and job-id fixes, PMI-LEAK1 and PMI-JOBID1), `rofisys` 0.5.3, `ucx-sys` 0.1.3, and
+  `lamellar-libfabric-src`, `lamellar-libfabric-sys` and `lamellar-libfabric` 0.2.0.

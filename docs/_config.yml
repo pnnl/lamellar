@@ -8,7 +8,7 @@ baseurl: "/lamellar"
 repository: pnnl/lamellar
 
 # Latest published lamellar release; update here (only here) when a release is tagged.
-lamellar_version: "0.9.1"
+lamellar_version: "0.9.2"
 
 remote_theme: just-the-docs/just-the-docs@v0.10.2
 

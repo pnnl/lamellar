@@ -45,10 +45,10 @@ Add Lamellar to `Cargo.toml`:
 ```toml
 [dependencies]
 # Workstation or single node (local and shared-memory backends):
-lamellar = "0.9.1"
+lamellar = "0.9.2"
 
 # Cluster: add a network backend (see "Choosing a backend" below)
-# lamellar = { version = "0.9.1", features = ["enable-ucx"] }
+# lamellar = { version = "0.9.2", features = ["enable-ucx"] }
 ```
 
 Write a program. This one sends a "hello" active message to every PE:
@@ -170,8 +170,8 @@ All environment variables are listed in the [runtime guide](lamellar-runtime/REA
 
 ## Status and releases
 
-- **Current release:** `lamellar` 0.9.1 on crates.io, plus `lamellar-openshmem` 0.2.1 and
-  `lamellar-openshmem-tools` 0.2.1. See the [release notes](https://github.com/pnnl/lamellar/releases).
+- **Current release:** `lamellar` 0.9.2, "Stability and Performance", on crates.io, plus `lamellar-openshmem` 0.2.2,
+  `lamellar-openshmem-tools` 0.2.2, and the experimental `lamellar-solvers` 0.1.0 and `lamellar-lseda` 0.1.0. See the [release notes](https://github.com/pnnl/lamellar/releases).
 - **Next:** 0.9.x patch releases with stability, correctness and performance fixes are developed on the
   `runtime/hardening-0.9` branch. Breaking API changes are planned for 0.10.
 - Lamellar is research software under active development, and not every planned feature is implemented yet.
