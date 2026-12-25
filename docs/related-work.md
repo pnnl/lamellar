@@ -55,7 +55,8 @@ Lamellar's backends are built on these layers rather than replacing them:
   the `libfabric` and legacy `rofi_c` backends.
 - [**PMIx**](https://pmix.github.io/) and [**PRRTE**](https://github.com/openpmix/prrte): process management
   and the default self-launcher.
-- [**GASNet-EX**](https://gasnet.lbl.gov/): the communication layer under UPC++, Chapel and others; a point of
+  
+[**GASNet-EX**](https://gasnet.lbl.gov/): is the communication layer under UPC++, Chapel and others; a point of
   reference for the services a PGAS runtime needs from the network.
 
 ## Rust in HPC
