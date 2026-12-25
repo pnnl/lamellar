@@ -81,8 +81,9 @@ on the put/get path does not also wait for this PE's earlier puts and gets (use 
 
 ### Other changes
 
-- **libfabric active-message latency no longer grows with the PE count**: an 8 B single-target active message
-  takes about 25 µs at 2 to 64 PEs on 2 nodes (before: about 29 µs at 2 PEs and 88 µs at 64 PEs).
+- **libfabric active-message latency grows only slightly with the PE count**: an 8 B single-target active message
+  takes about 25 µs at 2 to 64 PEs on 2 nodes and about 32 µs at 512 PEs (before: about 29 µs at 2 PEs, 88 µs at
+  64 PEs and 570 µs at 512 PEs).
 - **Array reductions** (`sum` on an `AtomicArray`) were rewritten: roughly 0.04-0.06x of the earlier time.
 - **Spawned `GlobalLockArray` operations**, with the FIFO lock queue: at 16 PEs, from about 85 ms to 0.4-0.7 ms
   per operation. Blocking lock-array operations cost 3-4 % more, the price of the fair queue.

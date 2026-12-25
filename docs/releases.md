@@ -29,8 +29,8 @@ items are deprecated), so a correct 0.9 program compiles and behaves as before. 
   relaxed PCIe ordering, waits that never finished, and memory leaks. Where the runtime cannot continue, it now stops
   with a clear error.
 - **Performance.** Single-element `AtomicArray` operations are 2-3x faster to other nodes and about 100x faster on the
-  node. On libfabric, broadcast and small all-gathers no longer grow linearly with the PE count, and large
-  all-reduces are 2-4x faster. Idle worker threads park after a bounded spin.
+  node. On libfabric, broadcast and 8-byte all-gathers are 11-12x faster at 512 PEs and about
+  4x faster at 32 PEs, and large all-reduces are 2-4x faster; their cost still grows with the PE count. Idle worker threads park after a bounded spin.
 - **Backends.** UCX is picked first when several network backends are compiled in. The `libfabric-basic` and
   `libfabric-safe-basic` backends are deprecated and will be removed in 0.10. `lamellar-libfabric-sys` and
   `lamellar-libfabric` move to 0.2 (the bundled libfabric 2.8.0).

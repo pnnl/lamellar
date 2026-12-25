@@ -405,7 +405,7 @@ All of these still work as before and are to be removed in 0.10.
   - *Coherence.* It is unchanged: both paths use the owner's CPU atomics, and no NIC atomics are used.
   - *Turning it off.* `LAMELLAR_ATOMIC_ARRAY_DIRECT=off` disables the direct path.
   - *Unchanged.* Batch operations, generic (lock-based) atomic arrays and sub-team arrays (PERF-ATOM2).
-- **libfabric collectives no longer grow linearly with the PE count.** libfabric's collective provider runs every
+- **libfabric broadcast, small all-gathers and large all-reduces are much faster.** libfabric's collective provider runs every
   all-gather as a ring of `P - 1` dependent steps and every broadcast as a scatter followed by that ring, and its
   all-reduce sends the whole buffer in every round. Memory region and array collectives on the libfabric backend now
   choose by operation, size and team size:
@@ -428,7 +428,7 @@ All of these still work as before and are to be removed in 0.10.
   dropping one part-way through (polled, then dropped before it completes) is the put/get path's documented error
   (H-14): later collectives on that array or region panic, where the provider path tolerated it (LF-COLL2).
 
-- **libfabric active-message latency no longer grows with the PE count.** Every allocation and sub-allocation used
+- **libfabric active-message latency grows only slightly with the PE count.** Every allocation and sub-allocation used
   to copy a per-PE table of remote regions, several times per message: about 1 µs per PE per round trip. They now
   share one table. A single-target 8 B AM now takes about 25 µs at 2 to 64 PEs on 2 nodes (before: 29 µs at 2 PEs,
   88 µs at 64 PEs) and about 32 µs at 512 PEs (before: about 570 µs) (AM-LAT-LF1).
