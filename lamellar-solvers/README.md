@@ -98,7 +98,7 @@ barrier); both barriers complete on every path. Two ways to fetch:
 - **planned** (`HaloPlan::build`, `Published::fetch_part`): the ghost runs that each part of a PE's rows reads, fetched
   in pieces of at most `HaloOpts::get_piece` rows. This path uses no active messages, so it works with
   `LAMELLAR_THREADS=1`.
-- **by id list** (new in 0.9.x): `Published::start_fetch_ids` / `wait_ids` fetch a sorted list of global rows without
+- **by id list**: `Published::start_fetch_ids` / `wait_ids` fetch a sorted list of global rows without
   a plan, non-blocking, one batched load per owner and piece, all in flight together, returned as an `IdsView`.
   `start_fetch_rows` / `fetch_rows` are the row-granular form for `f32`, `f64`, `u32` and `u64` (`RowFetchElem`): one
   active message per owner and piece carries a `u32` row offset per row, which is 2-3x cheaper than one index per
@@ -199,8 +199,8 @@ the packed triangles (an exact sum of a zero-padded buffer), and every PE merges
 so `R` is bitwise identical on every PE. `Q` is kept implicitly (`form_q`, `apply_q`, `apply_qh`); `tsqr_inplace`
 writes `Q` over `A`; `tall_svd` adds the SVD of `R` by one-sided Jacobi, with `RankTol` for the numerical rank and
 `null_space`. Wide input is trimmed to economy size `p = min(m, n)`, as in LAPACK. The all-gather moves
-`P n (n + 1) / 2` scalars per PE and every PE runs the `P - 1` PE-level merges, which is comfortable for `n <= 64` at
-`P <= 512` and `n <= 128` at `P <= 256`; above `TsqrOpts::gather_max_words` (2^24 words) the call returns
+`P n (n + 1) / 2` scalars per PE and every PE runs the `P - 1` PE-level merges. By that size, `n <= 64` at
+`P <= 512` and `n <= 128` at `P <= 256` stay under the gather cap; TSQR timings are measured only up to 32 PEs. Above `TsqrOpts::gather_max_words` (2^24 words) the call returns
 `Unsupported` on every PE.
 
 ### Dense kernels and the GEMM engine (`dense`)
@@ -326,7 +326,8 @@ and norms in a fixed SIMD lane order by default (`simd = true`). The other solve
   solver's `simd` option, then the default kernels.
 - `stats.kernels` of a Krylov or linear solve records the variant that ran (`KernelVariant`). The dist-tests print
   it as a `CONFIG kernels krylov=... gmres=...` line before their `DIGEST` lines.
-- The AVX2 code is the crate's only `unsafe`: one module, every block with a SAFETY comment. On other
+- The AVX2 code is one module, every `unsafe` block with a SAFETY comment. The crate's other `unsafe` is Lamellar
+  array access in `comm::team` and `dist`, and the `matrixmultiply` call in `dense::gemm`. On other
   architectures only the portable model is compiled, and `simd = true` means the default kernels.
 
 ## Initial performance
@@ -358,7 +359,7 @@ the GF/s figure come from a separate three-round run on UCX.
 
 LOBPCG, the 16 smallest eigenpairs of the 7-point Laplacian on 64×72×80 (368,640 rows, block 24, tolerance `1e-8`,
 402 iterations), 16 PEs per node × `LAMELLAR_THREADS=4`, no rayon pool. Minimum of 2 repetitions (1 at 1024 PEs).
-LOBPCG is dominated by small Gram all-reduces (576-5184 words, 13 calls per iteration before the change to 11 below),
+LOBPCG is dominated by small Gram all-reduces (576-5184 words, 13 calls per iteration before the change to the current 11),
 so it measures the collective.
 
 | PEs (nodes) | backend | flat reduce-scatter | node-aware (default) | fused, flat | node-aware + fused |
@@ -371,7 +372,10 @@ so it measures the collective.
 | 1024 (64) | libfabric | 138.7 | 7.62 | 42.98 | 4.91 |
 
 - The earlier default (an all-gather of every contribution up to 4096 words, `CommOpts::legacy()`) took 17.9 s at 128
-  PEs and 50.4 s at 512 PEs on UCX in a separate run. With the node-aware path, 1024 PEs are faster than 512.
+  PEs and 50.4 s at 512 PEs on UCX in a separate run.
+- **Scaling.** From 128 to 512 PEs the node-aware path is 1.8-2.1x faster (46-52% parallel efficiency; 51-58% with
+  the fused option). At 1024 PEs (360 rows per PE) it is 9-67% slower than at 512. Its gain at 1024 PEs is over the
+  flat path (6.7-18x), not over fewer PEs.
 - The node-aware runs in this table synchronised their rounds by team barriers. The release default synchronises them
   by epoch flags, with the same bits; at 256 PEs a node-aware call took 20-30% less time that way on UCX and about the
   same on libfabric.
@@ -610,7 +614,7 @@ let team = world.team();
 **Build the rayon pool before the `LamellarWorld`.** Every `par` option runs on the caller's current rayon pool. When
 other PEs share the node, `LamellarWorldBuilder::build` pins the PE's main thread to one core, and a thread inherits
 the CPU mask of the thread that starts it, so a pool built after the world runs all its threads on that one core. It
-cost 1.9-3.2x on the dense kernels at 16 PEs per node, 2.4-2.6x on LOBPCG and 2.7-3.0x on TSQR on two nodes (table
+cost 1.9-3.2x on the dense kernels at 16 PEs per node, 2.4-2.5x on LOBPCG and 2.7-2.9x on TSQR on two nodes (table
 above), and 5.5x on LOBPCG and 9x on TSQR at 4 PEs × 16 threads. A pool built before the world keeps the cores the
 launcher gave the process. The `solvers-dist` drivers build their global pool in `main`, before the world
 (`dist-tests/src/pool.rs`):
@@ -766,14 +770,15 @@ modp (library-managed): `block_wiedemann_checkpointed` writes the iterate blocks
 
 ## Limitations
 
-- Experimental: the API may change before the first crates.io release.
+- Experimental: the API may change in 0.2.
 - Bitwise reproducibility across PE counts is not provided for general floating-point reductions (tier 3); across
   machines, libm and the GEMM kernel may differ. GEMM uses one AVX2/FMA kernel on x86-64 (no AVX-512).
 - Thick-restart Lanczos is a baseline: it is slow on closely spaced spectra and can miss copies of a degenerate
   eigenvalue beyond what its deflation restarts find. Its low-memory mode and adaptive reorthogonalisation are not
   provided (`Unsupported`).
 - A general singular pencil is out of scope; a singular `B` needs `A(ker B) ⊆ ker B`.
-- TSQR all-gathers the PE triangles: it suits `n` up to about 64-128 columns at hundreds of PEs.
+- TSQR all-gathers the PE triangles, so the gathered size grows with `P n²`: up to about 64-128 columns stays under
+  the cap at a few hundred PEs. It is measured only up to 32 PEs.
 - The node-aware all-reduce needs the PEs of each host to form equal contiguous rank ranges (otherwise the flat path
   is used); on 2-7 hosts it is used for small buffers only.
 - The id-list halo fetches run as active messages: with `LAMELLAR_THREADS=1` an owner serves them only while it waits
