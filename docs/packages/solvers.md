@@ -11,7 +11,7 @@ threads) and distributed over a Lamellar team.
 {: .fs-5 .fw-300 }
 
 Source: [`lamellar-solvers/`](https://github.com/pnnl/lamellar/tree/master/lamellar-solvers) ·
-API: [docs.rs/lamellar-solvers](https://docs.rs/lamellar-solvers) (from the 0.9.2 release) ·
+API: [docs.rs/lamellar-solvers](https://docs.rs/lamellar-solvers) ·
 [CHANGELOG](https://github.com/pnnl/lamellar/blob/master/lamellar-solvers/CHANGELOG.md)
 
 {: .note }
@@ -19,9 +19,18 @@ Experimental. The API may still change.
 
 ## Solver families
 
-- **krylov** (`f64` / complex `f64`): time evolution `exp(-i t H) psi` and `exp(-t A) psi` for large
-  matrix-free Hermitian operators, with a posteriori step control, dense output at requested times, full or
-  adaptive reorthogonalization, and resumable runs.
+- **krylov** (`f64` / complex `f64`): Lanczos time evolution `exp(-i t H) psi` and `exp(-t A) psi` for large
+  matrix-free Hermitian operators, with a posteriori step control, dense output at requested times and resumable
+  runs.
+- **linear**: CG / PCG, COCG and GMRES(m), with Jacobi preconditioning.
+- **eigen**: block eigensolvers (Chebyshev-filtered subspace iteration, LOBPCG, thick-restart Lanczos) for the lowest
+  or highest eigenpairs of a Hermitian operator or a Hermitian-definite pencil.
+- **nonlinear**: inexact Newton-Krylov (Eisenstat-Walker forcing, line searches, Jacobian-free) and parameter
+  continuation.
+- **time**: fixed-step integrators (θ-method, Crank-Nicolson, RK4, leapfrog, Newmark).
+- **optim**: Riemannian L-BFGS on products of Stiefel manifolds.
+- **tsqr** and **dense**: distributed tall-skinny QR and SVD, and small dense kernels (Householder QR, Jacobi SVD,
+  Hermitian eigenproblems); **entropy**: von Neumann and relative entropies and entanglement spectra.
 - **modp** (feature `modp`; exact arithmetic modulo word-size primes): ranks, minimal polynomials and kernels
   of large sparse integer matrices, by elimination or block Wiedemann, with certificates, CRT and rational
   reconstruction, and checkpointed Wiedemann runs.
@@ -29,12 +38,12 @@ Experimental. The API may still change.
 ## Shared infrastructure
 
 - `comm`: a `Comm` trait with a serial implementation and (feature `lamellar`) `TeamComm`, a fixed-order
-  all-reduce, so reductions give the same bits on every backend.
+  all-reduce, so at a fixed PE count reductions give the same bits on every backend and thread count.
 - `layout`: row layouts of distributed operators and partitions.
 - `dist` (feature `lamellar`): halo exchange of rows through a Lamellar array, and gather to a root PE.
 - `checkpoint`: crash-safe checkpoint and restart of distributed vectors, with checksums.
 
-The calling conventions of both families are compared side by side in
+The calling conventions of the krylov and modp families are compared side by side in
 [docs/CALLING-CONVENTIONS.md](https://github.com/pnnl/lamellar/blob/master/lamellar-solvers/docs/CALLING-CONVENTIONS.md).
 
 ## Using it
