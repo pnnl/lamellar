@@ -19,11 +19,11 @@ Build its API documentation from a clone with `cargo doc --open` in `lamellar-pd
 ## Modules
 
 - `grid`: box grids (periodic or Dirichlet, vertex-centred) and box decompositions over PEs.
-- `halo` (feature `lamellar`): exchange of faces, edges and corners for stencil widths 1 to 3.
+- `halo` (feature `lamellar`): one-sided exchange of faces, and optionally edges and corners, any number of layers deep.
 - `stencil`: second- and fourth-order Laplacians, variable-coefficient stencils and stencil operators. The
   distributed apply is bitwise equal to the serial one on every decomposition.
 - `mg`: geometric multigrid levels (factor-2 coarsening, Jacobi or red-black smoothing), with coarse levels
-  agglomerated onto fewer PEs so that results do not depend on the PE count.
+  agglomerated onto fewer PEs, so the V-cycle gives the same bits as the serial hierarchy at every PE count.
 - `disc`: discretised operators, including the Schrödinger operator `H = -Δ/2 + V` and 2-D Monge-Ampère
   discretisations.
 - `cases`: test problems with known solutions (a harmonic-trap coherent state, a standing wave, Monge-Ampère

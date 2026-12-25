@@ -237,11 +237,15 @@ Lamellar commit. The kNN graph is read from a file and its construction is not i
 - **Rounds.** At 1e7 points Borůvka takes 8 rounds (30 pointer-jump rounds). At 1e8 it takes 9 rounds (37
   pointer-jump rounds) on a mutual-reachability graph of 1.59e9 stored entries. The rounds are the same at every PE
   count.
-- **Scaling at 1e8.** From 4 to 32 nodes the time falls by a factor of 5.8 for 8× the nodes. From 2 to 4 nodes it is
-  superlinear, because at 2 nodes the label fetch and pointer jumping are memory-bound.
-- **Scaling at 1e7.** The time scales to 16 nodes, then rises at 32 nodes (about 20,000 points per PE), where it is
-  latency-bound.
-- **Backends.** UCX and libfabric are within 3% of each other.
+- **Scaling at 1e8.** From 4 to 32 nodes the time falls by a factor of 5.8 for 8× the nodes (73% parallel
+  efficiency). From 2 to 4 nodes it is superlinear, because at 2 nodes the label fetch and pointer jumping are
+  memory-bound, so 2 nodes is not a fair baseline.
+- **Scaling at 1e7.** From 1 to 8 nodes the time falls by a factor of 5.4 (67% efficiency). 16 nodes gains only
+  1.2× more (41% efficiency against 1 node), and at 32 nodes (about 20,000 points per PE) the time rises again: the
+  rounds are latency-bound there.
+- **Backends.** UCX and libfabric are within 4% of each other.
+- **Borůvka only.** These times are one stage. The whole HDBSCAN run scales much less, because the gather and the
+  serial extraction on PE 0 do not scale (next table).
 
 ### HDBSCAN: all stages (seconds, UCX)
 
@@ -253,18 +257,29 @@ Lamellar commit. The kNN graph is read from a file and its construction is not i
 | Borůvka | 3.67 | 0.56 | 31.7 | 6.83 | 2.31 |
 | gather forest to PE 0 | 0.90 | 0.88 | 10.3 | 10.4 | 10.5 |
 | extraction, serial on PE 0 | 3.13 | 3.09 | 48.8 | 48.6 | 47.2 |
+| **total** | **10.9** | **4.85** | **110** | **71.0** | **61.4** |
 
 `--ties minmax` drops the tie-key transpose: transpose + merge takes 1.04 s instead of 2.14 s at 1e7 on 1 node.
 
-**Known bottleneck.** At 1e8 points the serial gather and extraction on PE 0 take about 60 s, against 2.3 s for
-Borůvka on 32 nodes.
+**Known bottleneck.** At 1e8 points the serial gather and extraction on PE 0 take 58-59 s at every node count,
+against 2.3 s for Borůvka on 32 nodes. So the whole run is only 1.8× faster from 2 to 32 nodes (110 s to 61 s),
+while the distributed stages (everything before the gather) are 13.8× faster (51.3 s to 3.71 s). At 1e7 points, the
+whole run is 2.2× faster from 1 to 16 nodes (10.9 s to 4.85 s), and the distributed stages 7.8× faster.
 
 ### HDBSCAN against fast_hdbscan at 1e7 points (one node, identical output)
 
-| | MST | Extraction |
-|---|---|---|
-| fast_hdbscan 0.3.4, kNN-graph Kruskal, 64 numba threads | 38 s | 50 s |
-| lamellar-lseda, 16 PEs × (1 + 4 threads), UCX | 3.7 s (Borůvka) | 3.1 s |
+| | MST | Extraction | End to end |
+|---|---|---|---|
+| fast_hdbscan 0.3.4, kNN-graph Kruskal, 64 numba threads | 38 s | 50 s | 88 s |
+| lamellar-lseda, 16 PEs × (1 + 4 threads), UCX | 6.9 s | 4.0 s | 10.9 s |
+| Speed-up | 5.5× | 12× | 8.1× |
+
+Both start from the same kNN graph. fast_hdbscan's MST time is its core distances and Kruskal on the
+mutual-reachability edges (`examples/hdbscan/baseline_hdbscan.py`), and its extraction time is
+`clusters_from_spanning_tree`. lamellar-lseda's MST time is every stage up to the spanning forest: core
+distances and the kNN matrix (0.19 s), transpose and merge with tie keys (2.14 s), core fetch and weights (0.87 s),
+and Borůvka (3.67 s). Its extraction time is the gather of the forest to PE 0 (0.90 s) plus the serial extraction
+(3.13 s). The stage times are those of the 1e7, 1-node column above.
 
 ### Peak memory per PE (GB, VmHWM, including the static Lamellar heap)
 

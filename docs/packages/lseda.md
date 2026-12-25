@@ -32,8 +32,8 @@ from an `.npz` file. Communication goes through the `Comm` collectives and halo 
 [lamellar-solvers](solvers.md). The kNN graph itself is an input, computed elsewhere (for example by umap-learn
 or an exact search).
 
-- **UMAP**: fuzzy simplicial set construction, symmetrization, and the layout optimization, with layout modes
-  that are reproducible across PE counts.
+- **UMAP**: fuzzy simplicial set construction, symmetrization, and the layout optimization. The default layout
+  mode gives the same bits at every thread count, and with one round per epoch also at every PE count.
 - **HDBSCAN**: core distances, a minimum spanning tree by Borůvka's algorithm, and cluster extraction.
 
 Results are validated against the reference Python packages umap-learn and fast_hdbscan; the crate's README
@@ -43,7 +43,7 @@ records the comparisons and the exact package versions used.
 
 - The kNN graph must be computed elsewhere; distances are euclidean.
 - The UMAP embedding has at most 8 dimensions; spectral initialization is not implemented.
-- HDBSCAN cluster extraction currently runs on one PE.
+- HDBSCAN cluster extraction currently runs on one PE, which limits how far the whole HDBSCAN run scales.
 
 ## References
 

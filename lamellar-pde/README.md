@@ -1,6 +1,6 @@
 # lamellar-pde
 
-> **Experimental.** `lamellar-pde` ships with the Lamellar 0.9.x repository and release tag as an experimental
+> **Experimental.** `lamellar-pde` ships with the Lamellar 0.9.2 repository and release tag as an experimental
 > preview. Its API may still change. It is not published on crates.io (`publish = false`); the first crates.io
 > release waits until the API is final. The examples and the distributed test harness ship with it.
 
@@ -91,7 +91,7 @@ The levels plug into the V-cycle driver of `lamellar_solvers::linear::mg` (`Mult
   With it, the coarse levels move onto a sub-team of the first `k` PEs once the next level would leave fewer than
   `Agglomeration::min_local` points (default 8³ = 512) on the largest box. `k` is the largest of `P/2, P/4, ...` that
   keeps at least `target_local` points per PE (default 512), or 1. The rule applies again inside the sub-team. For
-  example, 1024 PEs at n = 1023 go to 32, then 4, then 1 PE. The transfer between layouts is a publish-pull
+  example, 1024 PEs at n = 1023 go to 256, then 32, then 4, then 1 PE. The transfer between layouts is a publish-pull
   redistribution that copies only coarse-level values. PEs outside a sub-team hold idle levels and rejoin at the
   prolongation.
 - **Direct coarsest solve** (`GmgOpts::coarse_direct`, default 512 points). On one PE, coarsening continues
@@ -156,7 +156,7 @@ The equation is `det D²u = f(x, u, ∇u)` in 2-D with Dirichlet data, on a box.
 - `painleve1`: Painlevé I (`q'' = 6q² + t`), hard test problems for Newton-Krylov, globalisation, continuation and
   the fixed-step integrators. There are two: a seeded pole-to-pole trajectory, and the tritronquée boundary-value
   problem (FD4, distributed over slabs, continuation in the interval length). Both are checked against
-  high-precision references in `tools/oracles/painleve1`.
+  high-precision references in the repository's `tools/oracles/painleve1`.
 
 ## Determinism and validation
 
@@ -189,7 +189,7 @@ In this crate:
   Result: 104 PASS, 0 FAIL, 12 INFO at 1, 4, 16 and 32 PEs with the default hierarchy, and at 32 PEs with the
   opt-out. The outputs were bitwise identical between UCX and libfabric.
 - **Painlevé I** is checked against mpmath references (`pde-dist painleve1 RESULTS.json`, then
-  `tools/oracles/painleve1/check.py`).
+  the repository's `tools/oracles/painleve1/check.py`).
 - `ci/local-checks.sh` runs the full pre-release set (see [Checks](#checks)). All its steps pass on the release
   tree.
 
@@ -204,7 +204,7 @@ These are initial numbers from a 0.9.x pre-release, not tuned benchmarks.
 
 Compare times only within a table: the tables come from different builds and allocations.
 
-### GMG weak scaling: 3-D Poisson, red-black V(2,2), defaults
+### GMG weak scaling: 3-D Poisson, red-black V(2,2), library agglomeration defaults
 
 `mg_bench local=L agg=1 direct=512`: FD2, zero Dirichlet data, relative tolerance 1e-8, 10 V-cycles at every size
 (contraction factor 0.133). The table gives the median ms per V-cycle (4-6 interleaved reps).
@@ -218,8 +218,10 @@ Compare times only within a table: the tables come from different builds and all
 | 256 | 16 | 5.78 | 14.92 | 71.22 |
 | 512 | 32 | 6.61 | 15.94 | 72.74 |
 
-At 64³ points per PE the cycle time grows 19% from 16 to 512 PEs. At 16³ per PE the coarse levels dominate: they
-are latency-bound halo exchanges and agreements. The row-wise fine-level kernels made the whole cycle 2.0-2.1x
+Per V-cycle, weak-scaling efficiency from 16 to 512 PEs is 84% at 64³ points per PE (the cycle time grows 19%), 66%
+at 32³ and 34% at 16³, where the cycle time triples: the coarse levels dominate, as latency-bound halo exchanges and
+agreements. Setup is not included and does not weak-scale: at 32³ per PE it grows 4.5x for red-black (3.7-5.4x over the four methods) from 16
+to 512 PEs (smoother table below), and at 512 PEs it is 5-10x the solve time. The row-wise fine-level kernels made the whole cycle 2.0-2.1x
 faster at 64³/PE than the pointwise kernels, and 1.6-1.8x faster at 32³/PE.
 
 ### Coarse-level agglomeration at large P
@@ -248,16 +250,16 @@ Agglomeration on; medians of 3 reps.
 |---:|---|---:|---:|---:|---:|
 | 16 | red-black GS | 10 | 0.133 | 0.185 | 0.106 |
 | 16 | Jacobi 0.8 | 13 | 0.236 | 0.238 | 0.095 |
-| 16 | Chebyshev (default) | 7 | 0.070 | 0.205 | 0.077 |
+| 16 | Chebyshev (degree 2, [0.1, 1.1]) | 7 | 0.070 | 0.205 | 0.077 |
 | 16 | CG + Jacobi cycle | 9 | - | 0.231 | 0.065 |
 | 512 | red-black GS | 10 | 0.133 | 0.828 | 0.160 |
 | 512 | Jacobi 0.8 | 13 | 0.237 | 0.870 | 0.137 |
-| 512 | Chebyshev (default) | 7 | 0.070 | 1.115 | 0.110 |
+| 512 | Chebyshev (degree 2, [0.1, 1.1]) | 7 | 0.070 | 1.115 | 0.110 |
 | 512 | CG + Jacobi cycle | 9 | - | 0.845 | 0.096 |
 
 As a stationary smoother, Chebyshev contracts about twice as much per cycle as red-black at the same cost per cycle.
-Its solve is 27-31% faster, and its Lanczos estimate adds 0.1-0.3 s of setup. As a CG preconditioner the Jacobi cycle
-is the fastest.
+Its solve is 27-31% faster, and its Lanczos estimate adds 0.02 s of setup at 16 PEs and 0.29 s at 512 (against
+red-black). As a CG preconditioner the Jacobi cycle gives the shortest solve.
 
 ### Monge-Ampère, 9-point scheme, smooth case
 
@@ -274,7 +276,9 @@ Newton steps. `err_max` is `|u_h - u|_∞`.
 | 512 | 4095 | 8 | 4 | 16 | 5.157e-8 | 13.2 |
 | 512 | 8191 (`RTOL` 1e-7) | 8 | 4 | 17 | 1.289e-8 | 15.5 |
 
-The preconditioner is independent of h and P: 8 guess iterations and 16-17 GMRES iterations from n = 2047 to 8191.
+Iteration counts are nearly independent of h and P: 8 guess iterations and 14-17 GMRES iterations. Wall time is not:
+at n = 2047, 512 PEs take 11.7 s against 4.01 s on 32, and 16x the points on 16x the PEs costs 3.9-4.4x the time
+(23-26% weak-scaling efficiency), mostly hierarchy setup, which is rebuilt at every Newton step.
 The error falls as h². Without agglomeration, the 512-PE runs take 15 guess iterations and 29 GMRES iterations. The
 32-PE rows are medians of 2 reps; the 512-PE rows are the first of 2 reps (the second was within 3%), or a single run
 for n = 8191.
@@ -425,8 +429,9 @@ srun --mpi=pmi2 -N 32 -n 512 --ntasks-per-node=16 --cpus-per-task=4 --cpu-bind=c
      target/release/pde-dist ma-scale 4095
 ```
 
-Use `LAMELLAR_BACKEND=libfabric` for the libfabric backend. The measurements above use 16 PEs per node with 4
-threads each.
+Use `LAMELLAR_BACKEND=libfabric` for the libfabric backend. The measurements above use 16 PEs per node with
+`LAMELLAR_THREADS=4` and no rayon pool. lamellar-solvers' README recommends 1 Lamellar thread plus a rayon pool of 4
+per PE (its "Threads per PE" section); the tables here were not measured with that shape.
 
 ### Tolerances
 
@@ -469,7 +474,7 @@ if it is not installed). Plain tests: `cargo test --profile release-dev` (serial
   Monge-Ampère Jacobian it gave the fewest GMRES iterations (11 against 13 for red-black and 15 for Jacobi, n = 1023,
   32 PEs) but no shorter solve, because the hierarchy and its estimate are rebuilt at every Newton step. Jacobi stays
   the default.
-- At 16³ points per PE and above about 256 PEs, the cycle time is dominated by coarse-level latency.
+- At 16³ points per PE the cycle time is dominated by coarse-level latency: it triples from 16 to 512 PEs.
 - The halo exchange synchronises with a team barrier by default; the neighbour-flag option aborts the team on a
   timeout.
 

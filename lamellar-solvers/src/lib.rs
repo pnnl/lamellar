@@ -1,8 +1,7 @@
 //! Generic distributed numerical solvers built on [Lamellar](https://github.com/pnnl/lamellar).
 //!
-//! **Experimental.** This crate ships with the Lamellar 0.9.x repository and release tag as an experimental
-//! preview. Its API may still change, and it is not published on crates.io; the first crates.io release waits until
-//! the API is final.
+//! **Experimental.** Published on crates.io as 0.1 with Lamellar 0.9.2 as an experimental preview. Its API may still
+//! change in 0.2.
 //!
 //! Version 0.1 provides Krylov propagation, linear, nonlinear and block eigen solvers, time integrators, tall-skinny
 //! QR and dense kernels, Riemannian L-BFGS and exact linear algebra mod `p`, all with one set of calling

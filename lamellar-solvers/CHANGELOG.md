@@ -52,8 +52,8 @@ API may still change in 0.2.
   - `KrylovStats::kernels` and `LinearStats::kernels` (new, `KernelVariant`) record the variant that ran, and
     `KrylovOpts::kernel_variant` / `LinearOpts::gmres_kernel_variant` give it in advance. The dist-tests print a
     `CONFIG kernels krylov=... gmres=...` line, which the two-node scripts keep in their digest files.
-  - The SIMD code is always built; the `simd-kernels` feature is gone. The AVX2 code is the crate's only `unsafe`:
-    one module, x86_64 only, every block with a SAFETY comment. Other architectures compile only the portable model
+  - The SIMD code is always built; the `simd-kernels` feature is gone. The AVX2 code is one module, x86_64 only,
+    every `unsafe` block with a SAFETY comment (the crate's other `unsafe` is Lamellar array access and the GEMM call). Other architectures compile only the portable model
     (`simd = true` means the default kernels there).
 
 ### Faster default all-reduce
