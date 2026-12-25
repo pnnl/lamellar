@@ -261,10 +261,18 @@ Borůvka on 32 nodes.
 
 ### HDBSCAN against fast_hdbscan at 1e7 points (one node, identical output)
 
-| | MST | Extraction |
-|---|---|---|
-| fast_hdbscan 0.3.4, kNN-graph Kruskal, 64 numba threads | 38 s | 50 s |
-| lamellar-lseda, 16 PEs × (1 + 4 threads), UCX | 3.7 s (Borůvka) | 3.1 s |
+| | MST | Extraction | End to end |
+|---|---|---|---|
+| fast_hdbscan 0.3.4, kNN-graph Kruskal, 64 numba threads | 38 s | 50 s | 88 s |
+| lamellar-lseda, 16 PEs × (1 + 4 threads), UCX | 6.9 s | 4.0 s | 10.9 s |
+| Speed-up | 5.5× | 12× | 8.1× |
+
+Both start from the same kNN graph. fast_hdbscan's MST time is its core distances and Kruskal on the
+mutual-reachability edges (`examples/hdbscan/baseline_hdbscan.py`), and its extraction time is
+`clusters_from_spanning_tree`. lamellar-lseda's MST time is every stage up to the spanning forest: core
+distances and the kNN matrix (0.19 s), transpose and merge with tie keys (2.14 s), core fetch and weights (0.87 s),
+and Borůvka (3.67 s). Its extraction time is the gather of the forest to PE 0 (0.90 s) plus the serial extraction
+(3.13 s). The stage times are those of the 1e7, 1-node column above.
 
 ### Peak memory per PE (GB, VmHWM, including the static Lamellar heap)
 
